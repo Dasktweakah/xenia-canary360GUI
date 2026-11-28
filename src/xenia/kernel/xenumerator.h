@@ -10,6 +10,7 @@
 #ifndef XENIA_KERNEL_XENUMERATOR_H_
 #define XENIA_KERNEL_XENUMERATOR_H_
 
+#include <string>
 #include <vector>
 
 #include "xenia/kernel/xam/achievement_manager.h"
@@ -215,12 +216,53 @@ class XUserStatsEnumerator : public XEnumerator {
   XUserStatsEnumerator(KernelState* kernel_state, size_t items_per_enumerate)
       : XEnumerator(kernel_state, items_per_enumerate, 0) {}
 
+  // Basically360: what XUserCreateStatsEnumeratorBy* asked for (type 0 by
+  // XUID, 1 by rank, 2 by rating; pivot is the XUID, rank or rating).
+  void Setup(uint32_t title_id, uint32_t type, uint64_t pivot,
+             uint32_t num_rows, uint32_t specs_ptr, uint32_t spec_count);
+
   uint32_t WriteItems(uint8_t* buffer_data, uint32_t buffer_size,
                       uint32_t* written_count) override;
 
  private:
-  std::vector<XUSER_STATS_SPEC> items_;
-  size_t current_item_ = 0;
+  uint32_t title_id_ = 0;
+  uint32_t type_ = 0;
+  uint64_t pivot_ = 0;
+  uint32_t num_rows_ = 0;
+  uint32_t specs_ptr_ = 0;
+  uint32_t spec_count_ = 0;
+  bool done_ = false;
+};
+
+// Basically360: XMarketplaceCreateOfferEnumerator (XLIVEBASE 0x58040) - the
+// title's offers from the list Basically360 writes before a game starts
+// (<storage root>\marketplace\<title ID>.txt, from the Xbox 360 catalog it
+// keeps), instead of Xbox LIVE's Marketplace.
+class XMarketplaceOfferEnumerator : public XEnumerator {
+ public:
+  static constexpr uint32_t kItemSize = 0xA48;  // offer + its strings
+  XMarketplaceOfferEnumerator(KernelState* kernel_state,
+                              size_t items_per_enumerate)
+      : XEnumerator(kernel_state, items_per_enumerate, kItemSize) {}
+
+  uint32_t WriteItems(uint8_t* buffer_data, uint32_t buffer_size,
+                      uint32_t* written_count) override;
+
+ private:
+  struct Offer {
+    uint64_t offer_id = 0;
+    uint32_t type = 0;
+    uint8_t content_id[20] = {};
+    bool purchased = false;
+    uint32_t points = 0;
+    uint32_t package_size = 0;
+    uint32_t install_size = 0;
+    std::u16string name, sell_text, price_text;
+  };
+  void Load();
+  bool loaded_ = false;
+  std::vector<Offer> offers_;
+  size_t current_ = 0;
 };
 
 class XMPCreateUserPlaylistEnumerator : public XEnumerator {

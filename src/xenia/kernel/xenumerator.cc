@@ -8,6 +8,16 @@
  */
 
 #include "xenia/kernel/xenumerator.h"
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <sstream>
+
+#include "xenia/base/logging.h"
+#include "xenia/base/string_util.h"
+#include "xenia/emulator.h"
+#include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/xam/stats_store.h"
 
 namespace xe {
 namespace kernel {
@@ -182,17 +192,41 @@ uint32_t XTitleEnumerator::WriteItems(uint8_t* buffer_data,
   return X_ERROR_SUCCESS;
 }
 
+void XUserStatsEnumerator::Setup(uint32_t title_id, uint32_t type,
+                                 uint64_t pivot, uint32_t num_rows,
+                                 uint32_t specs_ptr, uint32_t spec_count) {
+  title_id_ = title_id;
+  type_ = type;
+  pivot_ = pivot;
+  num_rows_ = num_rows;
+  specs_ptr_ = specs_ptr;
+  spec_count_ = spec_count;
+}
+
+// Basically360: one page - the rows the leaderboard asked for, from the stats
+// kept on this PC (stats_store.h); then no more.
 uint32_t XUserStatsEnumerator::WriteItems(uint8_t* buffer_data,
                                           uint32_t buffer_size,
                                           uint32_t* written_count) {
-  size_t count = std::min(items_.size() - current_item_, items_per_enumerate());
-  if (!count) {
+  if (done_) {
     return X_ERROR_NO_MORE_FILES;
   }
-
-  size_t size = count * item_size();
-
-  return X_ERROR_SUCCESS;
+  done_ = true;
+  using xam::stats_store::Pick;
+  const Pick pick = type_ == 1   ? Pick::kRank
+                    : type_ == 2 ? Pick::kRating
+                                 : Pick::kXuidPivot;
+  auto specs = xam::stats_store::ReadSpecs(specs_ptr_, spec_count_);
+  const uint32_t guest =
+      kernel_state()->memory()->HostToGuestVirtual(buffer_data);
+  const uint32_t result = xam::stats_store::Fill(
+      title_id_, specs, pick, {}, pivot_, num_rows_, guest, buffer_size);
+  XELOGI("XUserStatsEnumerator(type {}, pivot {:X}, {} rows) -> {:08X}", type_,
+         pivot_, num_rows_, result);
+  if (written_count) {
+    *written_count = result == X_ERROR_SUCCESS ? spec_count_ : 0;
+  }
+  return result;
 }
 
 uint32_t XMPCreateUserPlaylistEnumerator::WriteItems(uint8_t* buffer_data,
@@ -291,6 +325,129 @@ uint32_t ContentEnumerator::WriteItems(uint8_t* buffer_data,
     *written_count = static_cast<uint32_t>(actual_count);
   }
 
+  return X_ERROR_SUCCESS;
+}
+
+// The offer list's lines: offer ID, offer type (hex), content ID (40 hex),
+// purchased (0/1), points, package size, install size, name, description,
+// price text - separated by tabs.
+void XMarketplaceOfferEnumerator::Load() {
+  loaded_ = true;
+  // What the title asked for (XMarketplaceCreateOfferEnumerator's own fields,
+  // after the X_KENUMERATOR header): offer types +0x14, categories +0x24.
+  const uint8_t* extra =
+      kernel_state()->memory()->TranslateVirtual<uint8_t*>(guest_object()) +
+      sizeof(X_KENUMERATOR);
+  const uint32_t types = xe::load_and_swap<uint32_t>(extra + 0x14);
+  const uint32_t title_id = kernel_state()->title_id();
+  auto path = kernel_state()->emulator()->storage_root() / "marketplace" /
+              fmt::format("{:08X}.txt", title_id);
+  std::ifstream f(path, std::ios::binary);
+  std::string line;
+  size_t all = 0;
+  while (std::getline(f, line)) {
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    std::vector<std::string> c;
+    std::stringstream ss(line);
+    std::string part;
+    while (std::getline(ss, part, '\t')) {
+      c.push_back(part);
+    }
+    if (c.size() < 10) {
+      continue;
+    }
+    ++all;
+    Offer o;
+    o.offer_id = std::strtoull(c[0].c_str(), nullptr, 16);
+    o.type = static_cast<uint32_t>(std::strtoul(c[1].c_str(), nullptr, 16));
+    for (size_t i = 0; i < 20 && i * 2 + 1 < c[2].size(); ++i) {
+      o.content_id[i] = static_cast<uint8_t>(
+          std::strtoul(c[2].substr(i * 2, 2).c_str(), nullptr, 16));
+    }
+    o.purchased = c[3] == "1";
+    o.points = static_cast<uint32_t>(std::strtoul(c[4].c_str(), nullptr, 10));
+    o.package_size =
+        static_cast<uint32_t>(std::strtoul(c[5].c_str(), nullptr, 10));
+    o.install_size =
+        static_cast<uint32_t>(std::strtoul(c[6].c_str(), nullptr, 10));
+    o.name = xe::to_utf16(c[7]);
+    o.sell_text = xe::to_utf16(c[8]);
+    o.price_text = xe::to_utf16(c[9]);
+    if (types && !(o.type & types)) {
+      continue;
+    }
+    offers_.push_back(std::move(o));
+  }
+  XELOGI("Marketplace: {} of {} offer(s) for {:08X} (types {:08X}) from {}",
+         offers_.size(), all, title_id, types, xe::path_to_utf8(path));
+}
+
+uint32_t XMarketplaceOfferEnumerator::WriteItems(uint8_t* buffer_data,
+                                                 uint32_t buffer_size,
+                                                 uint32_t* written_count) {
+  if (!loaded_) {
+    Load();
+  }
+  const size_t count =
+      std::min(offers_.size() - current_, items_per_enumerate());
+  if (!count) {
+    return X_ERROR_NO_MORE_FILES;
+  }
+  constexpr uint32_t kOffer = 0x70;
+  if (buffer_size < count * kOffer) {
+    return X_ERROR_INSUFFICIENT_BUFFER;
+  }
+  std::memset(buffer_data, 0, buffer_size);
+  const uint32_t guest =
+      kernel_state()->memory()->HostToGuestVirtual(buffer_data);
+  uint32_t at = static_cast<uint32_t>(count * kOffer);
+  const uint32_t title_id = kernel_state()->title_id();
+  std::u16string title_name =
+      xe::to_utf16(kernel_state()->emulator()->title_name());
+  // A string (with its terminator) into the buffer: its length in characters
+  // at len_at, its address at ptr_at.
+  auto put = [&](uint8_t* o, uint32_t len_at, uint32_t ptr_at,
+                 std::u16string text, size_t max_chars) {
+    if (text.size() > max_chars) {
+      text.resize(max_chars);
+    }
+    const uint32_t bytes = static_cast<uint32_t>((text.size() + 1) * 2);
+    if (at + bytes > buffer_size) {
+      return;
+    }
+    for (size_t i = 0; i < text.size(); ++i) {
+      xe::store_and_swap<uint16_t>(buffer_data + at + i * 2, text[i]);
+    }
+    xe::store_and_swap<uint32_t>(o + len_at,
+                                 static_cast<uint32_t>(text.size() + 1));
+    xe::store_and_swap<uint32_t>(o + ptr_at, guest + at);
+    at += (bytes + 3) & ~3u;
+  };
+  for (size_t i = 0; i < count; ++i) {
+    const Offer& of = offers_[current_ + i];
+    uint8_t* o = buffer_data + i * kOffer;
+    xe::store_and_swap<uint64_t>(o + 0x00, of.offer_id);
+    xe::store_and_swap<uint32_t>(o + 0x18, of.type);
+    std::memcpy(o + 0x1C, of.content_id, 20);
+    xe::store_and_swap<uint32_t>(o + 0x30, 1);           // unrestricted
+    xe::store_and_swap<uint32_t>(o + 0x34, 0xFFFFFFFF);  // licence mask
+    xe::store_and_swap<uint32_t>(o + 0x38, title_id);
+    xe::store_and_swap<uint32_t>(o + 0x3C, 0);  // category
+    xe::store_and_swap<uint32_t>(o + 0x48, of.purchased ? 1 : 0);
+    xe::store_and_swap<uint32_t>(o + 0x4C, of.package_size);
+    xe::store_and_swap<uint32_t>(o + 0x50, of.install_size);
+    xe::store_and_swap<uint32_t>(o + 0x6C, of.points);
+    put(o, 0x10, 0x14, of.name, 100);
+    put(o, 0x40, 0x44, title_name, 60);
+    put(o, 0x54, 0x58, of.sell_text, 900);
+    put(o, 0x64, 0x68, of.price_text, 30);
+  }
+  current_ += count;
+  if (written_count) {
+    *written_count = static_cast<uint32_t>(count);
+  }
   return X_ERROR_SUCCESS;
 }
 

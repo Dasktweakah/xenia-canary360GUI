@@ -124,6 +124,15 @@ dword_result_t XamCreateEnumeratorHandle_entry(
           user_index, app_id, open_message, close_message, extra_size,
           item_count, flags, enum_handle);
     } break;
+    case 0x58040: {
+      // Basically360: XMarketplaceCreateOfferEnumerator - the offers
+      // Basically360 lists for the title (XMarketplaceOfferEnumerator).
+      auto e = object_ref<XMarketplaceOfferEnumerator>(
+          new XMarketplaceOfferEnumerator(kernel_state(), item_count));
+      result = e->Initialize(user_index, app_id, open_message, close_message,
+                             flags, extra_size, nullptr);
+      enum_handle = e->handle();
+    } break;
     default: {
       auto e = object_ref<XStaticUntypedEnumerator>(
           new XStaticUntypedEnumerator(kernel_state(), item_count, extra_size));

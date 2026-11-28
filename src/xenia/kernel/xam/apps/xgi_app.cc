@@ -19,6 +19,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/lan_live.h"
+#include "xenia/kernel/xam/stats_store.h"
 #include "xenia/kernel/xam/xam_state.h"
 
 DECLARE_bool(xnet_online);
@@ -425,6 +426,14 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
              user_count, unk_0, user_index_array, private_slots_array);
       return X_E_SUCCESS;
     }
+    case 0x000B0013: {
+      // Basically360: XSessionJoinRemote(session, count, xuids, private
+      // slots) - who's in a session is LAN Live's to know; nothing to do.
+      XELOGI("XSessionJoinRemote({:08X}, {} player(s))",
+             buffer_length >= 8 ? xe::load_and_swap<uint32_t>(buffer) : 0,
+             buffer_length >= 8 ? xe::load_and_swap<uint32_t>(buffer + 4) : 0);
+      return X_E_SUCCESS;
+    }
     case 0x000B0018: {
       // XSessionModify(session, flags, public slots, private slots).
       if (buffer_length >= 0x10) {
@@ -587,7 +596,36 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
         xe::be<uint32_t> results_guest_address;
       }* data = reinterpret_cast<XUserReadStats*>(buffer);
 
-      return 0x80151802;  // X_ONLINE_E_LOGON_NOT_LOGGED_ON
+      // Basically360: the stats kept on this PC (stats_store.h).
+      std::vector<uint64_t> xuids;
+      for (uint32_t i = 0; i < data->xuids_count && data->xuids_guest_address;
+           ++i) {
+        xuids.push_back(xe::load_and_swap<uint64_t>(
+            memory_->TranslateVirtual(data->xuids_guest_address + i * 8)));
+      }
+      auto specs =
+          stats_store::ReadSpecs(data->specs_guest_address, data->specs_count);
+      const uint32_t result = stats_store::Fill(
+          data->titleId, specs, stats_store::Pick::kXuids, xuids, 0, 0,
+          data->results_guest_address, data->results_size);
+      XELOGI("XUserReadStats({} XUID(s), {} view(s)) -> {:08X}", xuids.size(),
+             specs.size(), result);
+      return result == X_ERROR_SUCCESS ? X_E_SUCCESS
+                                       : X_HRESULT_FROM_WIN32(result);
+    }
+    case 0x000B0025: {
+      // Basically360: XSessionWriteStats(session, xuid, views, properties) -
+      // kept on this PC for the leaderboards.
+      if (buffer_length >= 0x18) {
+        stats_store::WriteStats(0, xe::load_and_swap<uint64_t>(buffer + 0x8),
+                                xe::load_and_swap<uint32_t>(buffer + 0x10),
+                                xe::load_and_swap<uint32_t>(buffer + 0x14));
+      }
+      return X_E_SUCCESS;
+    }
+    case 0x000B0026: {
+      XELOGD("XSessionFlushStats({:08X})", buffer_ptr);
+      return X_E_SUCCESS;
     }
     case 0x000B0036: {
       // Called after opening xbox live arcade and clicking on xbox live v5759

@@ -339,6 +339,14 @@ void XMarketplaceOfferEnumerator::Load() {
       kernel_state()->memory()->TranslateVirtual<uint8_t*>(guest_object()) +
       sizeof(X_KENUMERATOR);
   const uint32_t types = xe::load_and_swap<uint32_t>(extra + 0x14);
+  // +0x18: how it lists - 1 by offer type (XMarketplaceCreateOfferEnumerator,
+  // Minecraft TU68: 0xA48 a offer). Others (4: by offer ID, as Minecraft's
+  // first release asks, with another layout) get no offers, as before.
+  const uint32_t kind = xe::load_and_swap<uint32_t>(extra + 0x18);
+  if (kind != 1) {
+    XELOGI("Marketplace: offer list kind {} - not listed", kind);
+    return;
+  }
   const uint32_t title_id = kernel_state()->title_id();
   auto path = kernel_state()->emulator()->storage_root() / "marketplace" /
               fmt::format("{:08X}.txt", title_id);
@@ -396,7 +404,7 @@ uint32_t XMarketplaceOfferEnumerator::WriteItems(uint8_t* buffer_data,
     return X_ERROR_NO_MORE_FILES;
   }
   constexpr uint32_t kOffer = 0x70;
-  if (buffer_size < count * kOffer) {
+  if (buffer_size < count * kItemSize) {
     return X_ERROR_INSUFFICIENT_BUFFER;
   }
   std::memset(buffer_data, 0, buffer_size);

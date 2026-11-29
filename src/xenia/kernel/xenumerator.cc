@@ -8,6 +8,8 @@
  */
 
 #include "xenia/kernel/xenumerator.h"
+
+#include <algorithm>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -343,11 +345,65 @@ void XMarketplaceOfferEnumerator::Load() {
   // Minecraft TU68: 0xA48 a offer). Others (4: by offer ID, as Minecraft's
   // first release asks, with another layout) get no offers, as before.
   const uint32_t kind = xe::load_and_swap<uint32_t>(extra + 0x18);
-  if (kind != 1) {
+  const uint32_t title_id = kernel_state()->title_id();
+  // Kind 4 (by offer ID - Minecraft's first release, its Download Content):
+  // the offers it names. Where its list is isn't known for certain, so it's
+  // looked for: a pointer in its fields to <count> offer IDs of this title
+  // (count beside it). None found: every content offer (type 2).
+  std::vector<uint64_t> wanted;
+  if (kind == 4) {
+    const uint32_t n = std::min<uint32_t>(extra_size_, 0x100);
+    std::string hex;
+    for (uint32_t i = 0; i < n; ++i) {
+      hex += fmt::format("{:02X}", extra[i]);
+    }
+    XELOGI("Marketplace: offer list kind 4, fields {}", hex);
+    auto* mem = kernel_state()->memory();
+    for (uint32_t i = 0; i + 4 <= n && wanted.empty(); i += 4) {
+      const uint32_t ptr = xe::load_and_swap<uint32_t>(extra + i);
+      if (ptr < 0x10000 || ptr >= 0xE0000000) {
+        continue;
+      }
+      for (int d : {4, -4, 8, -8}) {
+        if (int(i) + d < 0 || i + d + 4 > n) {
+          continue;
+        }
+        const uint32_t count = xe::load_and_swap<uint32_t>(extra + i + d);
+        if (!count || count > 256) {
+          continue;
+        }
+        // (readable all the way: a wrong guess mustn't touch unmapped memory)
+        bool readable = true;
+        for (uint32_t a = ptr & ~0xFFFu; a < ptr + count * 8 && readable;
+             a += 0x1000) {
+          auto* heap = mem->LookupHeap(a);
+          uint32_t protect = 0;
+          readable = heap && heap->QueryProtect(a, &protect) &&
+                     (protect & kMemoryProtectRead);
+        }
+        if (!readable) {
+          continue;
+        }
+        const uint8_t* ids = mem->TranslateVirtual<uint8_t*>(ptr);
+        bool all = true;
+        for (uint32_t k = 0; k < count && all; ++k) {
+          all = (xe::load_and_swap<uint64_t>(ids + k * 8) >> 32) == title_id;
+        }
+        if (all) {
+          for (uint32_t k = 0; k < count; ++k) {
+            wanted.push_back(xe::load_and_swap<uint64_t>(ids + k * 8));
+          }
+          XELOGI("Marketplace: kind 4 asks for {} offer(s) (list at +{:X})",
+                 count, i);
+          break;
+        }
+      }
+    }
+  } else if (kind != 1) {
     XELOGI("Marketplace: offer list kind {} - not listed", kind);
     return;
   }
-  const uint32_t title_id = kernel_state()->title_id();
+  kind_ = kind;
   auto path = kernel_state()->emulator()->storage_root() / "marketplace" /
               fmt::format("{:08X}.txt", title_id);
   std::ifstream f(path, std::ios::binary);
@@ -383,7 +439,13 @@ void XMarketplaceOfferEnumerator::Load() {
     o.name = xe::to_utf16(c[7]);
     o.sell_text = xe::to_utf16(c[8]);
     o.price_text = xe::to_utf16(c[9]);
-    if (types && !(o.type & types)) {
+    if (kind == 4) {
+      if (wanted.empty() ? o.type != 2
+                         : std::find(wanted.begin(), wanted.end(),
+                                     o.offer_id) == wanted.end()) {
+        continue;
+      }
+    } else if (types && !(o.type & types)) {
       continue;
     }
     offers_.push_back(std::move(o));
@@ -403,8 +465,9 @@ uint32_t XMarketplaceOfferEnumerator::WriteItems(uint8_t* buffer_data,
   if (!count) {
     return X_ERROR_NO_MORE_FILES;
   }
-  constexpr uint32_t kOffer = 0x70;
-  if (buffer_size < count * kItemSize) {
+  const bool old_layout = kind_ == 4;
+  const uint32_t kOffer = old_layout ? 0x68 : 0x70;
+  if (buffer_size < count * (old_layout ? kOldItemSize : kItemSize)) {
     return X_ERROR_INSUFFICIENT_BUFFER;
   }
   std::memset(buffer_data, 0, buffer_size);
@@ -446,11 +509,15 @@ uint32_t XMarketplaceOfferEnumerator::WriteItems(uint8_t* buffer_data,
     xe::store_and_swap<uint32_t>(o + 0x48, of.purchased ? 1 : 0);
     xe::store_and_swap<uint32_t>(o + 0x4C, of.package_size);
     xe::store_and_swap<uint32_t>(o + 0x50, of.install_size);
-    xe::store_and_swap<uint32_t>(o + 0x6C, of.points);
     put(o, 0x10, 0x14, of.name, 100);
     put(o, 0x40, 0x44, title_name, 60);
     put(o, 0x54, 0x58, of.sell_text, 900);
-    put(o, 0x64, 0x68, of.price_text, 30);
+    if (old_layout) {
+      xe::store_and_swap<uint32_t>(o + 0x64, of.points);
+    } else {
+      xe::store_and_swap<uint32_t>(o + 0x6C, of.points);
+      put(o, 0x64, 0x68, of.price_text, 30);
+    }
   }
   current_ += count;
   if (written_count) {

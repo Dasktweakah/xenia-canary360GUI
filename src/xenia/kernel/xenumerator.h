@@ -247,8 +247,15 @@ class XMarketplaceOfferEnumerator : public XEnumerator {
 
   uint32_t WriteItems(uint8_t* buffer_data, uint32_t buffer_size,
                       uint32_t* written_count) override;
+  void set_extra_size(uint32_t n) { extra_size_ = n; }
 
  private:
+  // Minecraft's first release (kind 4, XMarketplaceCreateOfferEnumerator-
+  // ByOffering) asks with the older XMARKETPLACE_CONTENTOFFER_INFO: 0x68 a
+  // offer (no price text; points at +0x64), 0x9DC an offer with its strings.
+  static constexpr uint32_t kOldItemSize = 0x9DC;
+  uint32_t extra_size_ = 0;
+  uint32_t kind_ = 1;
   struct Offer {
     uint64_t offer_id = 0;
     uint32_t type = 0;

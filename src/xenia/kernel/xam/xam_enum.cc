@@ -129,6 +129,7 @@ dword_result_t XamCreateEnumeratorHandle_entry(
       // Basically360 lists for the title (XMarketplaceOfferEnumerator).
       auto e = object_ref<XMarketplaceOfferEnumerator>(
           new XMarketplaceOfferEnumerator(kernel_state(), item_count));
+      e->set_extra_size(extra_size);
       result = e->Initialize(user_index, app_id, open_message, close_message,
                              flags, extra_size, nullptr);
       enum_handle = e->handle();

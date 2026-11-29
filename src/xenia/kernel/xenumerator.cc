@@ -357,7 +357,8 @@ void XMarketplaceOfferEnumerator::Load() {
     for (uint32_t i = 0; i < n; ++i) {
       hex += fmt::format("{:02X}", extra[i]);
     }
-    XELOGI("Marketplace: offer list kind 4, fields {}", hex);
+    XELOGI("Marketplace: offer list kind 4, {} a time, {} bytes of fields {}",
+           items_per_enumerate(), extra_size_, hex);
     auto* mem = kernel_state()->memory();
     for (uint32_t i = 0; i + 4 <= n && wanted.empty(); i += 4) {
       const uint32_t ptr = xe::load_and_swap<uint32_t>(extra + i);
@@ -399,6 +400,12 @@ void XMarketplaceOfferEnumerator::Load() {
         }
       }
     }
+    // (209a992 listed them, and the game as it shipped crashed as it started:
+    // until its layout is known, the list is only logged - none given.)
+    XELOGI("Marketplace: kind 4 - {} offer(s) wanted, none given (yet)",
+           wanted.size());
+    xe::FlushLog();
+    return;
   } else if (kind != 1) {
     XELOGI("Marketplace: offer list kind {} - not listed", kind);
     return;

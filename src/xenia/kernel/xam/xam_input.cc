@@ -7,6 +7,8 @@
  ******************************************************************************
  */
 
+#include <atomic>
+
 #include "xenia/base/logging.h"
 #include "xenia/emulator.h"
 #include "xenia/hid/input.h"
@@ -120,14 +122,21 @@ dword_result_t XamInputGetState_entry(dword_t user_index, dword_t flags,
 
   // The Basically360 Guide up over the game: the game keeps running behind
   // it but doesn't get the presses meant for the Guide (as on the console).
+  // Buttons still held when it closes (the A that answered it) stay hidden
+  // from the game until they're let go - else the game sees them pressed
+  // anew (Minecraft Store: A on a Marketplace window chose the pack again,
+  // and the window came back, over and over).
+  static std::atomic<uint16_t> held_from_guide[XUserMaxUserCount] = {};
   if (kernel_state()->xam_state()->IsUIActive() || b360::GuideOpen()) {
     // 58410A24
     X_INPUT_STATE discarded_state = {};
     auto input_system = kernel_state()->emulator()->input_system();
     auto lock = input_system->lock();
-    return input_system->GetState(
+    X_RESULT r = input_system->GetState(
         user_index, !flags ? X_INPUT_FLAG::X_INPUT_FLAG_GAMEPAD : flags,
         &discarded_state);
+    held_from_guide[user_index] = 0xFFFF;  // (everything, until seen let go)
+    return r;
   }
 
   // Games call this with a NULL state ptr, probably as a query.
@@ -150,6 +159,12 @@ dword_result_t XamInputGetState_entry(dword_t user_index, dword_t flags,
   }
 
   if (input_state && result == X_ERROR_SUCCESS) {
+    if (uint16_t held = held_from_guide[user_index].load()) {
+      const uint16_t now_down = input_state->gamepad.buttons;
+      held &= now_down;  // let go since: the game may have it again
+      held_from_guide[user_index] = held;
+      input_state->gamepad.buttons = now_down & ~held;
+    }
     if (auto patch = kernel_state()->xmp_volume_patch()) {
       patch->OnInputPoll(input_state->packet_number);
     }

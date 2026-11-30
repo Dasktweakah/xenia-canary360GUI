@@ -53,6 +53,7 @@ DEFINE_uint32(kernel_build_version, 1888, "Define current kernel version",
               "Kernel");
 
 DECLARE_string(cl);
+DECLARE_bool(xnet_online);
 
 namespace xe {
 namespace kernel {
@@ -1146,10 +1147,16 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
   }
   if (!has_notified_live_startup_ && listener->mask() & kXNotifyLive) {
     has_notified_live_startup_ = true;
-    // X_ONLINE_S_LOGON_DISCONNECTED
-    listener->EnqueueNotification(kXNotificationLiveConnectionChanged,
-                                  0x001510F1L);
-    listener->EnqueueNotification(kXNotificationLiveLinkStateChanged, 0);
+    // X_ONLINE_S_LOGON_DISCONNECTED - Basically360: or, with xnet_online,
+    // X_ONLINE_S_LOGON_CONNECTION_ESTABLISHED, as XLiveBaseLogonGetHR says.
+    // Minecraft TU33 keeps the last of these and checks it once its store's
+    // offers have loaded: told "disconnected", it said "Connection lost" and
+    // went back to the main menu.
+    listener->EnqueueNotification(
+        kXNotificationLiveConnectionChanged,
+        cvars::xnet_online ? 0x001510F0L : 0x001510F1L);
+    listener->EnqueueNotification(kXNotificationLiveLinkStateChanged,
+                                  cvars::xnet_online ? 1 : 0);
   }
 
   if (!has_notified_xmp_startup_ && listener->mask() & kXNotifyXmp) {

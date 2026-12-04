@@ -37,6 +37,12 @@ DEFINE_string(
     "the monitor.",
     "Display");
 
+DEFINE_bool(b360_hide_from_taskbar, false,
+            "Basically360: Xenia's window never shows on the taskbar or in "
+            "Alt+Tab (a tool window, as the Basically360 dashboard's is) - "
+            "for the 360's own dashboard kept running behind it.",
+            "UI");
+
 namespace xe {
 namespace ui {
 
@@ -130,7 +136,11 @@ bool Win32Window::OpenImpl() {
   // potentially more accurately determine the initial monitor.
   dpi_ = GetCurrentSystemDpi();
   DWORD window_style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN | WS_CLIPSIBLINGS;
-  DWORD window_ex_style = WS_EX_APPWINDOW | WS_EX_CONTROLPARENT;
+  // Basically360: a tool window (not on the taskbar, not in Alt+Tab) when
+  // asked.
+  DWORD window_ex_style =
+      (cvars::b360_hide_from_taskbar ? WS_EX_TOOLWINDOW : WS_EX_APPWINDOW) |
+      WS_EX_CONTROLPARENT;
   RECT window_size_rect;
   window_size_rect.left = 0;
   window_size_rect.top = 0;

@@ -1,0 +1,158 @@
+/**
+ ******************************************************************************
+ * Xenia : Xbox 360 Emulator Research Project                                 *
+ ******************************************************************************
+ * Basically360: the 360's own dashboard (dash.xex) starting a game and the  *
+ * game going back to it - Xenia runs one title at a time, so it starts      *
+ * itself again on the next one.                                             *
+ ******************************************************************************
+ */
+
+#include "xenia/kernel/xam/b360_relaunch.h"
+
+#include <string>
+#include <vector>
+
+#include "xenia/base/cvar.h"
+#include "xenia/base/logging.h"
+#include "xenia/base/platform.h"
+#include "xenia/base/string.h"
+#include "xenia/config.h"
+#include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/xam/user_profile.h"
+#include "xenia/kernel/xam/xam_state.h"
+#include "xenia/xbox.h"
+
+#if XE_PLATFORM_WIN32
+#include "xenia/base/platform_win.h"  // (with shellapi.h)
+#endif
+
+DEFINE_string(b360_return_to, "",
+              "Basically360: the title (the 360's dashboard) to start again "
+              "when this one asks to go back to the dashboard.",
+              "Kernel");
+
+namespace xe {
+namespace kernel {
+namespace xam {
+namespace b360 {
+
+#if XE_PLATFORM_WIN32
+
+// The command line's arguments after the program.
+static std::vector<std::wstring> Arguments() {
+  std::vector<std::wstring> out;
+  int count = 0;
+  LPWSTR* args = CommandLineToArgvW(GetCommandLineW(), &count);
+  if (!args) {
+    return out;
+  }
+  for (int i = 1; i < count; i++) {
+    out.emplace_back(args[i]);
+  }
+  LocalFree(args);
+  return out;
+}
+
+static bool IsOption(const std::wstring& a) {
+  return a.size() > 2 && a[0] == L'-' && a[1] == L'-';
+}
+
+static bool StartsWith(const std::wstring& a, const wchar_t* prefix) {
+  return a.rfind(prefix, 0) == 0;
+}
+
+static std::wstring Quote(const std::wstring& a) {
+  if (!a.empty() && a.find_first_of(L" \t\"") == std::wstring::npos) {
+    return a;
+  }
+  std::wstring out = L"\"";
+  for (wchar_t c : a) {
+    if (c == L'"') {
+      out += L'\\';
+    }
+    out += c;
+  }
+  return out + L"\"";
+}
+
+static std::wstring Wide(const std::string& s) {
+  const auto u = xe::to_utf16(s);
+  return std::wstring(u.begin(), u.end());
+}
+
+std::string CommandLineTarget() {
+  for (const auto& a : Arguments()) {
+    if (!IsOption(a)) {
+      return xe::to_utf8(std::u16string(a.begin(), a.end()));
+    }
+  }
+  return "";
+}
+
+bool RelaunchXenia(const std::string& target, const std::string& return_to) {
+  wchar_t exe[MAX_PATH] = {};
+  GetModuleFileNameW(nullptr, exe, MAX_PATH);
+  std::wstring command_line = Quote(exe);
+  // The options as they were (they use --name=value), not the target, the
+  // profile slots or where to go back.
+  for (const auto& a : Arguments()) {
+    if (!IsOption(a) || StartsWith(a, L"--logged_profile_slot_") ||
+        StartsWith(a, L"--b360_return_to")) {
+      continue;
+    }
+    command_line += L" " + Quote(a);
+  }
+  // The profiles signed in now, on the controllers they're on.
+  auto* xam = kernel_state()->xam_state();
+  for (uint32_t i = 0; i < XUserMaxUserCount; i++) {
+    const auto* profile = xam->GetUserProfile(i);
+    command_line += L" --logged_profile_slot_" + std::to_wstring(i) +
+                    L"_xuid=" +
+                    Wide(profile ? fmt::format("{:016X}", profile->xuid())
+                                 : std::string("0"));
+  }
+  if (!return_to.empty()) {
+    command_line += L" " + Quote(L"--b360_return_to=" + Wide(return_to));
+  }
+  if (!target.empty()) {
+    command_line += L" " + Quote(Wide(target));
+  }
+
+  XELOGI("Basically360: starting Xenia again: {}",
+         xe::to_utf8(std::u16string(command_line.begin(), command_line.end())));
+  config::SaveConfig();
+  xe::FlushLog();
+
+  wchar_t directory[MAX_PATH] = {};
+  GetCurrentDirectoryW(MAX_PATH, directory);
+  STARTUPINFOW startup_info = {};
+  startup_info.cb = sizeof(startup_info);
+  PROCESS_INFORMATION process_info = {};
+  if (!CreateProcessW(nullptr, command_line.data(), nullptr, nullptr, FALSE, 0,
+                      nullptr, directory, &startup_info, &process_info)) {
+    XELOGE("Basically360: couldn't start Xenia again ({})", GetLastError());
+    return false;
+  }
+  CloseHandle(process_info.hThread);
+  CloseHandle(process_info.hProcess);
+  TerminateProcess(GetCurrentProcess(), 0);
+  return true;
+}
+
+#else
+
+std::string CommandLineTarget() { return ""; }
+
+bool RelaunchXenia(const std::string& target, const std::string& return_to) {
+  (void)target;
+  (void)return_to;
+  return false;
+}
+
+#endif  // XE_PLATFORM_WIN32
+
+}  // namespace b360
+}  // namespace xam
+}  // namespace kernel
+}  // namespace xe

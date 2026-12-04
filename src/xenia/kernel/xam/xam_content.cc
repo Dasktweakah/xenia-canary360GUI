@@ -13,8 +13,10 @@
 #include "xenia/kernel/info/file.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/smc.h"
+#include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_relaunch.h"
 #include "xenia/kernel/xam/xam_content_device.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
@@ -889,6 +891,33 @@ dword_result_t xeXamContentLaunchImage(dword_t user_index,
     if (result != X_ERROR_SUCCESS) {
       return result;
     };
+
+    // Basically360: the 360's own dashboard (dash.xex) starting a game from
+    // My Games. The package is in Xenia's content folder (GAME: is the
+    // dashboard's own folder there); Xenia runs one title at a time, so it
+    // starts again on the game - the profiles signed in kept, and set to come
+    // back to the dashboard when the game asks for it.
+    if (kernel_state()->title_id() == kDashboardID) {
+      const std::filesystem::path package =
+          kernel_state()->emulator()->content_root() / "0000000000000000" /
+          fmt::format("{:08X}", content_data.title_id.get()) /
+          fmt::format("{:08X}",
+                      static_cast<uint32_t>(content_data.content_type.get())) /
+          content_data.file_name();
+      if (!std::filesystem::exists(package)) {
+        XELOGW("Dashboard launch: no package {}", xe::path_to_utf8(package));
+        return X_STATUS_NO_SUCH_FILE;
+      }
+      auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
+      auto& loader_data = xam->loader_data();
+      loader_data.host_path = xe::path_to_utf8(package);
+      loader_data.launch_path = xex_path ? xex_path.value() : "default.xex";
+      xam->SaveLoaderData();
+      XELOGI("Dashboard launch: {} ({})", loader_data.host_path,
+             loader_data.launch_path);
+      b360::RelaunchXenia("", b360::CommandLineTarget());
+      return X_STATUS_UNSUCCESSFUL;  // only if Xenia couldn't start again
+    }
 
     // This should be done via content_manager, however as it isn't capable of
     // such action we need to improvise.

@@ -16,6 +16,7 @@
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_relaunch.h"
 #include "xenia/kernel/xam/xam.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
@@ -52,6 +53,7 @@ DEFINE_bool(staging_mode, 0,
             "Kernel");
 
 DECLARE_bool(xnet_online);
+DECLARE_string(b360_return_to);
 
 namespace xe {
 namespace kernel {
@@ -506,6 +508,12 @@ DECLARE_XAM_EXPORT1(XamLoaderGetLaunchData, kNone, kSketchy);
 // dashboard." first; whatever started Xenia (the Basically360 dashboard) is
 // what the player goes back to. Does not return.
 [[noreturn]] static void ExitToDashboard() {
+  // Started from the 360's own dashboard (dash.xex): back to it.
+  if (!cvars::b360_return_to.empty()) {
+    XELOGI("Game requested exit to dashboard: back to {}",
+           cvars::b360_return_to);
+    b360::RelaunchXenia(cvars::b360_return_to, "");
+  }
   XELOGI("Game requested exit to dashboard: closing Xenia");
   config::SaveConfig();
   xe::FlushLog();
@@ -525,6 +533,11 @@ void XamLoaderLaunchTitle_entry(lpstring_t raw_name_ptr, dword_t flags) {
   if (raw_name_ptr && !raw_name_ptr.value().empty()) {
     loader_data.launch_path = xe::path_to_utf8(raw_name_ptr.value());
     xam->SaveLoaderData();
+    // Basically360: started from the 360's own dashboard - Xenia starts again
+    // on its own (the loader data's title), still set to go back there.
+    if (!cvars::b360_return_to.empty()) {
+      b360::RelaunchXenia("", cvars::b360_return_to);
+    }
     title = "Title was restarted";
     message =
         "Title closed with new launch data. \nPlease restart Xenia. "

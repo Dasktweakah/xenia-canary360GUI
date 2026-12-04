@@ -10,6 +10,7 @@
 #ifndef XENIA_KERNEL_XAM_B360_BRIDGE_H_
 #define XENIA_KERNEL_XAM_B360_BRIDGE_H_
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -27,6 +28,20 @@ bool Available();
 // there or the pipe broke: the caller falls back to Xenia's own screen or a
 // default answer.
 bool Ask(const std::vector<std::string>& fields, std::string* reply);
+
+// One of the dashboard's friends (its Discord friends and the people on
+// Basically360), as the 360 dashboard's friends list shows them.
+struct Friend {
+  uint64_t xuid = 0;
+  std::string gamertag;
+  uint32_t state = 0;  // XONLINE_FRIENDSTATE flags
+  uint32_t title_id = 0;
+  std::string presence;  // UTF-8
+};
+
+// The dashboard's friends list (FRIENDLIST, answered at once); empty if the
+// dashboard isn't running or has no friends to give.
+std::vector<Friend> Friends();
 
 // Whether the dashboard's Guide is up over the game (the dashboard sets the
 // named event Basically360-guide-open while it is). The game keeps running

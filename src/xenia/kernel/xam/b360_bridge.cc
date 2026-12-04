@@ -12,6 +12,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
@@ -104,6 +105,46 @@ bool Ask(const std::vector<std::string>& fields, std::string* reply) {
   return true;
 }
 
+std::vector<Friend> Friends() {
+  std::vector<Friend> out;
+  std::string answer;
+  if (!Available() || !Ask({"FRIENDLIST"}, &answer)) {
+    return out;
+  }
+  size_t start = 0;
+  while (start < answer.size()) {
+    size_t end = answer.find('\n', start);
+    if (end == std::string::npos) {
+      end = answer.size();
+    }
+    std::string line = answer.substr(start, end - start);
+    start = end + 1;
+    std::vector<std::string> f;
+    size_t a = 0;
+    for (;;) {
+      size_t t = line.find('\t', a);
+      f.push_back(line.substr(a, t == std::string::npos ? t : t - a));
+      if (t == std::string::npos) {
+        break;
+      }
+      a = t + 1;
+    }
+    if (f.size() < 5 || f[0].empty()) {
+      continue;
+    }
+    Friend fr;
+    fr.xuid = std::strtoull(f[0].c_str(), nullptr, 16);
+    fr.gamertag = f[1].substr(0, 15);
+    fr.state = uint32_t(std::strtoul(f[2].c_str(), nullptr, 16));
+    fr.title_id = uint32_t(std::strtoul(f[3].c_str(), nullptr, 16));
+    fr.presence = f[4];
+    if (fr.xuid) {
+      out.push_back(std::move(fr));
+    }
+  }
+  return out;
+}
+
 bool GuideOpen() {
   // The event is opened once the dashboard has made it; until then, looked for
   // again at most every two seconds (this is asked on every controller read).
@@ -134,6 +175,8 @@ bool GuideOpen() {
 #else
 
 bool Available() { return false; }
+
+std::vector<Friend> Friends() { return {}; }
 
 bool GuideOpen() { return false; }
 

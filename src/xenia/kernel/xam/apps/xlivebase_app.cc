@@ -14,7 +14,9 @@
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/string.h"
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/xam/b360_bridge.h"
 #include "xenia/kernel/xam/lan_live.h"
 #include "xenia/kernel/xenumerator.h"
 
@@ -184,6 +186,44 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
           ++lan_friends;
         }
       }
+      // Basically360 (v3.00): the dashboard's friends - its Discord friends,
+      // requests both ways, what the ones on Basically360 are playing - for the
+      // 360's own dashboard and any game that lists friends. Only this
+      // computer's list; nothing goes to Xbox Live.
+      size_t b360_friends = 0;
+      if (user_index == 0) {
+        auto list = b360::Friends();
+        for (size_t i = starting_index; i < list.size(); ++i) {
+          if (lan_friends + b360_friends >= friends_to_return) {
+            break;
+          }
+          const auto& f = list[i];
+          uint8_t* item = e->AppendItem();
+          std::memset(item, 0, kFriendSize);
+          xe::store_and_swap<uint64_t>(item + 0x00, f.xuid);
+          std::strncpy(reinterpret_cast<char*>(item + 0x08), f.gamertag.c_str(),
+                       15);
+          xe::store_and_swap<uint32_t>(item + 0x18, f.state);
+          xe::store_and_swap<uint32_t>(item + 0x24, f.title_id);
+          std::u16string presence = xe::to_utf16(f.presence);
+          if (presence.size() > 63) {
+            presence.resize(63);
+          }
+          xe::store_and_swap<uint32_t>(item + 0x40, uint32_t(presence.size()));
+          for (size_t c = 0; c < presence.size(); ++c) {
+            xe::store_and_swap<uint16_t>(item + 0x44 + c * 2,
+                                         uint16_t(presence[c]));
+          }
+          ++b360_friends;
+        }
+        if (!list.empty()) {
+          XELOGI(
+              "XFriendsCreateEnumerator: {} of Basically360's {} friend(s), "
+              "first {} {:016X} state {:08X}",
+              b360_friends, list.size(), list[0].gamertag, list[0].xuid,
+              list[0].state);
+        }
+      }
       if (buffer_size_ptr) {
         xe::store_and_swap<uint32_t>(memory_->TranslateVirtual(buffer_size_ptr),
                                      kFriendSize * friends_to_return);
@@ -195,8 +235,8 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
       XELOGD(
           "XFriendsCreateEnumerator(user {}, start {}, count {}) -> {} "
           "friend(s), handle {:08X}",
-          user_index, starting_index, friends_to_return, lan_friends,
-          e->handle());
+          user_index, starting_index, friends_to_return,
+          lan_friends + b360_friends, e->handle());
       return X_E_SUCCESS;
     }
     case 0x00058023: {

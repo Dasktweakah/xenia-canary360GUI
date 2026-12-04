@@ -36,6 +36,7 @@
 #include "xenia/gpu/command_processor.h"
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/hid/input_system.h"
+#include "xenia/kernel/xam/b360_relaunch.h"
 #include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_state.h"
@@ -57,6 +58,8 @@ DECLARE_bool(debug);
 DECLARE_string(hid);
 
 DECLARE_bool(guide_button);
+
+DECLARE_string(b360_return_to);
 
 DECLARE_bool(clear_memory_page_state);
 
@@ -289,6 +292,14 @@ void EmulatorWindow::OnEmulatorInitialized() {
 }
 
 void EmulatorWindow::EmulatorWindowListener::OnClosing(ui::UIEvent& e) {
+  // Basically360: a game started from the 360's own dashboard, closed (its X,
+  // Alt+F4, or the Basically360 Guide's Xbox Home): back to that dashboard,
+  // as the console goes back to it, instead of Xenia just closing.
+  if (!cvars::b360_return_to.empty()) {
+    XELOGI("Basically360: the game's window closed - back to {}",
+           cvars::b360_return_to);
+    kernel::xam::b360::RelaunchXenia(cvars::b360_return_to, "");
+  }
   emulator_window_.app_context_.QuitFromUIThread();
 }
 

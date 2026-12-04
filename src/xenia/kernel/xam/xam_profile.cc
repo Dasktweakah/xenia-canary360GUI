@@ -48,9 +48,22 @@ dword_result_t XamProfileOpen_entry(
   /* Notes:
       - If xuid is not local then returns X_ERROR_INVALID_PARAMETER
   */
-  if (!kernel_state()->xam_state()->profile_manager()->MountProfile(
-          xuid, mount_path.value())) {
+  // Basically360: the 17559 dashboard opens the signed-in profile as DASHUSER
+  // for its own settings; opening it again while that name is still open
+  // (it does, on sign-in) failed and left the second mount half made. The
+  // name already open is the profile asked for, so it's kept as it is.
+  const std::string mount = mount_path.value();
+  if (kernel_state()->content_manager()->FindPackage(mount)) {
+    XELOGI("XamProfileOpen: {:016X} already open as {}",
+           static_cast<uint64_t>(xuid), mount);
+  } else if (!kernel_state()->xam_state()->profile_manager()->MountProfile(
+                 xuid, mount)) {
+    XELOGW("XamProfileOpen: {:016X} couldn't be opened as {}",
+           static_cast<uint64_t>(xuid), mount);
     return X_ERROR_INVALID_PARAMETER;
+  } else {
+    XELOGI("XamProfileOpen: {:016X} opened as {}", static_cast<uint64_t>(xuid),
+           mount);
   }
   if (content_data_ptr) {
     content_data_ptr->content_type = XContentType::kProfile;

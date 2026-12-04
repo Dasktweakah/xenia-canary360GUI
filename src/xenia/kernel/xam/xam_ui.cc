@@ -16,6 +16,7 @@
 #include "xenia/base/system.h"
 #include "xenia/hid/input_system.h"
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_bridge.h"
 #include "xenia/kernel/xam/xam_content_device.h"
@@ -1202,7 +1203,11 @@ X_RESULT xeXamShowSigninUI(uint32_t user_index, uint32_t users_needed,
   // up for the controller that asked - a second player pressing START in a
   // split-screen game - instead of Xenia's. The profile picked is signed in on
   // that controller; B (nothing picked) leaves it as it was.
-  if (b360::Available()) {
+  // ...but not while the 360's own dashboard (dash.xex) is what's running:
+  // Basically360 stands aside then (it drops its pop-ups while the dashboard's
+  // window is up), so the request would never be answered - Xenia's own Sign
+  // In comes up instead.
+  if (b360::Available() && kernel_state()->title_id() != kDashboardID) {
     auto* profiles = kernel_state()->xam_state()->profile_manager();
     uint32_t slot =
         kernel_state()->emulator()->input_system()->GetLastUsedSlot();

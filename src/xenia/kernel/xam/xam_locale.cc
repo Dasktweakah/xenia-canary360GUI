@@ -352,10 +352,14 @@ void XamGetOnlineLanguageAndCountry_entry(qword_t xuid,
     uint8_t* country_buffer =
         kernel_memory()->TranslateVirtual<uint8_t*>(country_result_buffer);
 
+    // Basically360: a profile with no country (an offline one, never on
+    // Live) gets the console's, as XamUserGetOnlineCountryFromXUID does - the
+    // 17559 dashboard crashed at start with a signed-in profile's country 0.
     const uint8_t country_id =
-        user ? user->GetCountry()
-             : kernel_state()->xconfig()->ReadSetting<uint8_t>(
-                   XCONFIG_USER_CATEGORY, XCONFIG_USER_COUNTRY);
+        user && user->GetCountry()
+            ? static_cast<uint8_t>(user->GetCountry())
+            : kernel_state()->xconfig()->ReadSetting<uint8_t>(
+                  XCONFIG_USER_CATEGORY, XCONFIG_USER_COUNTRY);
 
     *country_buffer = country_id;
   }
@@ -365,10 +369,14 @@ void XamGetOnlineLanguageAndCountry_entry(qword_t xuid,
         kernel_memory()->TranslateVirtual<uint8_t*>(language_result_buffer);
 
     const uint32_t desired_language =
-        user ? user->GetLanguage()
-             : kernel_state()->xconfig()->ReadSetting<uint32_t>(
-                   XCONFIG_USER_CATEGORY,
-                   XCONFIG_USER_CATEGORY_ENTRIES::XCONFIG_USER_LANGUAGE);
+        user && user->GetLanguage()
+            ? user->GetLanguage()
+            : kernel_state()->xconfig()->ReadSetting<uint32_t>(
+                  XCONFIG_USER_CATEGORY,
+                  XCONFIG_USER_CATEGORY_ENTRIES::XCONFIG_USER_LANGUAGE);
+    XELOGI("XamGetOnlineLanguageAndCountry: {:016X} language {} (profile {})",
+           static_cast<uint64_t>(xuid), desired_language,
+           user ? user->GetLanguage() : 0);
 
     *language_buffer = static_cast<uint8_t>(desired_language);
   }

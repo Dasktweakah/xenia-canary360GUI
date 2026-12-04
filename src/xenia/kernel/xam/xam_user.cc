@@ -7,6 +7,7 @@
  ******************************************************************************
  */
 
+#include <map>
 #include <ranges>
 
 #include "xenia/base/logging.h"
@@ -1272,28 +1273,69 @@ dword_result_t XamUserLogon_entry(lpqword_t xuids_ptr, dword_t flags,
 }
 DECLARE_XAM_EXPORT1(XamUserLogon, kUserProfiles, kImplemented);
 
-dword_result_t XamUserLogonEx_entry(pointer_t<X_PROFILEENUMRESULT> profile_ptr,
-                                    dword_t flags,
+// Basically360: the dashboard's own "sign in or out" screen signs a profile in
+// with XamUserLogonEx - an XUID for each controller (as XamUserLogon) and
+// flags (17559's dash: OfflineOnly | AddUser | NoPopupNotification). It was a
+// stub that reported success and signed nobody in, so the dashboard waited
+// for the sign-in change forever ("SIGNING IN..."). Each XUID is signed in on
+// its own controller, which sends the sign-in change the dashboard waits for.
+dword_result_t XamUserLogonEx_entry(lpqword_t xuids_ptr, dword_t flags,
                                     pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
-  auto run = [profile_ptr, flags](uint32_t& extended_error,
-                                  uint32_t& length) -> X_RESULT {
-    X_STATUS result = X_ERROR_SUCCESS;
+  if (!xuids_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+  const auto host_xuids_ptr =
+      kernel_memory()->TranslateVirtual<xe::be<uint64_t>*>(xuids_ptr);
+  std::vector<uint64_t> xuids(XUserMaxUserCount);
+  for (uint32_t i = 0; i < XUserMaxUserCount; i++) {
+    xuids[i] = host_xuids_ptr[i];
+  }
 
-    extended_error = X_HRESULT_FROM_WIN32(result);
+  auto run = [xuids, flags](uint32_t& extended_error,
+                            uint32_t& length) -> X_RESULT {
+    auto const profile_manager = kernel_state()->xam_state()->profile_manager();
+    const uint32_t f = flags;
+
+    if (f & static_cast<uint32_t>(UserLogonFlags::RemoveUser)) {
+      for (const uint64_t xuid : xuids) {
+        if (xuid && kernel_state()->xam_state()->IsUserSignedIn(xuid)) {
+          profile_manager->Logout(
+              profile_manager->GetUserIndexAssignedToProfile(xuid), true);
+        }
+      }
+    } else {
+      std::map<uint8_t, uint64_t> logins;
+      for (uint32_t i = 0; i < XUserMaxUserCount; i++) {
+        const uint64_t xuid = xuids[i];
+        if (!xuid) {
+          continue;
+        }
+        if (!profile_manager->GetAccount(xuid)) {
+          XELOGW("XamUserLogonEx: no profile {:016X} (controller {})", xuid, i);
+          continue;
+        }
+        XELOGI("XamUserLogonEx: {:016X} on controller {} (flags {:08X})", xuid,
+               i, f);
+        logins[static_cast<uint8_t>(i)] = xuid;
+      }
+      if (!logins.empty()) {
+        profile_manager->LoginMultiple(logins);
+      }
+    }
+
+    extended_error = X_HRESULT_FROM_WIN32(X_ERROR_SUCCESS);
     length = 0;
-
-    return result;
+    return X_ERROR_SUCCESS;
   };
 
   if (!overlapped_ptr) {
     uint32_t extended_error, length = 0;
     return run(extended_error, length);
-  } else {
-    kernel_state()->CompleteOverlappedDeferredEx(run, overlapped_ptr);
-    return X_ERROR_IO_PENDING;
   }
+  kernel_state()->CompleteOverlappedDeferredEx(run, overlapped_ptr);
+  return X_ERROR_IO_PENDING;
 }
-DECLARE_XAM_EXPORT1(XamUserLogonEx, kUserProfiles, kSketchy);
+DECLARE_XAM_EXPORT1(XamUserLogonEx, kUserProfiles, kImplemented);
 
 }  // namespace xam
 }  // namespace kernel

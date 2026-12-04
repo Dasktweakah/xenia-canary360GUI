@@ -123,6 +123,75 @@ dword_result_t XamUserReadUserPreference_entry(
 }
 DECLARE_XAM_EXPORT1(XamUserReadUserPreference, kUserProfiles, kStub);
 
+// 0x816D9CE0: a user's age group (message 0x2300E to the profile app). The
+// dashboard checks for 2 (0x92810230: anything else is a restricted, younger
+// account), so an offline profile is an adult's.
+dword_result_t XamUserGetAgeGroup_entry(dword_t user_index, lpdword_t group,
+                                        pointer_t<XAM_OVERLAPPED> overlapped) {
+  if (!group) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+  if (user_index >= XUserMaxUserCount ||
+      !kernel_state()->xam_state()->IsUserSignedIn(user_index)) {
+    return X_ERROR_NO_SUCH_USER;
+  }
+  *group = 2;
+  if (overlapped) {
+    kernel_state()->CompleteOverlappedImmediate(overlapped, X_ERROR_SUCCESS);
+    return X_ERROR_IO_PENDING;
+  }
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamUserGetAgeGroup, kUserProfiles, kStub);
+
+// ---------------------------------------------------------------- party
+
+// 0x816AFBB8: the party's members (message 0x50000C to the party app) - there
+// is no party here.
+dword_result_t XamPartyGetUserListInternal_entry(lpvoid_t list) {
+  return 0x807D0003;  // X_PARTY_E_NOT_IN_PARTY
+}
+DECLARE_XAM_EXPORT1(XamPartyGetUserListInternal, kNone, kStub);
+
+// ---------------------------------------------------------------- cache
+
+// 0x816793F0 and its neighbours: xam's cache of downloaded things (tiles,
+// title names, gamer cards from Live) on the cache partition. Nothing is ever
+// downloaded here: every fetch misses, a store is let go.
+dword_result_t XamCacheFetchFile_entry(dword_t type, dword_t a, dword_t b,
+                                       dword_t c, lpvoid_t buffer,
+                                       lpdword_t size) {
+  return X_ERROR_FILE_NOT_FOUND;
+}
+DECLARE_XAM_EXPORT1(XamCacheFetchFile, kNone, kStub);
+
+dword_result_t XamCacheStoreFile_entry(dword_t type, dword_t a, dword_t b,
+                                       dword_t c, lpvoid_t buffer,
+                                       dword_t size) {
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamCacheStoreFile, kNone, kStub);
+
+dword_result_t XamCacheOpenFile_entry(dword_t type, dword_t a, dword_t b,
+                                      dword_t c, lpdword_t handle) {
+  return X_ERROR_FILE_NOT_FOUND;
+}
+DECLARE_XAM_EXPORT1(XamCacheOpenFile, kNone, kStub);
+
+dword_result_t XamCacheCloseFile_entry(dword_t handle) {
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamCacheCloseFile, kNone, kStub);
+
+dword_result_t XamCacheDeleteFile_entry(dword_t type, dword_t a, dword_t b,
+                                        dword_t c) {
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamCacheDeleteFile, kNone, kStub);
+
+dword_result_t XamCacheReset_entry(dword_t type) { return X_ERROR_SUCCESS; }
+DECLARE_XAM_EXPORT1(XamCacheReset, kNone, kStub);
+
 // ---------------------------------------------------------------- pictures
 
 // 0x816C8E10: the console's default pictures, from xam's own resources:

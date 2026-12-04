@@ -40,6 +40,11 @@ dword_result_t XUsbcamGetState_entry() {
 }
 DECLARE_XBOXKRNL_EXPORT1(XUsbcamGetState, kNone, kStub);
 
+// Basically360: XUsbcamCreate only says yes (no camera is made): nothing to
+// free.
+dword_result_t XUsbcamDestroy_entry(dword_t handle) { return 0; }
+DECLARE_XBOXKRNL_EXPORT1(XUsbcamDestroy, kNone, kStub);
+
 }  // namespace xboxkrnl
 }  // namespace kernel
 }  // namespace xe

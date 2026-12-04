@@ -9,8 +9,10 @@
 
 #include "xenia/kernel/xam/xam_module.h"
 
+#include "xenia/base/logging.h"
 #include "xenia/base/math.h"
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/xam/b360_xamres.h"
 #include "xenia/kernel/xam/xam_private.h"
 
 namespace xe {
@@ -26,6 +28,24 @@ XamModule::XamModule(Emulator* emulator, KernelState* kernel_state)
   Register##n##Exports(export_resolver_, kernel_state_);
 #include "xam_module_export_groups.inc"
 #undef XE_MODULE_EXPORT_GROUP
+}
+
+X_STATUS XamModule::GetSection(const std::string_view name,
+                               uint32_t* out_section_data,
+                               uint32_t* out_section_size) {
+  uint32_t data = 0, size = 0;
+  if (!b360::XamSection(name, &data, &size)) {
+    XELOGD("XamModule::GetSection({}): not found", name);
+    return X_STATUS_NOT_FOUND;
+  }
+  XELOGD("XamModule::GetSection({}) -> {:08X}, {} bytes", name, data, size);
+  if (out_section_data) {
+    *out_section_data = data;
+  }
+  if (out_section_size) {
+    *out_section_size = size;
+  }
+  return X_STATUS_SUCCESS;
 }
 
 static auto& get_xam_exports() {

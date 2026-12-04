@@ -33,6 +33,12 @@ DEFINE_string(b360_return_to, "",
               "when this one asks to go back to the dashboard.",
               "Kernel");
 
+DEFINE_string(b360_prior_title, "",
+              "Basically360: the title (its ID, in hex) that ran before this "
+              "one - set when Xenia starts itself again on the next title; "
+              "XamLoaderGetPriorTitleId answers with it.",
+              "Kernel");
+
 namespace xe {
 namespace kernel {
 namespace xam {
@@ -99,7 +105,8 @@ bool RelaunchXenia(const std::string& target, const std::string& return_to) {
   // profile slots or where to go back.
   for (const auto& a : Arguments()) {
     if (!IsOption(a) || StartsWith(a, L"--logged_profile_slot_") ||
-        StartsWith(a, L"--b360_return_to")) {
+        StartsWith(a, L"--b360_return_to") ||
+        StartsWith(a, L"--b360_prior_title")) {
       continue;
     }
     command_line += L" " + Quote(a);
@@ -113,6 +120,10 @@ bool RelaunchXenia(const std::string& target, const std::string& return_to) {
                     Wide(profile ? fmt::format("{:016X}", profile->xuid())
                                  : std::string("0"));
   }
+  // The title running now: the next one's "prior title" (the 360's dashboard
+  // puts the game just played first).
+  command_line += L" --b360_prior_title=" +
+                  Wide(fmt::format("{:08X}", kernel_state()->title_id()));
   if (!return_to.empty()) {
     command_line += L" " + Quote(L"--b360_return_to=" + Wide(return_to));
   }

@@ -123,6 +123,25 @@ static qword_result_t KeQueryInterruptTime_entry(const ppc_context_t& ctx) {
 }
 DECLARE_XBOXKRNL_EXPORT1(KeQueryInterruptTime, kNone, kImplemented);
 
+// Basically360: Etx is the system's event tracing (logs for Microsoft). A
+// producer registering gets a handle of none and logs nowhere.
+dword_result_t EtxProducerRegister_entry(lpvoid_t descriptor,
+                                         lpdword_t handle_ptr) {
+  if (handle_ptr) {
+    *handle_ptr = 0;
+  }
+  return X_STATUS_SUCCESS;
+}
+DECLARE_XBOXKRNL_EXPORT1(EtxProducerRegister, kNone, kStub);
+
+dword_result_t EtxProducerUnregister_entry(dword_t handle) {
+  return X_STATUS_SUCCESS;
+}
+DECLARE_XBOXKRNL_EXPORT1(EtxProducerUnregister, kNone, kStub);
+
+dword_result_t EtxProducerLog_entry(dword_t handle) { return X_STATUS_SUCCESS; }
+DECLARE_XBOXKRNL_EXPORT1(EtxProducerLog, kNone, kStub);
+
 dword_result_t MicDeviceRequest_entry(pointer_t<X_MIC_DEVICE> device_ptr) {
   if (!device_ptr) {
     return X_STATUS_INVALID_PARAMETER;

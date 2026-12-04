@@ -1,0 +1,279 @@
+/**
+ ******************************************************************************
+ * Xenia : Xbox 360 Emulator Research Project                                 *
+ ******************************************************************************
+ * Basically360: xam functions the 360's own dashboard (17559) calls that    *
+ * Xenia didn't have, each written to answer as the real xam.xex (17559)     *
+ * does on a console with no Xbox Live connection - read from that xam.xex   *
+ * (addresses given are its own, load address 0x815F0000).                   *
+ ******************************************************************************
+ */
+
+#include <cstring>
+#include <mutex>
+
+#include "xenia/base/cvar.h"
+#include "xenia/base/logging.h"
+#include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_xamres.h"
+#include "xenia/kernel/xam/xam_private.h"
+#include "xenia/kernel/xam/xam_state.h"
+#include "xenia/xbox.h"
+
+DECLARE_string(b360_prior_title);
+
+namespace xe {
+namespace kernel {
+namespace xam {
+
+// ---------------------------------------------------------------- loader
+
+// 0x8169CFC8: the title that ran before this one (the loader's record), 0 if
+// none. Xenia starts itself again per title, so it's the one the relaunch
+// came from.
+dword_result_t XamLoaderGetPriorTitleId_entry() {
+  if (cvars::b360_prior_title.empty()) {
+    return 0;
+  }
+  return uint32_t(std::strtoul(cvars::b360_prior_title.c_str(), nullptr, 16));
+}
+DECLARE_XAM_EXPORT1(XamLoaderGetPriorTitleId, kNone, kImplemented);
+
+// ---------------------------------------------------------------- users
+
+// 0x816D8720: the users (a bit each) whose sign-in state has every bit of the
+// mask, signed in at all (bit 0) being one of them. A user's state word: 1
+// signed in, 2 signed in to Live.
+dword_result_t XamUserGetUserIndexMask_entry(dword_t mask) {
+  uint32_t out = 0;
+  auto xam = kernel_state()->xam_state();
+  for (uint32_t i = 0; i < XUserMaxUserCount; ++i) {
+    if (!xam->IsUserSignedIn(i)) {
+      continue;
+    }
+    const auto* profile = xam->GetUserProfile(i);
+    uint32_t state = 1;
+    if (profile && profile->signin_state() == 2) {
+      state |= 2;
+    }
+    if ((state & mask) == mask) {
+      out |= 1u << i;
+    }
+  }
+  return out;
+}
+DECLARE_XAM_EXPORT1(XamUserGetUserIndexMask, kUserProfiles, kImplemented);
+
+// 0x816D91B0: waits for the queued sign-ins and sign-outs to be done. Xenia's
+// happen at once: nothing waiting.
+dword_result_t XamUserFlushLogonQueue_entry(
+    pointer_t<XAM_OVERLAPPED> overlapped) {
+  if (overlapped) {
+    kernel_state()->CompleteOverlappedImmediate(overlapped, X_ERROR_SUCCESS);
+    return X_ERROR_IO_PENDING;
+  }
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamUserFlushLogonQueue, kUserProfiles, kImplemented);
+
+// 0x816E3018 / 0x816E2F98: eight bytes the dashboard leaves for itself (the
+// user last active), taken once: Get hands them over and forgets them.
+namespace {
+std::mutex last_active_mutex;
+bool last_active_set = false;
+uint64_t last_active_data = 0;
+}  // namespace
+
+dword_result_t XamSetLastActiveUserData_entry(lpqword_t data) {
+  std::lock_guard<std::mutex> lock(last_active_mutex);
+  if (data) {
+    last_active_set = true;
+    last_active_data = *data;
+  }
+  return 1;
+}
+DECLARE_XAM_EXPORT1(XamSetLastActiveUserData, kUserProfiles, kImplemented);
+
+dword_result_t XamGetLastActiveUserData_entry(lpqword_t data) {
+  std::lock_guard<std::mutex> lock(last_active_mutex);
+  if (!data || !last_active_set) {
+    return 0;
+  }
+  *data = last_active_data;
+  last_active_set = false;
+  return 1;
+}
+DECLARE_XAM_EXPORT1(XamGetLastActiveUserData, kUserProfiles, kImplemented);
+
+// 0x816B1F68: one of a user's preferences (message 0xB0082 to the profile
+// app). None are kept here: zero, as for a new profile.
+dword_result_t XamUserReadUserPreference_entry(
+    dword_t user_index, dword_t preference, lpdword_t value,
+    pointer_t<XAM_OVERLAPPED> overlapped) {
+  if (user_index >= XUserMaxUserCount || !value) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+  *value = 0;
+  if (overlapped) {
+    kernel_state()->CompleteOverlappedImmediate(overlapped, X_ERROR_SUCCESS);
+    return X_ERROR_IO_PENDING;
+  }
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamUserReadUserPreference, kUserProfiles, kStub);
+
+// ---------------------------------------------------------------- pictures
+
+// 0x816C8E10: the console's default pictures, from xam's own resources:
+// 0 the default system picture, 1 the dashboard's icon, 2 the licence store
+// icon (table at 0x81A82714). E_UNEXPECTED while they aren't there.
+dword_result_t XamGetDefaultImage_entry(dword_t index, lpdword_t data_ptr,
+                                        lpdword_t size_ptr) {
+  static const char* const kImages[][2] = {
+      {"xam", "defaultsystemimage.png"},
+      {"xam", "dashicon.png"},
+      {"shrdres", "ico_64x_licensestore.png"},
+  };
+  if (index >= 3) {
+    return X_E_INVALIDARG;
+  }
+  uint32_t data = 0, size = 0;
+  if (!b360::XamFile(kImages[index][0], kImages[index][1], &data, &size)) {
+    return static_cast<X_HRESULT>(0x8000FFFFL);
+  }
+  if (data_ptr) {
+    *data_ptr = data;
+  }
+  if (size_ptr) {
+    *size_ptr = size;
+  }
+  return X_E_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamGetDefaultImage, kNone, kImplemented);
+
+// 0x816C8E70: XamGetDefaultImage(0, ...).
+dword_result_t XamGetDefaultSystemImage_entry(lpdword_t data_ptr,
+                                              lpdword_t size_ptr) {
+  return XamGetDefaultImage_entry(0, data_ptr, size_ptr);
+}
+DECLARE_XAM_EXPORT1(XamGetDefaultSystemImage, kNone, kImplemented);
+
+// ---------------------------------------------------------------- timers
+
+// 0x816AD208: the offline (family) timer's two bytes - zero with no timer
+// set.
+void XamOfflineTimerGetData_entry(lpvoid_t data) {
+  if (data) {
+    std::memset(data, 0, 2);
+  }
+}
+DECLARE_XAM_EXPORT1(XamOfflineTimerGetData, kNone, kImplemented);
+
+// ---------------------------------------------------------------- packages
+
+// 0x816E9AC0: the package manager's experience mode (message 0x25005) - the
+// ordinary one here.
+dword_result_t XamPackageManagerGetExperienceMode_entry(dword_t mode) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(XamPackageManagerGetExperienceMode, kNone, kStub);
+
+// 0x816E8D40: the system package holding an indexed XEX (message 0x25002) -
+// there are none here.
+dword_result_t XamPackageManagerFindPackageContainingIndexedXEX_entry(
+    dword_t a, dword_t b, dword_t c, lpvoid_t out) {
+  if (!out) {
+    return X_E_INVALIDARG;
+  }
+  return X_HRESULT_FROM_WIN32(X_ERROR_FILE_NOT_FOUND);
+}
+DECLARE_XAM_EXPORT1(XamPackageManagerFindPackageContainingIndexedXEX, kNone,
+                    kStub);
+
+// ---------------------------------------------------------------- cloud
+// storage
+
+// 0x816A4E70: whether the user has turned on cloud saved games - not here.
+dword_result_t XamNetworkStorageHasUserEnabledStorage_entry(
+    dword_t user_index) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(XamNetworkStorageHasUserEnabledStorage, kNone, kStub);
+
+// 0x8170FF90: background downloads to cloud storage on or off - nothing to do.
+dword_result_t XamBackgroundDownloadNetworkStorageEnable_entry(dword_t on) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(XamBackgroundDownloadNetworkStorageEnable, kNone, kStub);
+
+// 0x81710C88: a callback for cloud storage changes - there are none.
+dword_result_t XamBackgroundDownloadNetworkStorageRegisterChangeCallback_entry(
+    lpvoid_t callback) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(XamBackgroundDownloadNetworkStorageRegisterChangeCallback,
+                    kNone, kStub);
+
+// 0x817F5EA8 (Xdf: the download framework for dashboard parts from Live) -
+// started and stopped, never used offline.
+dword_result_t XdfInitialize_entry() { return 0; }
+DECLARE_XAM_EXPORT1(XdfInitialize, kNone, kStub);
+
+dword_result_t XdfShutdown_entry() { return 0; }
+DECLARE_XAM_EXPORT1(XdfShutdown, kNone, kStub);
+
+// ---------------------------------------------------------------- reports
+
+// 0x816E46A0 (web instrumentation: usage reports for Microsoft) - no report
+// is ever made: the "no report" handle (-1), which the others ignore
+// (0x816E3E68 returns at once for -1 or 0).
+dword_result_t XamWebInstrumentationCreateReport_entry(dword_t a, dword_t b) {
+  return 0xFFFFFFFF;
+}
+DECLARE_XAM_EXPORT1(XamWebInstrumentationCreateReport, kNone, kStub);
+
+void XamWebInstrumentationSetUserVar_entry(dword_t report, dword_t a,
+                                           dword_t b) {}
+DECLARE_XAM_EXPORT1(XamWebInstrumentationSetUserVar, kNone, kStub);
+
+dword_result_t XamWebInstrumentationSendReport_entry(dword_t report) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(XamWebInstrumentationSendReport, kNone, kStub);
+
+void XamWebInstrumentationDestroyReport_entry(dword_t report) {}
+DECLARE_XAM_EXPORT1(XamWebInstrumentationDestroyReport, kNone, kStub);
+
+// ---------------------------------------------------------------- fitness
+
+// 0x8168F4E0: Kinect fitness started for a user (message 0xB0080).
+dword_result_t XamFitnessInitialize_entry(lpvoid_t data) {
+  if (!data) {
+    return X_E_INVALIDARG;
+  }
+  return X_E_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamFitnessInitialize, kNone, kStub);
+
+// 0x81698BF8: a 16-byte record ({size 0x10, ...}) of the body profile
+// records - none.
+dword_result_t XamFitnessClearBodyProfileRecords_entry(lpdword_t record) {
+  if (!record) {
+    return X_E_INVALIDARG;
+  }
+  if (record[0] != 0x10) {
+    return static_cast<X_HRESULT>(0x8000FFFFL);
+  }
+  record[1] = 0;
+  record[2] = 0;
+  record[3] = 0;
+  return X_E_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamFitnessClearBodyProfileRecords, kNone, kStub);
+
+}  // namespace xam
+}  // namespace kernel
+}  // namespace xe
+
+DECLARE_XAM_EMPTY_REGISTER_EXPORTS(B360System);

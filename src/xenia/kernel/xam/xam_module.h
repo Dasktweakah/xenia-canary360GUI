@@ -44,6 +44,11 @@ class XamModule : public KernelModule {
 
   void SetLaunchCallback(uint32_t callback) { callback_ = callback; }
 
+  // Basically360: xam's sections (shrdres, gamercrd, xam, skin ...) from the
+  // user's own xam.xex (b360_xamres).
+  X_STATUS GetSection(const std::string_view name, uint32_t* out_section_data,
+                      uint32_t* out_section_size) override;
+
   const LoaderData& loader_data() const { return loader_data_; }
   LoaderData& loader_data() { return loader_data_; }
 

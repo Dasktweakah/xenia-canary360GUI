@@ -291,6 +291,18 @@ dword_result_t VdSetDisplayModeOverride_entry(dword_t width, dword_t height,
 }
 DECLARE_XBOXKRNL_EXPORT1(VdSetDisplayModeOverride, kVideo, kStub);
 
+// Basically360: the 360's dashboard reads the TV's EDID (which modes the TV
+// takes) and sets the studio RGB range. There is no TV behind Xenia: no EDID
+// block (the dashboard then offers the standard modes), and the range is the
+// host's to decide.
+dword_result_t VdReadEEDIDBlock_entry(dword_t block, lpvoid_t buffer) {
+  return X_STATUS_UNSUCCESSFUL;
+}
+DECLARE_XBOXKRNL_EXPORT1(VdReadEEDIDBlock, kVideo, kStub);
+
+void VdSetStudioRGBMode_entry(dword_t mode) {}
+DECLARE_XBOXKRNL_EXPORT1(VdSetStudioRGBMode, kVideo, kStub);
+
 dword_result_t VdInitializeEngines_entry(unknown_t unk0, function_t callback,
                                          lpvoid_t arg, lpdword_t pfp_ptr,
                                          lpdword_t me_ptr) {

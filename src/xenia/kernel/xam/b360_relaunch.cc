@@ -109,6 +109,39 @@ bool RelaunchXenia(const std::string& target, const std::string& return_to) {
         StartsWith(a, L"--b360_prior_title")) {
       continue;
     }
+    // The log: a file of its own per start (the last one's kept), "... (2)",
+    // "... (3)" after the name it was given.
+    if (StartsWith(a, L"--log_file=")) {
+      std::wstring path = a.substr(11);
+      if (path.size() >= 2 && path.front() == L'"' && path.back() == L'"') {
+        path = path.substr(1, path.size() - 2);
+      }
+      std::wstring stem = path, ext;
+      const size_t dot = path.find_last_of(L'.');
+      const size_t slash = path.find_last_of(L"\\/");
+      if (dot != std::wstring::npos &&
+          (slash == std::wstring::npos || dot > slash)) {
+        stem = path.substr(0, dot);
+        ext = path.substr(dot);
+      }
+      // "name (2)" -> "name (3)"
+      int number = 1;
+      if (stem.size() > 4 && stem.back() == L')') {
+        const size_t open = stem.find_last_of(L'(');
+        if (open != std::wstring::npos && open > 0 && stem[open - 1] == L' ') {
+          const std::wstring digits =
+              stem.substr(open + 1, stem.size() - open - 2);
+          if (!digits.empty() &&
+              digits.find_first_not_of(L"0123456789") == std::wstring::npos) {
+            number = std::stoi(digits);
+            stem = stem.substr(0, open - 1);
+          }
+        }
+      }
+      command_line += L" " + Quote(L"--log_file=" + stem + L" (" +
+                                   std::to_wstring(number + 1) + L")" + ext);
+      continue;
+    }
     command_line += L" " + Quote(a);
   }
   // The profiles signed in now, on the controllers they're on.

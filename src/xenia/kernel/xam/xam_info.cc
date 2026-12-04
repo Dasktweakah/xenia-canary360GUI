@@ -499,6 +499,11 @@ dword_result_t XamLoaderGetLaunchData_entry(lpvoid_t buffer_ptr,
   uint32_t copy_size =
       std::min(uint32_t(loader_data.launch_data.size()), uint32_t(buffer_size));
   std::memcpy(buffer_ptr, loader_data.launch_data.data(), copy_size);
+  std::string dump;
+  for (uint32_t i = 0; i < std::min<uint32_t>(copy_size, 96); ++i) {
+    dump += fmt::format("{:02X}", loader_data.launch_data[i]);
+  }
+  XELOGI("XamLoaderGetLaunchData: {} bytes: {}", copy_size, dump);
   return X_ERROR_SUCCESS;
 }
 DECLARE_XAM_EXPORT1(XamLoaderGetLaunchData, kNone, kSketchy);
@@ -588,10 +593,15 @@ void XamLoaderLaunchTitleEx_entry(lpstring_t path, lpstring_t mount_root,
   auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
   auto& loader_data = xam->loader_data();
   const bool is_dashboard = kernel_state()->title_id() == kDashboardID;
+  std::string dump;
+  for (size_t i = 0; i < std::min<size_t>(loader_data.launch_data.size(), 96);
+       ++i) {
+    dump += fmt::format("{:02X}", loader_data.launch_data[i]);
+  }
   XELOGI(
       "XamLoaderLaunchTitleEx: to the dashboard (flags {:08X}, {} bytes of "
-      "launch data)",
-      uint32_t(flags), loader_data.launch_data.size());
+      "launch data: {})",
+      uint32_t(flags), loader_data.launch_data.size(), dump);
   if (is_dashboard || !cvars::b360_return_to.empty()) {
     // The next Xenia (the dashboard again) picks the launch data up.
     loader_data.host_path.clear();

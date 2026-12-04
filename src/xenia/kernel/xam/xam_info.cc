@@ -574,6 +574,38 @@ void XamLoaderLaunchTitle_entry(lpstring_t raw_name_ptr, dword_t flags) {
 }
 DECLARE_XAM_EXPORT1(XamLoaderLaunchTitle, kNone, kSketchy);
 
+// Basically360: XamLoaderLaunchTitleEx (xam 0x816A0D70: path, mount root,
+// command line, flags). With a path it's XamLoaderLaunchTitle. Without one it
+// goes (back) to the dashboard with the launch data set just before - how the
+// 360's own dashboard opens its Friends and other hub pages: it sets launch
+// data, then starts itself again (dash.xex 0x92189A44).
+void XamLoaderLaunchTitleEx_entry(lpstring_t path, lpstring_t mount_root,
+                                  lpstring_t command_line, dword_t flags) {
+  if (path && !path.value().empty()) {
+    XamLoaderLaunchTitle_entry(path, flags);
+    return;
+  }
+  auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
+  auto& loader_data = xam->loader_data();
+  const bool is_dashboard = kernel_state()->title_id() == kDashboardID;
+  XELOGI(
+      "XamLoaderLaunchTitleEx: to the dashboard (flags {:08X}, {} bytes of "
+      "launch data)",
+      uint32_t(flags), loader_data.launch_data.size());
+  if (is_dashboard || !cvars::b360_return_to.empty()) {
+    // The next Xenia (the dashboard again) picks the launch data up.
+    loader_data.host_path.clear();
+    loader_data.launch_path.clear();
+    loader_data.launch_flags = flags;
+    xam->SaveLoaderData();
+  }
+  if (is_dashboard) {
+    b360::RelaunchXenia(b360::CommandLineTarget(), cvars::b360_return_to);
+  }
+  ExitToDashboard();
+}
+DECLARE_XAM_EXPORT1(XamLoaderLaunchTitleEx, kNone, kSketchy);
+
 void XamLoaderTerminateTitle_entry() {
   // Basically360: exit to the dashboard straight away, no message.
   ExitToDashboard();

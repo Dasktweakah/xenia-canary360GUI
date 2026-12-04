@@ -1,0 +1,42 @@
+/**
+ ******************************************************************************
+ * Xenia : Xbox 360 Emulator Research Project                                 *
+ ******************************************************************************
+ * Basically360: the 360 dashboard's online modules (dash.social.lex ...)    *
+ * from the user's own console's System Auxiliary partition ("online"),      *
+ * read at run time.                                                         *
+ ******************************************************************************
+ */
+
+#ifndef XENIA_KERNEL_XAM_B360_ONLINE_H_
+#define XENIA_KERNEL_XAM_B360_ONLINE_H_
+
+#include <cstdint>
+#include <filesystem>
+#include <string>
+
+namespace xe {
+namespace kernel {
+namespace xam {
+namespace b360 {
+
+// The folder with the online modules (--b360_online_dir, or online\20449700
+// beside the title's xex), empty if there's none. Mounted as ONLINE: the
+// first time it's asked for.
+std::filesystem::path OnlineDir();
+
+// A module's guest path ("ONLINE:\dash.social.lex") if it's there, else "".
+std::string OnlineModulePath(const std::string& name);
+
+// The 360 dashboard's own "epix" section asked for: its offline home layout
+// (dashhome-offline.xml) gets the online Social channel (Dash.Social.lex) in
+// place of the offline one when dash.social.lex is there. Patched in place,
+// once.
+void PatchDashHome(uint32_t section_address, uint32_t section_size);
+
+}  // namespace b360
+}  // namespace xam
+}  // namespace kernel
+}  // namespace xe
+
+#endif  // XENIA_KERNEL_XAM_B360_ONLINE_H_

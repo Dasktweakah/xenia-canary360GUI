@@ -10,8 +10,10 @@
 #include "xenia/kernel/xboxkrnl/xboxkrnl_modules.h"
 #include "xenia/base/logging.h"
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 #include "xenia/xbox.h"
 
@@ -78,6 +80,12 @@ dword_result_t XexGetModuleSection_entry(lpvoid_t hmodule, lpstring_t name,
     uint32_t section_size = 0;
     result = module->GetSection(name.value(), &section_data, &section_size);
     if (XSUCCEEDED(result)) {
+      // Basically360: the 360 dashboard's home layout, with the online
+      // Social channel when the user's online modules are there.
+      if (name.value() == "epix" &&
+          kernel_state()->title_id() == kDashboardID) {
+        xam::b360::PatchDashHome(section_data, section_size);
+      }
       *data_ptr = section_data;
       *size_ptr = section_size;
     }

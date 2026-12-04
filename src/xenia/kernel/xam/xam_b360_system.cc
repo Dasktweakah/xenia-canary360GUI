@@ -14,8 +14,11 @@
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/string.h"
+#include "xenia/base/string_util.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xam/b360_xamres.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xam/xam_state.h"
@@ -259,6 +262,27 @@ dword_result_t XamPackageManagerFindPackageContainingIndexedXEX_entry(
 }
 DECLARE_XAM_EXPORT1(XamPackageManagerFindPackageContainingIndexedXEX, kNone,
                     kStub);
+
+// 0x816EA588: a system package's file path (by its file name) - the online
+// modules from the user's console (b360_online), as ONLINE:\\<name>.
+dword_result_t XamPackageManagerGetFilePathW_entry(lpu16string_t name,
+                                                   lpvoid_t buffer,
+                                                   dword_t buffer_chars) {
+  if (!name || !buffer || !buffer_chars) {
+    return X_E_INVALIDARG;
+  }
+  const std::string file = xe::to_utf8(name.value());
+  const std::string path = b360::OnlineModulePath(file);
+  XELOGI("XamPackageManagerGetFilePathW({}) -> {}", file,
+         path.empty() ? "not here" : path);
+  if (path.empty()) {
+    return X_HRESULT_FROM_WIN32(X_ERROR_FILE_NOT_FOUND);
+  }
+  xe::string_util::copy_and_swap_truncating(buffer.as<char16_t*>(),
+                                            xe::to_utf16(path), buffer_chars);
+  return X_E_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamPackageManagerGetFilePathW, kNone, kImplemented);
 
 // ---------------------------------------------------------------- cloud
 // storage

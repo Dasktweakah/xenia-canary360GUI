@@ -29,6 +29,13 @@ std::string CommandLineTarget();
 // Returns only if the new one couldn't be started.
 bool RelaunchXenia(const std::string& target, const std::string& return_to);
 
+// (--b360_dash_resident) The 360's own dashboard starting a game: the game
+// runs in a second Xenia (target "": the title in the loader data) set to just
+// close when it's done (--b360_return_to=resident); this one hides its window
+// and pauses until that one has closed, then comes back. Returns false if the
+// second one couldn't be started.
+bool RunGameBeside(const std::string& target);
+
 }  // namespace b360
 }  // namespace xam
 }  // namespace kernel

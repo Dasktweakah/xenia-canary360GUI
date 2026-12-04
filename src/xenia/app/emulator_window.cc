@@ -295,7 +295,7 @@ void EmulatorWindow::EmulatorWindowListener::OnClosing(ui::UIEvent& e) {
   // Basically360: a game started from the 360's own dashboard, closed (its X,
   // Alt+F4, or the Basically360 Guide's Xbox Home): back to that dashboard,
   // as the console goes back to it, instead of Xenia just closing.
-  if (!cvars::b360_return_to.empty()) {
+  if (!cvars::b360_return_to.empty() && cvars::b360_return_to != "resident") {
     XELOGI("Basically360: the game's window closed - back to {}",
            cvars::b360_return_to);
     kernel::xam::b360::RelaunchXenia(cvars::b360_return_to, "");

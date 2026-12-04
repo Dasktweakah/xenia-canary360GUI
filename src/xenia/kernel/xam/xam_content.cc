@@ -38,6 +38,8 @@ DEFINE_int32(
     "                    bad idea, could lead to undefined behavior.",
     "Content");
 
+DECLARE_bool(b360_dash_resident);
+
 namespace xe {
 namespace kernel {
 namespace xam {
@@ -915,6 +917,12 @@ dword_result_t xeXamContentLaunchImage(dword_t user_index,
       xam->SaveLoaderData();
       XELOGI("Dashboard launch: {} ({})", loader_data.host_path,
              loader_data.launch_path);
+      // (b360_dash_resident) the game beside, the dashboard back at once
+      // when it's done; the dashboard's own launch wrapper (dash.xex
+      // 0x921897D8) undoes its "launching" state when the call returns.
+      if (cvars::b360_dash_resident && b360::RunGameBeside("")) {
+        return X_STATUS_SUCCESS;
+      }
       b360::RelaunchXenia("", b360::CommandLineTarget());
       return X_STATUS_UNSUCCESSFUL;  // only if Xenia couldn't start again
     }

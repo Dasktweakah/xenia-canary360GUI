@@ -18,6 +18,7 @@
 #include "xenia/base/platform.h"
 #include "xenia/base/string.h"
 #include "xenia/config.h"
+#include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/user_profile.h"
@@ -26,12 +27,19 @@
 
 #if XE_PLATFORM_WIN32
 #include "xenia/base/platform_win.h"  // (with shellapi.h)
+#include "xenia/ui/window_win.h"
 #endif
 
 DEFINE_string(b360_return_to, "",
               "Basically360: the title (the 360's dashboard) to start again "
               "when this one asks to go back to the dashboard.",
               "Kernel");
+
+DEFINE_bool(b360_dash_resident, false,
+            "Basically360: the 360's own dashboard stays running while a game "
+            "plays - the game starts in a second Xenia, this one hidden and "
+            "paused until it closes, then back at once (no restart).",
+            "Kernel");
 
 DEFINE_string(b360_prior_title, "",
               "Basically360: the title (its ID, in hex) that ran before this "
@@ -97,7 +105,14 @@ std::string CommandLineTarget() {
   return "";
 }
 
-bool RelaunchXenia(const std::string& target, const std::string& return_to) {
+// The command line for the next Xenia: this one's program and options, the
+// profiles signed in now, the title running now as the prior title, where to
+// go back, and the target. A game started beside the resident dashboard
+// (for_game_beside) doesn't get the dashboard's own options (resident, off
+// the taskbar).
+static std::wstring NextCommandLine(const std::string& target,
+                                    const std::string& return_to,
+                                    bool for_game_beside) {
   wchar_t exe[MAX_PATH] = {};
   GetModuleFileNameW(nullptr, exe, MAX_PATH);
   std::wstring command_line = Quote(exe);
@@ -107,6 +122,10 @@ bool RelaunchXenia(const std::string& target, const std::string& return_to) {
     if (!IsOption(a) || StartsWith(a, L"--logged_profile_slot_") ||
         StartsWith(a, L"--b360_return_to") ||
         StartsWith(a, L"--b360_prior_title")) {
+      continue;
+    }
+    if (for_game_beside && (StartsWith(a, L"--b360_dash_resident") ||
+                            StartsWith(a, L"--b360_hide_from_taskbar"))) {
       continue;
     }
     // The log: a file of its own per start (the last one's kept), "... (2)",
@@ -163,7 +182,11 @@ bool RelaunchXenia(const std::string& target, const std::string& return_to) {
   if (!target.empty()) {
     command_line += L" " + Quote(Wide(target));
   }
+  return command_line;
+}
 
+bool RelaunchXenia(const std::string& target, const std::string& return_to) {
+  std::wstring command_line = NextCommandLine(target, return_to, false);
   XELOGI("Basically360: starting Xenia again: {}",
          xe::to_utf8(std::u16string(command_line.begin(), command_line.end())));
   config::SaveConfig();
@@ -185,9 +208,67 @@ bool RelaunchXenia(const std::string& target, const std::string& return_to) {
   return true;
 }
 
+// The display window's HWND (Xenia's main window), or null.
+static HWND DisplayWindow() {
+  auto* window = kernel_state()->emulator()->display_window();
+  auto* win32 = dynamic_cast<xe::ui::Win32Window*>(window);
+  return win32 ? win32->hwnd() : nullptr;
+}
+
+bool RunGameBeside(const std::string& target) {
+  std::wstring command_line = NextCommandLine(target, "resident", true);
+  XELOGI("Basically360: the game in a second Xenia, the dashboard waiting: {}",
+         xe::to_utf8(std::u16string(command_line.begin(), command_line.end())));
+  config::SaveConfig();
+  xe::FlushLog();
+  wchar_t directory[MAX_PATH] = {};
+  GetCurrentDirectoryW(MAX_PATH, directory);
+  STARTUPINFOW startup_info = {};
+  startup_info.cb = sizeof(startup_info);
+  PROCESS_INFORMATION process_info = {};
+  if (!CreateProcessW(nullptr, command_line.data(), nullptr, nullptr, FALSE, 0,
+                      nullptr, directory, &startup_info, &process_info)) {
+    XELOGE("Basically360: couldn't start the game's Xenia ({})",
+           GetLastError());
+    return false;
+  }
+  CloseHandle(process_info.hThread);
+  // The game's Xenia may hand the front back to this one when it closes.
+  AllowSetForegroundWindow(process_info.dwProcessId);
+
+  // Hidden and paused meanwhile: no window, no frames drawn, no sound, no
+  // guest threads running (this one, the one that asked, waits).
+  auto* emulator = kernel_state()->emulator();
+  HWND hwnd = DisplayWindow();
+  if (hwnd) {
+    ShowWindow(hwnd, SW_HIDE);
+  }
+  emulator->Pause();
+  WaitForSingleObject(process_info.hProcess, INFINITE);
+  DWORD exit_code = 0;
+  GetExitCodeProcess(process_info.hProcess, &exit_code);
+  CloseHandle(process_info.hProcess);
+  XELOGI("Basically360: the game's Xenia closed ({}) - the dashboard again",
+         exit_code);
+
+  // TODO: the game may have changed the signed-in profiles (Gamerscore,
+  // achievements); the dashboard still has them as they were at sign-in.
+  emulator->Resume();
+  if (hwnd) {
+    ShowWindow(hwnd, SW_SHOW);
+    SetForegroundWindow(hwnd);
+  }
+  return true;
+}
+
 #else
 
 std::string CommandLineTarget() { return ""; }
+
+bool RunGameBeside(const std::string& target) {
+  (void)target;
+  return false;
+}
 
 bool RelaunchXenia(const std::string& target, const std::string& return_to) {
   (void)target;

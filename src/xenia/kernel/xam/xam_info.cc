@@ -54,6 +54,7 @@ DEFINE_bool(staging_mode, 0,
 
 DECLARE_bool(xnet_online);
 DECLARE_string(b360_return_to);
+DECLARE_bool(b360_dash_resident);
 
 namespace xe {
 namespace kernel {
@@ -513,6 +514,14 @@ DECLARE_XAM_EXPORT1(XamLoaderGetLaunchData, kNone, kSketchy);
 // dashboard." first; whatever started Xenia (the Basically360 dashboard) is
 // what the player goes back to. Does not return.
 [[noreturn]] static void ExitToDashboard() {
+  // Started beside the 360's own dashboard, which is waiting (resident): just
+  // close - it comes back by itself.
+  if (cvars::b360_return_to == "resident") {
+    XELOGI("Game requested exit to dashboard: back to the waiting dashboard");
+    config::SaveConfig();
+    xe::FlushLog();
+    std::quick_exit(0);
+  }
   // Started from the 360's own dashboard (dash.xex): back to it.
   if (!cvars::b360_return_to.empty()) {
     XELOGI("Game requested exit to dashboard: back to {}",
@@ -538,6 +547,11 @@ void XamLoaderLaunchTitle_entry(lpstring_t raw_name_ptr, dword_t flags) {
   if (raw_name_ptr && !raw_name_ptr.value().empty()) {
     loader_data.launch_path = xe::path_to_utf8(raw_name_ptr.value());
     xam->SaveLoaderData();
+    // Basically360: the resident 360 dashboard starting a title - beside it.
+    if (cvars::b360_dash_resident &&
+        kernel_state()->title_id() == kDashboardID && b360::RunGameBeside("")) {
+      return;
+    }
     // Basically360: started from the 360's own dashboard - Xenia starts again
     // on its own (the loader data's title), still set to go back there.
     if (!cvars::b360_return_to.empty()) {
@@ -602,7 +616,8 @@ void XamLoaderLaunchTitleEx_entry(lpstring_t path, lpstring_t mount_root,
       "XamLoaderLaunchTitleEx: to the dashboard (flags {:08X}, {} bytes of "
       "launch data: {})",
       uint32_t(flags), loader_data.launch_data.size(), dump);
-  if (is_dashboard || !cvars::b360_return_to.empty()) {
+  if (is_dashboard ||
+      (!cvars::b360_return_to.empty() && cvars::b360_return_to != "resident")) {
     // The next Xenia (the dashboard again) picks the launch data up.
     loader_data.host_path.clear();
     loader_data.launch_path.clear();

@@ -1060,6 +1060,62 @@ dword_result_t XamUpdateGetCurrentSystemVersion_entry() {
 }
 DECLARE_XAM_EXPORT1(XamUpdateGetCurrentSystemVersion, kNone, kStub);
 
+// Basically360: the 17559 dashboard's "demands" (things xam needs a signed-in
+// profile to deal with first - new terms of use, a required change - kept by
+// xam and asked for with XamGetCurrentDemand). There are never any here.
+// Unimplemented, XamGetCurrentDemand left r3 as it was (the first pointer), so
+// the dashboard thought there was one and stopped on an empty page after
+// sign-in.
+dword_result_t XamGetCurrentDemand_entry(lpdword_t demand_ptr,
+                                         lpdword_t user_ptr) {
+  if (demand_ptr) {
+    *demand_ptr = 0;
+  }
+  if (user_ptr) {
+    *user_ptr = 0;
+  }
+  return 0;  // FALSE: none
+}
+DECLARE_XAM_EXPORT1(XamGetCurrentDemand, kNone, kImplemented);
+
+dword_result_t XamDemand_entry(dword_t demand, dword_t user, dword_t flags) {
+  XELOGI("XamDemand({:08X}, {:08X}, {:08X}): none here", demand.value(),
+         user.value(), flags.value());
+  return X_E_FAIL;
+}
+DECLARE_XAM_EXPORT1(XamDemand, kNone, kStub);
+
+dword_result_t XamCompleteDemand_entry(dword_t unk1, dword_t unk2) {
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamCompleteDemand, kNone, kStub);
+
+dword_result_t XamBeginDemand_entry(dword_t unk1, dword_t unk2, dword_t unk3) {
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamBeginDemand, kNone, kStub);
+
+// Basically360: the 17559 dashboard opens its pages and apps by URI
+// ("gameslibrary:PackageType=1;" for My Games): xam's XamLaunchURI(user, uri,
+// flags, overlapped) sends it to xam's own handler, which turns the short
+// form into the page's full one (hub:root:BuiltIn.ContentApp.xzp:... and
+// the like) and has the dashboard open it. That handler isn't here yet, so
+// each URI is logged (to work out the rest from) and reported as not done.
+dword_result_t XamLaunchURI_entry(dword_t user_index, lpstring_t uri,
+                                  dword_t flags,
+                                  pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  XELOGI("XamLaunchURI(user {}, \"{}\", flags {:08X}) - not handled yet",
+         user_index.value(), uri ? uri.value() : std::string(), flags.value());
+  return X_E_FAIL;
+}
+DECLARE_XAM_EXPORT1(XamLaunchURI, kNone, kStub);
+
+dword_result_t XamPushBackURI_entry(lpstring_t uri) {
+  XELOGI("XamPushBackURI(\"{}\")", uri ? uri.value() : std::string());
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamPushBackURI, kNone, kStub);
+
 }  // namespace xam
 }  // namespace kernel
 }  // namespace xe

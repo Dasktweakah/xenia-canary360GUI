@@ -1199,6 +1199,29 @@ X_RESULT xeXamShowSigninUI(uint32_t user_index, uint32_t users_needed,
     return X_ERROR_ACCESS_DENIED;
   }
 
+  // Basically360: the 17559 dashboard asks for Sign In again right after its
+  // own "sign in or out" screen has signed the profile in (XamUserLogonEx).
+  // With the controller asked for (or enough of them) already signed in there's
+  // nothing to pick, so it completes as a sign-in pop-up that closed at once.
+  if (kernel_state()->title_id() == kDashboardID) {
+    auto* xam = kernel_state()->xam_state();
+    uint32_t signed_in = 0;
+    for (uint32_t i = 0; i < XUserMaxUserCount; i++) {
+      if (xam->IsUserSignedIn(i)) {
+        signed_in++;
+      }
+    }
+    const bool asked_in = user_index < XUserMaxUserCount
+                              ? xam->IsUserSignedIn(user_index)
+                              : signed_in >= users_needed;
+    if (asked_in) {
+      XELOGI("Sign In for the dashboard: controller {} already signed in",
+             user_index);
+      xam->is_xam_dialog_present_.store(true);
+      return xeXamDispatchHeadlessAsync([]() {});
+    }
+  }
+
   // Basically360 running: the 360's own Sign In (its list of profiles) comes
   // up for the controller that asked - a second player pressing START in a
   // split-screen game - instead of Xenia's. The profile picked is signed in on

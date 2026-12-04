@@ -1096,19 +1096,110 @@ dword_result_t XamBeginDemand_entry(dword_t unk1, dword_t unk2, dword_t unk3) {
 DECLARE_XAM_EXPORT1(XamBeginDemand, kNone, kStub);
 
 // Basically360: the 17559 dashboard opens its pages and apps by URI
-// ("gameslibrary:PackageType=1;" for My Games): xam's XamLaunchURI(user, uri,
-// flags, overlapped) sends it to xam's own handler, which turns the short
-// form into the page's full one (hub:root:BuiltIn.ContentApp.xzp:... and
-// the like) and has the dashboard open it. That handler isn't here yet, so
-// each URI is logged (to work out the rest from) and reported as not done.
-dword_result_t XamLaunchURI_entry(dword_t user_index, lpstring_t uri,
+// ("gameslibrary:PackageType=1;" for My Games). On the console XamLaunchURI
+// (user, uri, flags, overlapped) hands it to xam's own system app, which turns
+// the short form into the dashboard's ("dash:..."), a step at a time, from a
+// table of schemes - offline, the built-in pages (with Live, some go to
+// Dash.MP.*.lex instead, which isn't here) - then puts what follows "dash:"
+// in the launch data ({0, 0xC, user, uri}) and tells the running dashboard
+// with notification 0x80040021 (user << 16 | 0xC): the dashboard reads the
+// launch data and opens it with its own URI handler (pam:, pamoverlay:,
+// library:, ...). 17559's xam: 0x819A0440; dash: its notification loop,
+// 0x9218681C, and 0x921905B8. Not running, the dashboard would be started
+// with that launch data instead. The table here is the part of xam's that
+// ends at the dashboard's pages.
+namespace {
+struct DashUriScheme {
+  const char* scheme;
+  const char* to;  // the URI it becomes, %s = what followed "scheme:"
+};
+constexpr DashUriScheme kDashUriSchemes[] = {
+    {"pam", "dash:pam:%s"},
+    {"hub", "dash:pam:BuiltIn.Hub.xzp:%s"},
+    {"epix", "hub:root:Epix:%s"},
+    {"gamedetails", "hub:root:BuiltIn.ContentApp.xzp:gamedetails:MediaId=%s"},
+    {"appdetails", "hub:root:BuiltIn.ContentApp.xzp:appdetails:%s"},
+    {"contentdetails", "hub:root:BuiltIn.ContentApp.xzp:contentdetails:%s"},
+    {"contentlibrary", "hub:root:BuiltIn.ContentApp.xzp:contentlibrary:%s"},
+    {"gameslibrary", "contentlibrary:PackageType=1;%s"},
+    {"applibrary", "contentlibrary:PackageType=2;%s"},
+    {"picturelibrary", "dash:library:picture:%s"},
+    {"videolibrary", "dash:library:video:%s"},
+    {"musiclibrary", "dash:library:music:%s"},
+    {"networkhelp", "dash:networktroubleshooter"},
+};
+
+std::string DashUri(std::string uri) {
+  for (int step = 0; step < 6; step++) {
+    const size_t colon = uri.find(':');
+    if (colon == std::string::npos) {
+      break;
+    }
+    std::string scheme = uri.substr(0, colon);
+    for (auto& c : scheme) {
+      if (c >= 'A' && c <= 'Z') {
+        c = static_cast<char>(c - 'A' + 'a');
+      }
+    }
+    const DashUriScheme* hit = nullptr;
+    for (const auto& s : kDashUriSchemes) {
+      if (scheme == s.scheme) {
+        hit = &s;
+        break;
+      }
+    }
+    if (!hit) {
+      break;
+    }
+    std::string to = hit->to;
+    const size_t at = to.find("%s");
+    if (at != std::string::npos) {
+      to.replace(at, 2, uri.substr(colon + 1));
+    }
+    uri = to;
+  }
+  return uri;
+}
+}  // namespace
+
+dword_result_t XamLaunchURI_entry(dword_t user_index, lpstring_t uri_ptr,
                                   dword_t flags,
                                   pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
-  XELOGI("XamLaunchURI(user {}, \"{}\", flags {:08X}) - not handled yet",
-         user_index.value(), uri ? uri.value() : std::string(), flags.value());
-  return X_E_FAIL;
+  const std::string uri = uri_ptr ? uri_ptr.value() : std::string();
+  if (uri.empty() || uri.size() >= 0x3F0) {
+    return X_E_INVALIDARG;
+  }
+  const std::string to = DashUri(uri);
+  const bool to_dash = to.rfind("dash:", 0) == 0;
+  XELOGI("XamLaunchURI(user {}, \"{}\", flags {:08X}) -> \"{}\"{}",
+         user_index.value(), uri, flags.value(), to,
+         to_dash ? "" : " - not the dashboard's, not handled");
+  if (!to_dash || kernel_state()->title_id() != kDashboardID) {
+    return X_E_FAIL;
+  }
+
+  // The launch data the dashboard reads: {0, 0xC, user, uri (0x3F0)}, the
+  // URI without "dash:".
+  const std::string page = to.substr(5);
+  std::vector<uint8_t> data(0x3FC, 0);
+  xe::store_and_swap<uint32_t>(data.data() + 4, 0xC);
+  xe::store_and_swap<uint32_t>(data.data() + 8, user_index.value());
+  std::memcpy(data.data() + 0xC, page.data(), page.size());
+  auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
+  xam->loader_data().launch_data = std::move(data);
+
+  const uint32_t user = user_index.value();
+  kernel_state()->BroadcastNotification(0x80040021,
+                                        ((user & 0xFFFF) << 16) | 0xC);
+
+  if (overlapped_ptr) {
+    kernel_state()->CompleteOverlappedImmediate(overlapped_ptr,
+                                                X_ERROR_SUCCESS);
+    return X_E_PENDING;
+  }
+  return X_ERROR_SUCCESS;
 }
-DECLARE_XAM_EXPORT1(XamLaunchURI, kNone, kStub);
+DECLARE_XAM_EXPORT1(XamLaunchURI, kNone, kSketchy);
 
 dword_result_t XamPushBackURI_entry(lpstring_t uri) {
   XELOGI("XamPushBackURI(\"{}\")", uri ? uri.value() : std::string());

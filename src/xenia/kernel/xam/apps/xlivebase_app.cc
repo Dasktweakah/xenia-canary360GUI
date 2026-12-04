@@ -22,6 +22,14 @@
 
 DECLARE_bool(xnet_online);
 
+DEFINE_bool(b360_local_live, false,
+            "Basically360: tell titles (the 360's own dashboard) that the "
+            "Xbox Live logon is done, so its Live pages (Friends) open with "
+            "the friends Basically360 gives it. Nothing connects anywhere: "
+            "the title's networking stays as xnet_online has it (off). Use "
+            "with xam_signin_live.",
+            "Kernel");
+
 namespace xe {
 namespace kernel {
 namespace xam {
@@ -56,8 +64,9 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
          - Return is Saved elsewhere and used here
       */
       XELOGD("XLiveBaseLogonGetHR, implemented in netplay");
-      if (cvars::xnet_online) {
-        // Basically360: the title's own servers are reachable (xnet_online).
+      if (cvars::xnet_online || cvars::b360_local_live) {
+        // Basically360: the title's own servers are reachable (xnet_online),
+        // or the logon is only said to be done (b360_local_live).
         return 0x001510F0;  // X_ONLINE_S_LOGON_CONNECTION_ESTABLISHED
       }
       return 0x001510F1;  // X_ONLINE_S_LOGON_DISCONNECTED

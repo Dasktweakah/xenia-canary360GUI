@@ -12,6 +12,7 @@
 #include <thread>
 
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/title_id_utils.h"
 
 #include "xenia/base/byte_stream.h"
 #include "xenia/base/filesystem.h"
@@ -716,6 +717,19 @@ void KernelState::DumpModuleImage(const object_ref<UserModule>& module,
          xe::path_to_utf8(path));
 }
 
+// Basically360: what a DLL's DllMain gets as its own module. On a console
+// that's its module handle (its loader entry, as XexLoadImage gives it), which
+// it can hand back to XexGetModuleSection and the like; Xenia has always
+// passed its kernel object handle, which those don't take. The 360
+// dashboard's online modules (Dash.Social.lex) find their own resources with
+// it, so for the dashboard it's the console's; games keep Xenia's for now.
+uint64_t KernelState::DllMainHandle(const object_ref<UserModule>& module) {
+  if (title_id() == kDashboardID) {
+    return module->hmodule_ptr();
+  }
+  return module->handle();
+}
+
 X_RESULT KernelState::FinishLoadingUserModule(
     const object_ref<UserModule> module, bool call_entry) {
   // TODO(Gliniak): Apply custom patches here
@@ -755,7 +769,7 @@ X_RESULT KernelState::FinishLoadingUserModule(
     // Call DllMain(DLL_PROCESS_ATTACH):
     // https://msdn.microsoft.com/en-us/library/windows/desktop/ms682583%28v=vs.85%29.aspx
     uint64_t args[] = {
-        module->handle(),
+        DllMainHandle(module),
         1,  // DLL_PROCESS_ATTACH
         0,  // 0 because always dynamic
     };
@@ -938,7 +952,7 @@ void KernelState::UnloadUserModule(const object_ref<UserModule>& module,
     // Call DllMain(DLL_PROCESS_DETACH):
     // https://msdn.microsoft.com/en-us/library/windows/desktop/ms682583%28v=vs.85%29.aspx
     uint64_t args[] = {
-        module->handle(),
+        DllMainHandle(module),
         0,  // DLL_PROCESS_DETACH
         0,  // 0 for now, assume XexUnloadImage is like FreeLibrary
     };
@@ -1062,7 +1076,7 @@ void KernelState::OnThreadExecute(XThread* thread) {
   for (auto user_module : user_modules_) {
     if (user_module->is_dll_module() && user_module->entry_point()) {
       uint64_t args[] = {
-          user_module->handle(),
+          DllMainHandle(user_module),
           user_module->is_attached()
               ? static_cast<uint64_t>(2)   // DLL_THREAD_ATTACH - Used to call
                                            // DLL for each thread created.
@@ -1091,7 +1105,7 @@ void KernelState::OnThreadExit(XThread* thread) {
   for (auto user_module : user_modules_) {
     if (user_module->is_dll_module() && user_module->entry_point()) {
       uint64_t args[] = {
-          user_module->handle(),
+          DllMainHandle(user_module),
           3,  // DLL_THREAD_DETACH
           0,  // 0 because always dynamic
       };

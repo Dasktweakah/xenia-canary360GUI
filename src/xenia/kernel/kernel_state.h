@@ -251,6 +251,9 @@ class KernelState {
                        std::string_view suffix = {});
   X_RESULT FinishLoadingUserModule(const object_ref<UserModule> module,
                                    bool call_entry = true);
+  // What a DLL's DllMain gets as its own module (Basically360: the console's
+  // module handle for the 360 dashboard's modules).
+  uint64_t DllMainHandle(const object_ref<UserModule>& module);
   void UnloadUserModule(const object_ref<UserModule>& module,
                         bool call_entry = true);
 

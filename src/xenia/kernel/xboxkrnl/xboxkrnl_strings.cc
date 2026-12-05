@@ -665,6 +665,13 @@ dword_result_t _snprintf_entry(dword_t buffer_ptr, dword_t buffer_count,
   auto* buffer = kernel_memory()->TranslateVirtual<char*>(buffer_ptr);
 
   int32_t count = format_core(ctx, data, args, false);
+  // Basically360: the 360 dashboard's own error reports ("hr=0x%x
+  // location=%s:%d msg=%s"), which only ever go to its debug log - here to
+  // Xenia's.
+  if (count > 0 &&
+      std::string_view(format.value()).starts_with("hr=0x%x location=")) {
+    XELOGW("Basically360: the dashboard reports {}", data.str());
+  }
   if (count < 0) {
     if (buffer_count > 0) {
       buffer[0] = '\0';  // write a null, just to be safe

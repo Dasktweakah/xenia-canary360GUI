@@ -19,6 +19,7 @@
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/memory.h"
 #include "xenia/vfs/devices/host_path_device.h"
 #include "xenia/vfs/devices/host_path_entry.h"
 
@@ -39,6 +40,8 @@ std::mutex mutex_;
 bool looked_ = false;
 std::filesystem::path dir_;
 bool patched_ = false;
+uint32_t patched_original_ = 0;
+uint32_t patched_copy_ = 0;
 }  // namespace
 
 std::filesystem::path OnlineDir() {
@@ -90,15 +93,17 @@ std::string OnlineModulePath(const std::string& name) {
   return "";
 }
 
-void PatchDashHome(uint32_t section_address, uint32_t section_size) {
+uint32_t PatchDashHome(uint32_t section_address, uint32_t section_size) {
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (patched_) {
-      return;
+      return patched_original_ == section_address ? patched_copy_
+                                                  : section_address;
     }
   }
-  if (OnlineModulePath("dash.social.lex").empty()) {
-    return;
+  if (!section_address || !section_size ||
+      OnlineModulePath("dash.social.lex").empty()) {
+    return section_address;
   }
   static const char kOld[] =
       "channel://BuiltIn.Social.Lua.Offline.xzp</definitionpath>";
@@ -110,24 +115,48 @@ void PatchDashHome(uint32_t section_address, uint32_t section_size) {
   replacement += "<!--";
   replacement.append(old_length - new_length - 7, ' ');
   replacement += "-->";
-  uint8_t* data =
-      kernel_state()->memory()->TranslateVirtual<uint8_t*>(section_address);
+  auto* memory = kernel_state()->memory();
+  const uint8_t* source =
+      memory->TranslateVirtual<const uint8_t*>(section_address);
+  // Is it there at all? (Nothing to copy if it isn't.)
+  if (std::search(source, source + section_size, kOld, kOld + old_length) ==
+      source + section_size) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    patched_ = true;
+    patched_original_ = 0;
+    XELOGW(
+        "Basically360: the dashboard's home layout has no offline Social "
+        "channel to replace");
+    return section_address;
+  }
+  const uint32_t copy = memory->SystemHeapAlloc(section_size, 0x1000);
+  if (!copy) {
+    XELOGW("Basically360: no room for the dashboard's home layout ({} bytes)",
+           section_size);
+    return section_address;
+  }
+  uint8_t* data = memory->TranslateVirtual<uint8_t*>(copy);
+  std::memcpy(data, source, section_size);
   uint8_t* end = data + section_size;
   int count = 0;
-  for (uint8_t* p = data; p + old_length <= end; ++p) {
+  for (uint8_t* p = data; p + old_length <= end;) {
     p = std::search(p, end, kOld, kOld + old_length);
     if (p == end) {
       break;
     }
     std::memcpy(p, replacement.data(), old_length);
+    p += old_length;
     ++count;
   }
   std::lock_guard<std::mutex> lock(mutex_);
   patched_ = true;
+  patched_original_ = section_address;
+  patched_copy_ = copy;
   XELOGI(
       "Basically360: the dashboard's home layout uses the online Social "
-      "channel (Dash.Social.lex) - {} place(s)",
-      count);
+      "channel (Dash.Social.lex) - {} place(s), copy at {:08X}",
+      count, copy);
+  return copy;
 }
 
 }  // namespace b360

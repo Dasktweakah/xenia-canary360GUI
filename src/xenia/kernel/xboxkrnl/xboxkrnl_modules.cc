@@ -84,7 +84,7 @@ dword_result_t XexGetModuleSection_entry(lpvoid_t hmodule, lpstring_t name,
       // Social channel when the user's online modules are there.
       if (name.value() == "epix" &&
           kernel_state()->title_id() == kDashboardID) {
-        xam::b360::PatchDashHome(section_data, section_size);
+        section_data = xam::b360::PatchDashHome(section_data, section_size);
       }
       *data_ptr = section_data;
       *size_ptr = section_size;

@@ -30,9 +30,11 @@ std::string OnlineModulePath(const std::string& name);
 
 // The 360 dashboard's own "epix" section asked for: its offline home layout
 // (dashhome-offline.xml) gets the online Social channel (Dash.Social.lex) in
-// place of the offline one when dash.social.lex is there. Patched in place,
-// once.
-void PatchDashHome(uint32_t section_address, uint32_t section_size);
+// place of the offline one when dash.social.lex is there. The section itself
+// is read-only (it's part of the dashboard's image), so the patched layout is
+// a copy: its guest address is returned, made once and given every time after
+// (the section's own address when there's nothing to patch).
+uint32_t PatchDashHome(uint32_t section_address, uint32_t section_size);
 
 }  // namespace b360
 }  // namespace xam

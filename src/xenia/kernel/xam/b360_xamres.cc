@@ -225,6 +225,20 @@ bool XamSection(std::string_view name, uint32_t* data_ptr, uint32_t* size) {
   return true;
 }
 
+bool XamImageBytes(uint32_t address, uint32_t size, std::vector<uint8_t>* out) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!tried_) {
+    Load();
+  }
+  if (image_.empty() || address < load_address_ ||
+      size_t(address - load_address_) + size > image_.size()) {
+    return false;
+  }
+  const uint8_t* from = image_.data() + (address - load_address_);
+  out->assign(from, from + size);
+  return true;
+}
+
 bool XamFile(std::string_view section, std::string_view name,
              uint32_t* data_ptr, uint32_t* size) {
   uint32_t base = 0, length = 0;

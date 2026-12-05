@@ -14,6 +14,7 @@
 
 #include <cstdint>
 #include <string_view>
+#include <vector>
 
 namespace xe {
 namespace kernel {
@@ -29,6 +30,11 @@ bool XamSection(std::string_view name, uint32_t* data_ptr, uint32_t* size);
 // "loadingRing.png"), in guest memory - a pointer into the section's copy.
 bool XamFile(std::string_view section, std::string_view name,
              uint32_t* data_ptr, uint32_t* size);
+
+// Bytes of xam.xex's own image (its data, not a resource section) at a
+// virtual address of xam's (xam loads at 0x815F0000). False if there's no
+// xam.xex or they aren't all in its image.
+bool XamImageBytes(uint32_t address, uint32_t size, std::vector<uint8_t>* out);
 
 }  // namespace b360
 }  // namespace xam

@@ -17,6 +17,7 @@
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_relaunch.h"
+#include "xenia/kernel/xam/b360_xamres.h"
 #include "xenia/kernel/xam/xam.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
@@ -83,16 +84,46 @@ uint8_t schema_bin[] = {
     0x00, 0x00, 0x00, 0x00, 0x2C, 0x00, 0x00, 0x00, 0x00, 0x00, 0x18,
 };
 
+// Basically360: xam 17559's own online schema - the table of Xbox Live
+// requests (message ids, their fields) the 360 dashboard looks its requests
+// up in before making them (its friends list: 0x206). XamGetOnlineSchema
+// (0x816E2030) returns 0x81A903E0, a {schema, size} pair in xam's data; the
+// schema is copied from the user's xam.xex when it's there and is that build's
+// (the stub's empty one otherwise: the dashboard's friends list, for one,
+// fails before asking for anything without it).
+static bool RealOnlineSchema(std::vector<uint8_t>* schema) {
+  std::vector<uint8_t> pair;
+  if (!b360::XamImageBytes(0x81A903E0, 8, &pair)) {
+    return false;
+  }
+  const uint32_t address = xe::load_and_swap<uint32_t>(pair.data());
+  const uint32_t size = xe::load_and_swap<uint32_t>(pair.data() + 4);
+  if (size < 0x10 || size > 0x40000 ||
+      !b360::XamImageBytes(address, size, schema)) {
+    return false;
+  }
+  // Its header repeats its size (0x0C, 0x10).
+  return xe::load_and_swap<uint32_t>(schema->data() + 0x0C) == size;
+}
+
 dword_result_t XamGetOnlineSchema_entry() {
   static uint32_t schema_guest = 0;
 
   if (!schema_guest) {
-    schema_guest =
-        kernel_state()->memory()->SystemHeapAlloc(8 + sizeof(schema_bin));
+    std::vector<uint8_t> real;
+    // (The dashboard's for now: games keep the empty one they've run with.)
+    const bool have_real =
+        kernel_state()->title_id() == kDashboardID && RealOnlineSchema(&real);
+    const uint8_t* data = have_real ? real.data() : schema_bin;
+    const uint32_t size =
+        have_real ? uint32_t(real.size()) : uint32_t(sizeof(schema_bin));
+    schema_guest = kernel_state()->memory()->SystemHeapAlloc(8 + size);
     auto schema = kernel_state()->memory()->TranslateVirtual(schema_guest);
-    std::memcpy(schema + 8, schema_bin, sizeof(schema_bin));
+    std::memcpy(schema + 8, data, size);
     xe::store_and_swap<uint32_t>(schema + 0, schema_guest + 8);
-    xe::store_and_swap<uint32_t>(schema + 4, sizeof(schema_bin));
+    xe::store_and_swap<uint32_t>(schema + 4, size);
+    XELOGI("XamGetOnlineSchema: {} ({} bytes)",
+           have_real ? "xam.xex's own" : "an empty one", size);
   }
 
   // return pointer to the schema ptr/schema size struct

@@ -16,7 +16,9 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
 #include "xenia/base/string_util.h"
+#include "xenia/base/utf8.h"
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xam/b360_xamres.h"
@@ -315,6 +317,62 @@ DECLARE_XAM_EXPORT1(XdfInitialize, kNone, kStub);
 
 dword_result_t XdfShutdown_entry() { return 0; }
 DECLARE_XAM_EXPORT1(XdfShutdown, kNone, kStub);
+
+// 0x817F6980 XdfLoadXex(name, overlapped, unknown, flags, unknown, hmodule):
+// one of the dashboard's online modules (Dash.Social.lex ...) loaded for it.
+// On a console Xdf finds it in the System Auxiliary partition's online
+// folder, or downloads it from Live into the cache; returns E_PENDING and
+// finishes through the overlapped (a Win32 code, the module handle in
+// *hmodule). Here it
+// comes from the user's own console's online folder (ONLINE:), or isn't
+// there. Name, overlapped, flags and hmodule are all needed (E_INVALIDARG).
+dword_result_t XdfLoadXex_entry(lpstring_t name, dword_t overlapped_ptr,
+                                dword_t unknown1, dword_t flags,
+                                dword_t unknown2, lpdword_t hmodule_ptr) {
+  if (!name || !overlapped_ptr || !flags || !hmodule_ptr) {
+    return 0x80070057;  // E_INVALIDARG
+  }
+  *hmodule_ptr = 0;
+  const std::string module_name(
+      xe::utf8::find_name_from_guest_path(name.value()));
+  const std::string path = b360::OnlineModulePath(module_name);
+  uint32_t hmodule = 0;
+  if (!path.empty()) {
+    if (auto module = kernel_state()->GetModule(path)) {
+      hmodule = module->hmodule_ptr();
+    } else if (auto user_module = kernel_state()->LoadUserModule(path)) {
+      if (XSUCCEEDED(kernel_state()->FinishLoadingUserModule(user_module))) {
+        // Kept loaded until the dashboard unloads it (XexUnloadImage).
+        hmodule = user_module.release()->hmodule_ptr();
+      }
+    }
+  }
+  if (hmodule) {
+    auto ldr_data =
+        kernel_memory()->TranslateVirtual<X_LDR_DATA_TABLE_ENTRY*>(hmodule);
+    ldr_data->load_count++;
+    *hmodule_ptr = hmodule;
+    XELOGI("Basically360: XdfLoadXex({}) - {} (flags {:X})", name.value(), path,
+           uint32_t(flags));
+    kernel_state()->CompleteOverlappedImmediate(overlapped_ptr,
+                                                X_ERROR_SUCCESS);
+  } else {
+    XELOGW("Basically360: XdfLoadXex({}) - {} (flags {:X})", name.value(),
+           path.empty() ? "not in the online folder" : "didn't load",
+           uint32_t(flags));
+    kernel_state()->CompleteOverlappedImmediate(overlapped_ptr,
+                                                X_ERROR_FILE_NOT_FOUND);
+  }
+  return 0x8000000A;  // E_PENDING
+}
+DECLARE_XAM_EXPORT1(XdfLoadXex, kNone, kImplemented);
+
+// 0x817F5898 XdfCancelRequest(overlapped, ...): requests here are finished
+// at once, so there's never one to cancel.
+dword_result_t XdfCancelRequest_entry(dword_t overlapped_ptr, dword_t unknown) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(XdfCancelRequest, kNone, kStub);
 
 // ---------------------------------------------------------------- reports
 

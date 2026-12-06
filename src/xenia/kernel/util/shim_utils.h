@@ -382,6 +382,36 @@ inline Memory* kernel_memory() { return kernel_state()->memory(); }
 
 namespace shim {
 
+// Basically360: whether a pointer argument can be read for the call log. A
+// title can pass a small number or a stale address where an export takes a
+// pointer (the 360 dashboard's Social channel passes 6); reading through it
+// only to log it crashed Xenia inside its own logging (seen as the dashboard
+// freezing). Unreadable ones are logged as the address alone.
+inline bool LoggableAddress(uint32_t address, uint32_t size) {
+  if (address < 0x10000) {
+    return false;
+  }
+  auto heap = kernel_memory()->LookupHeap(address);
+  uint32_t protect = 0;
+  if (!heap || !heap->QueryProtect(address, &protect) ||
+      !(protect & kMemoryProtectRead)) {
+    return false;
+  }
+  const uint32_t last = address + size - 1;
+  if (last < address) {
+    return false;
+  }
+  if ((last & ~0xFFFu) != (address & ~0xFFFu)) {
+    protect = 0;
+    if (kernel_memory()->LookupHeap(last) != heap ||
+        !heap->QueryProtect(last, &protect) ||
+        !(protect & kMemoryProtectRead)) {
+      return false;
+    }
+  }
+  return true;
+}
+
 inline void AppendParam(StringBuffer* string_buffer, int_t param) {
   string_buffer->AppendFormat("{}", int32_t(param));
 }
@@ -405,25 +435,25 @@ inline void AppendParam(StringBuffer* string_buffer, lpvoid_t param) {
 }
 inline void AppendParam(StringBuffer* string_buffer, lpdword_t param) {
   string_buffer->AppendFormat("{:08X}", param.guest_address());
-  if (param) {
+  if (param && LoggableAddress(param.guest_address(), 4)) {
     string_buffer->AppendFormat("({:08X})", param.value());
   }
 }
 inline void AppendParam(StringBuffer* string_buffer, lpqword_t param) {
   string_buffer->AppendFormat("{:08X}", param.guest_address());
-  if (param) {
+  if (param && LoggableAddress(param.guest_address(), 8)) {
     string_buffer->AppendFormat("({:016X})", param.value());
   }
 }
 inline void AppendParam(StringBuffer* string_buffer, lpfloat_t param) {
   string_buffer->AppendFormat("{:08X}", param.guest_address());
-  if (param) {
+  if (param && LoggableAddress(param.guest_address(), 4)) {
     string_buffer->AppendFormat("({:G})", param.value());
   }
 }
 inline void AppendParam(StringBuffer* string_buffer, lpdouble_t param) {
   string_buffer->AppendFormat("{:08X}", param.guest_address());
-  if (param) {
+  if (param && LoggableAddress(param.guest_address(), 8)) {
     string_buffer->AppendFormat("({:G})", param.value());
   }
 }
@@ -432,13 +462,13 @@ inline void AppendParam(StringBuffer* string_buffer, ppc_context_t param) {
 }
 inline void AppendParam(StringBuffer* string_buffer, lpstring_t param) {
   string_buffer->AppendFormat("{:08X}", param.guest_address());
-  if (param) {
+  if (param && LoggableAddress(param.guest_address(), 1)) {
     string_buffer->AppendFormat("({})", param.value());
   }
 }
 inline void AppendParam(StringBuffer* string_buffer, lpu16string_t param) {
   string_buffer->AppendFormat("{:08X}", param.guest_address());
-  if (param) {
+  if (param && LoggableAddress(param.guest_address(), 2)) {
     string_buffer->AppendFormat("({})", xe::to_utf8(param.value()));
   }
 }

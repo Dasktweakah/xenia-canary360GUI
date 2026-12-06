@@ -383,33 +383,14 @@ inline Memory* kernel_memory() { return kernel_state()->memory(); }
 namespace shim {
 
 // Basically360: whether a pointer argument can be read for the call log. A
-// title can pass a small number or a stale address where an export takes a
-// pointer (the 360 dashboard's Social channel passes 6); reading through it
-// only to log it crashed Xenia inside its own logging (seen as the dashboard
-// freezing). Unreadable ones are logged as the address alone.
+// title can pass a small number where an export takes a pointer (the 360
+// dashboard passes flags 6 as XamUserReadProfileSettingsEx's 7th argument);
+// reading through it only to log it crashed Xenia inside its own logging.
+// Addresses in the first 64 KB (never mapped) or past 4 GB are logged as the
+// address alone. (Page protection isn't checked: it can be briefly changed
+// on readable pages, which hid valid strings.)
 inline bool LoggableAddress(uint32_t address, uint32_t size) {
-  if (address < 0x10000) {
-    return false;
-  }
-  auto heap = kernel_memory()->LookupHeap(address);
-  uint32_t protect = 0;
-  if (!heap || !heap->QueryProtect(address, &protect) ||
-      !(protect & kMemoryProtectRead)) {
-    return false;
-  }
-  const uint32_t last = address + size - 1;
-  if (last < address) {
-    return false;
-  }
-  if ((last & ~0xFFFu) != (address & ~0xFFFu)) {
-    protect = 0;
-    if (kernel_memory()->LookupHeap(last) != heap ||
-        !heap->QueryProtect(last, &protect) ||
-        !(protect & kMemoryProtectRead)) {
-      return false;
-    }
-  }
-  return true;
+  return address >= 0x10000 && uint64_t(address) + size <= 0x100000000ull;
 }
 
 inline void AppendParam(StringBuffer* string_buffer, int_t param) {

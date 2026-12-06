@@ -248,6 +248,96 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
           lan_friends + b360_friends, e->handle());
       return X_E_SUCCESS;
     }
+    case 0x00058019: {
+      // XPresenceCreateEnumerator(user_index, peer_count, peers,
+      // starting_index, peers_to_return, *buffer_size, *enum_handle),
+      // marshalled like XFriendsCreateEnumerator (0x58020). The 360
+      // dashboard's Social channel asks it for its friends' presence
+      // (EnumeratePresence, luasocial.cpp:701): an XONLINE_PRESENCE (0xA4
+      // bytes: XUID, state, session id, title id, user time, rich presence
+      // length, wchar[64]) per peer. Basically360 (v3.00) answers for its own
+      // friends list; anyone else is offline. Only this computer's list;
+      // nothing goes to Xbox Live.
+      if (!buffer_length) {
+        return X_E_INVALIDARG;
+      }
+      auto args = memory_->TranslateVirtual<uint8_t*>(buffer_length);
+      uint32_t arg_count = xe::load_and_swap<uint32_t>(args + 0x200);
+      if (arg_count < 7) {
+        XELOGW("XPresenceCreateEnumerator: {} marshalled arguments", arg_count);
+        return X_E_INVALIDARG;
+      }
+      auto arg_address = [&](uint32_t i) {
+        return uint32_t(xe::load_and_swap<uint64_t>(args + i * 16 + 8));
+      };
+      auto arg_value = [&](uint32_t i) {
+        uint32_t address = arg_address(i);
+        return address ? xe::load_and_swap<uint32_t>(
+                             memory_->TranslateVirtual(address))
+                       : 0u;
+      };
+      const uint32_t user_index = arg_value(0);
+      const uint32_t peer_count = std::min(arg_value(1), 1000u);
+      const uint32_t peers_ptr = arg_address(2);
+      const uint32_t starting_index = arg_value(3);
+      const uint32_t peers_to_return = std::max(arg_value(4), 1u);
+      const uint32_t buffer_size_ptr = arg_address(5);
+      const uint32_t handle_ptr = arg_address(6);
+      constexpr uint32_t kPresenceSize = 0xA4;
+      auto e = make_object<XStaticUntypedEnumerator>(
+          kernel_state_, peers_to_return, kPresenceSize);
+      auto result = e->Initialize(user_index, 0xFC, 0x5801A, 0x5801B, 0);
+      if (XFAILED(result)) {
+        return X_E_FAIL;
+      }
+      std::vector<b360::Friend> known;
+      if (user_index == 0) {
+        known = b360::Friends();
+      }
+      uint32_t returned = 0;
+      for (uint32_t i = starting_index;
+           peers_ptr && i < peer_count && returned < peers_to_return; ++i) {
+        const uint64_t xuid = xe::load_and_swap<uint64_t>(
+            memory_->TranslateVirtual(peers_ptr + i * 8));
+        uint8_t* item = e->AppendItem();
+        std::memset(item, 0, kPresenceSize);
+        xe::store_and_swap<uint64_t>(item + 0x00, xuid);
+        for (const auto& f : known) {
+          if (f.xuid != xuid) {
+            continue;
+          }
+          // Only the online / playing / away / busy bits: the request bits
+          // are the friends list's own.
+          xe::store_and_swap<uint32_t>(item + 0x08, f.state & 0x000F00FF);
+          xe::store_and_swap<uint32_t>(item + 0x14, f.title_id);
+          std::u16string presence = xe::to_utf16(f.presence);
+          if (presence.size() > 63) {
+            presence.resize(63);
+          }
+          xe::store_and_swap<uint32_t>(item + 0x20, uint32_t(presence.size()));
+          for (size_t c = 0; c < presence.size(); ++c) {
+            xe::store_and_swap<uint16_t>(item + 0x24 + c * 2,
+                                         uint16_t(presence[c]));
+          }
+          break;
+        }
+        ++returned;
+      }
+      if (buffer_size_ptr) {
+        xe::store_and_swap<uint32_t>(memory_->TranslateVirtual(buffer_size_ptr),
+                                     kPresenceSize * peers_to_return);
+      }
+      if (handle_ptr) {
+        xe::store_and_swap<uint32_t>(memory_->TranslateVirtual(handle_ptr),
+                                     e->handle());
+      }
+      XELOGD(
+          "XPresenceCreateEnumerator(user {}, {} peer(s), start {}, count {}) "
+          "-> {}, handle {:08X}",
+          user_index, peer_count, starting_index, peers_to_return, returned,
+          e->handle());
+      return X_E_SUCCESS;
+    }
     case 0x00058023: {
       XELOGD(
           "CXLiveMessaging::XMessageGameInviteGetAcceptedInfo({:08X}, {:08X}) "

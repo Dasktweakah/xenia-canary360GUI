@@ -345,14 +345,23 @@ dword_result_t XamUserReadProfileSettings_entry(
 }
 DECLARE_XAM_EXPORT1(XamUserReadProfileSettings, kUserProfiles, kImplemented);
 
+// xam 17559 (0x816B16A8): title, requesting user, xuid count, xuids, setting
+// count (1-32), setting ids, flags, *results size, results, overlapped. The
+// flags go into its XGI request (0xB000C) as they are; the size pointer is
+// always the 8th argument (E_INVALIDARG without it). Basically360: Xenia took
+// a nonzero 7th argument for the size pointer - the 360 dashboard's Social
+// channel passes flags 6 when it reads its friends' gamer pictures, and the
+// write to guest address 6 froze it.
 dword_result_t XamUserReadProfileSettingsEx_entry(
     dword_t title_id, dword_t user_index, dword_t xuid_count, lpqword_t xuids,
-    dword_t setting_count, lpdword_t setting_ids, lpdword_t buffer_size_ptr,
-    lpdword_t unkn_buffer_size_ptr, lpvoid_t buffer_ptr, lpvoid_t overlapped) {
-  return XamUserReadProfileSettingsEx(
-      title_id, user_index, xuid_count, xuids, setting_count, setting_ids, 0,
-      buffer_size_ptr ? buffer_size_ptr : unkn_buffer_size_ptr, buffer_ptr,
-      overlapped);
+    dword_t setting_count, lpdword_t setting_ids, dword_t flags,
+    lpdword_t buffer_size_ptr, lpvoid_t buffer_ptr, lpvoid_t overlapped) {
+  if (!buffer_size_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+  return XamUserReadProfileSettingsEx(title_id, user_index, xuid_count, xuids,
+                                      setting_count, setting_ids, 0,
+                                      buffer_size_ptr, buffer_ptr, overlapped);
 }
 DECLARE_XAM_EXPORT1(XamUserReadProfileSettingsEx, kUserProfiles, kImplemented);
 

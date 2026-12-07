@@ -21,6 +21,7 @@
 #include "xenia/hid/input_system.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_memory.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_module.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_ob.h"
@@ -465,6 +466,10 @@ object_ref<XThread> KernelState::LaunchModule(object_ref<UserModule> module) {
 
   SetExecutableModule(module);
   XELOGI("KernelState: Launching module...");
+
+  // Basically360: the console's own xam.xex, for its system screens (before
+  // the title runs) - only with --b360_xam_lle.
+  xam::b360::StartXamLle();
 
   // Create a thread to run in.
   // We start suspended so we can run the debugger prep.

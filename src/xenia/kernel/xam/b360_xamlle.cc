@@ -1,0 +1,243 @@
+/**
+ ******************************************************************************
+ * Xenia : Xbox 360 Emulator Research Project                                 *
+ ******************************************************************************
+ * Basically360: the console's own xam.xex code, run for its system screens. *
+ ******************************************************************************
+ */
+
+#include "xenia/kernel/xam/b360_xamlle.h"
+
+#include <atomic>
+#include <cstdio>
+#include <filesystem>
+#include <future>
+#include <string>
+#include <vector>
+
+#include "xenia/base/cvar.h"
+#include "xenia/base/filesystem.h"
+#include "xenia/base/logging.h"
+#include "xenia/base/string.h"
+#include "xenia/base/utf8.h"
+#include "xenia/cpu/processor.h"
+#include "xenia/emulator.h"
+#include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/user_module.h"
+#include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xthread.h"
+#include "xenia/vfs/devices/host_path_entry.h"
+
+DECLARE_path(b360_xam_xex);
+
+DEFINE_bool(b360_xam_lle, false,
+            "Basically360: load the console's own xam.xex (17559) at its own "
+            "address for its system screens (Sign In, the keyboard...) - its "
+            "startup isn't run; see b360_xam_lle_calls.",
+            "Kernel");
+DEFINE_string(b360_xam_lle_calls, "",
+              "Basically360: xam.xex routines called once, in order, on a "
+              "system-process thread before the title starts - hex addresses, "
+              "each optionally with hex arguments after colons "
+              "(\"816e6618,8168b920:1:0\"); a result below 0 (32-bit) stops "
+              "the rest unless the address is followed by '!'.",
+              "Kernel");
+DEFINE_string(b360_xam_lle_patches, "",
+              "Basically360: words written into the loaded xam.xex before the "
+              "calls - \"address=word\" (hex), or \"address=ret:value\" for "
+              "li r3,value; blr (a routine made to return at once).",
+              "Kernel");
+
+namespace xe {
+namespace kernel {
+namespace xam {
+namespace b360 {
+
+namespace {
+
+std::atomic<bool> loaded_{false};
+object_ref<UserModule> module_;
+
+std::filesystem::path FindXam() {
+  if (!cvars::b360_xam_xex.empty()) {
+    return cvars::b360_xam_xex;
+  }
+  auto entry = kernel_state()->file_system()->ResolvePath("game:\\xam.xex");
+  if (auto host = dynamic_cast<vfs::HostPathEntry*>(entry)) {
+    return host->host_path();
+  }
+  return {};
+}
+
+std::string_view Trim(std::string_view s) {
+  while (!s.empty() && (s.front() == ' ' || s.front() == '\t')) {
+    s.remove_prefix(1);
+  }
+  while (!s.empty() && (s.back() == ' ' || s.back() == '\t')) {
+    s.remove_suffix(1);
+  }
+  return s;
+}
+
+bool ParseHex(std::string_view s, uint32_t* out) {
+  s = Trim(s);
+  if (s.empty()) {
+    return false;
+  }
+  try {
+    *out = static_cast<uint32_t>(std::stoul(std::string(s), nullptr, 16));
+  } catch (...) {
+    return false;
+  }
+  return true;
+}
+
+void ApplyPatches() {
+  auto memory = kernel_state()->memory();
+  for (auto& item : xe::utf8::split(cvars::b360_xam_lle_patches, ",")) {
+    auto eq = item.find('=');
+    if (eq == std::string_view::npos) {
+      continue;
+    }
+    uint32_t address = 0;
+    if (!ParseHex(item.substr(0, eq), &address)) {
+      continue;
+    }
+    auto value = Trim(item.substr(eq + 1));
+    auto p = memory->TranslateVirtual<uint8_t*>(address);
+    if (value.substr(0, 4) == "ret:") {
+      uint32_t v = 0;
+      if (!ParseHex(value.substr(4), &v)) {
+        continue;
+      }
+      // li r3, v (low 16 bits, sign-extended); blr
+      xe::store_and_swap<uint32_t>(p, 0x38600000 | (v & 0xFFFF));
+      xe::store_and_swap<uint32_t>(p + 4, 0x4E800020);
+      XELOGI("Basically360 xam: {:08X} returns {:X} at once", address, v);
+    } else {
+      uint32_t w = 0;
+      if (!ParseHex(value, &w)) {
+        continue;
+      }
+      xe::store_and_swap<uint32_t>(p, w);
+      XELOGI("Basically360 xam: {:08X} = {:08X}", address, w);
+    }
+  }
+}
+
+// The calls, on a system-process thread.
+int RunCalls() {
+  auto thread = XThread::GetCurrentThread();
+  auto processor = kernel_state()->processor();
+  for (auto& item : xe::utf8::split(cvars::b360_xam_lle_calls, ",")) {
+    auto spec = Trim(item);
+    bool keep_going = false;
+    if (!spec.empty() && spec.back() == '!') {
+      keep_going = true;
+      spec.remove_suffix(1);
+    }
+    auto parts = xe::utf8::split(spec, ":");
+    if (parts.empty()) {
+      continue;
+    }
+    uint32_t address = 0;
+    if (!ParseHex(parts[0], &address)) {
+      continue;
+    }
+    std::vector<uint64_t> args;
+    for (size_t i = 1; i < parts.size(); ++i) {
+      uint32_t a = 0;
+      ParseHex(parts[i], &a);
+      args.push_back(a);
+    }
+    XELOGI("Basically360 xam: calling {:08X} ({} arguments)", address,
+           args.size());
+    uint64_t result = processor->Execute(thread->thread_state(), address,
+                                         args.data(), args.size());
+    const int32_t r = static_cast<int32_t>(result);
+    XELOGI("Basically360 xam: {:08X} returned {:08X}", address,
+           static_cast<uint32_t>(r));
+    if (r < 0 && !keep_going) {
+      XELOGW("Basically360 xam: stopping the calls after {:08X}", address);
+      break;
+    }
+  }
+  return 0;
+}
+
+}  // namespace
+
+bool XamLleLoaded() { return loaded_.load(); }
+
+uint32_t XamLleExport(uint16_t ordinal) {
+  if (!loaded_.load() || !module_) {
+    return 0;
+  }
+  return module_->GetProcAddressByOrdinal(ordinal);
+}
+
+bool StartXamLle() {
+  static std::atomic<bool> started{false};
+  if (!cvars::b360_xam_lle || started.exchange(true)) {
+    return loaded_.load();
+  }
+  auto path = FindXam();
+  if (path.empty() || !std::filesystem::exists(path)) {
+    XELOGW(
+        "Basically360 xam: no xam.xex to load (b360_xam_xex, or beside the "
+        "title)");
+    return false;
+  }
+  std::vector<uint8_t> file;
+  {
+    FILE* f = xe::filesystem::OpenFile(path, "rb");
+    if (!f) {
+      XELOGW("Basically360 xam: can't open {}", xe::path_to_utf8(path));
+      return false;
+    }
+    std::fseek(f, 0, SEEK_END);
+    file.resize(size_t(std::ftell(f)));
+    std::fseek(f, 0, SEEK_SET);
+    file.resize(std::fread(file.data(), 1, file.size(), f));
+    std::fclose(f);
+  }
+  module_ = kernel_state()->LoadUserModuleFromMemory("xam_lle.xex", file.data(),
+                                                     file.size());
+  if (!module_) {
+    XELOGW("Basically360 xam: {} didn't load", xe::path_to_utf8(path));
+    return false;
+  }
+  loaded_.store(true);
+  XELOGI("Basically360 xam: {} loaded (entry {:08X}, not run)",
+         xe::path_to_utf8(path), module_->entry_point());
+
+  ApplyPatches();
+
+  if (!cvars::b360_xam_lle_calls.empty()) {
+    auto done = std::make_shared<std::promise<void>>();
+    auto finished = done->get_future();
+    auto thread = object_ref<XHostThread>(new XHostThread(
+        kernel_state(), 256 * 1024, 0,
+        [done]() {
+          XThread::GetCurrentThread()->set_can_debugger_suspend(true);
+          RunCalls();
+          done->set_value();
+          return 0;
+        },
+        kernel_state()->GetSystemProcess()));
+    thread->set_name("Basically360 xam");
+    thread->Create();
+    if (finished.wait_for(std::chrono::seconds(30)) !=
+        std::future_status::ready) {
+      XELOGW(
+          "Basically360 xam: the calls are still running after 30 s - the "
+          "title starts anyway");
+    }
+  }
+  return true;
+}
+
+}  // namespace b360
+}  // namespace xam
+}  // namespace kernel
+}  // namespace xe

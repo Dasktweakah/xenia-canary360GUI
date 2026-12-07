@@ -1337,9 +1337,10 @@ dword_result_t XamUserLogonEx_entry(pointer_t<X_PROFILEENUMRESULT> profile_ptr,
       // slowly on a slow PC - and the screen stayed on "SIGNING IN..." for
       // good. So it's announced by that Sign In (xam_ui.cc), or after
       // kDashSigninFallback if none comes.
-      XELOGI("XamUserLogonEx: {:016X} on controller {} (flags {:08X}), "
-             "announced with the dashboard's Sign In",
-             xuid, slot, f);
+      XELOGI(
+          "XamUserLogonEx: {:016X} on controller {} (flags {:08X}), "
+          "announced with the dashboard's Sign In",
+          xuid, slot, f);
       profile_manager->Login(xuid, static_cast<uint8_t>(slot), false);
       const uint32_t mask = 1u << slot;
       g_dash_signin_pending.fetch_or(mask);
@@ -1347,9 +1348,10 @@ dword_result_t XamUserLogonEx_entry(pointer_t<X_PROFILEENUMRESULT> profile_ptr,
         xe::threading::Sleep(kDashSigninFallback);
         const uint32_t left = g_dash_signin_pending.fetch_and(~mask) & mask;
         if (left) {
-          XELOGI("XamUserLogonEx: no Sign In from the dashboard, sign-in "
-                 "change for {:X} announced now",
-                 left);
+          XELOGI(
+              "XamUserLogonEx: no Sign In from the dashboard, sign-in "
+              "change for {:X} announced now",
+              left);
           kernel_state()->BroadcastNotification(
               kXNotificationSystemSignInChanged, left);
         }

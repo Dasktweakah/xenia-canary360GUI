@@ -20,6 +20,7 @@
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
+#include "xenia/base/threading.h"
 #include "xenia/base/utf8.h"
 #include "xenia/cpu/processor.h"
 #include "xenia/emulator.h"
@@ -144,6 +145,17 @@ int RunCalls() {
     if (!spec.empty() && spec.back() == '!') {
       keep_going = true;
       spec.remove_suffix(1);
+    }
+    // "~ms": a wait (for threads xam started to get going).
+    if (!spec.empty() && spec.front() == '~') {
+      uint32_t ms = 0;
+      try {
+        ms = static_cast<uint32_t>(std::stoul(std::string(spec.substr(1))));
+      } catch (...) {
+      }
+      XELOGI("Basically360 xam: waiting {} ms", ms);
+      xe::threading::Sleep(std::chrono::milliseconds(ms));
+      continue;
     }
     // "@address": the word there logged (with what it points to).
     if (!spec.empty() && spec.front() == '@') {
@@ -293,10 +305,10 @@ bool StartXamLle() {
         kernel_state()->GetSystemProcess()));
     thread->set_name("Basically360 xam");
     thread->Create();
-    if (finished.wait_for(std::chrono::seconds(30)) !=
+    if (finished.wait_for(std::chrono::seconds(60)) !=
         std::future_status::ready) {
       XELOGW(
-          "Basically360 xam: the calls are still running after 30 s - the "
+          "Basically360 xam: the calls are still running after 60 s - the "
           "title starts anyway");
     }
   }

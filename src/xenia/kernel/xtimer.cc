@@ -96,6 +96,32 @@ X_STATUS XTimer::SetTimer(int64_t due_time, uint32_t period_ms,
   return result ? X_STATUS_SUCCESS : X_STATUS_UNSUCCESSFUL;
 }
 
+X_STATUS XTimer::SetTimerHost(int64_t due_time, uint32_t period_ms,
+                              std::function<void()> on_fire) {
+  using xe::chrono::WinSystemClock;
+  using xe::chrono::XSystemClock;
+
+  std::lock_guard<std::mutex> lock(timer_lock_);
+
+  period_ms = Clock::ScaleGuestDurationMillis(period_ms);
+  WinSystemClock::time_point due_tp;
+  if (due_time < 0) {
+    auto after = xe::chrono::hundrednanoseconds(-due_time);
+    due_tp = date::clock_cast<WinSystemClock>(XSystemClock::now() + after);
+  } else {
+    due_tp = date::clock_cast<WinSystemClock>(
+        XSystemClock::from_file_time(due_time));
+  }
+  bool result;
+  if (!period_ms) {
+    result = timer_->SetOnceAt(due_tp, std::move(on_fire));
+  } else {
+    result = timer_->SetRepeatingAt(
+        due_tp, std::chrono::milliseconds(period_ms), std::move(on_fire));
+  }
+  return result ? X_STATUS_SUCCESS : X_STATUS_UNSUCCESSFUL;
+}
+
 X_STATUS XTimer::Cancel() {
   std::lock_guard<std::mutex> lock(timer_lock_);
   return timer_->Cancel() ? X_STATUS_SUCCESS : X_STATUS_UNSUCCESSFUL;

@@ -10,6 +10,7 @@
 #ifndef XENIA_KERNEL_XTIMER_H_
 #define XENIA_KERNEL_XTIMER_H_
 
+#include <functional>
 #include <mutex>
 
 #include "xenia/base/threading.h"
@@ -33,6 +34,11 @@ class XTimer : public XObject {
   X_STATUS SetTimer(int64_t due_time, uint32_t period_ms, uint32_t routine,
                     uint32_t routine_arg, bool resume);
   X_STATUS Cancel();
+
+  // Basically360: KeSetTimerEx on a timer in a guest structure - on_fire (if
+  // any) runs on the host timer thread each time it fires.
+  X_STATUS SetTimerHost(int64_t due_time, uint32_t period_ms,
+                        std::function<void()> on_fire);
 
  protected:
   xe::threading::WaitHandle* GetWaitHandle() override { return timer_.get(); }

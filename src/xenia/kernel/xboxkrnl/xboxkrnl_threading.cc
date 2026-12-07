@@ -1951,6 +1951,75 @@ void KeInitializeTimerEx_entry(pointer_t<X_KTIMER> timer, dword_t type,
 }
 DECLARE_XBOXKRNL_EXPORT1(KeInitializeTimerEx, kThreading, kImplemented);
 
+// Basically360: KeSetTimerEx / KeSetTimer / KeCancelTimer on a timer in a guest
+// structure (the console's xam.xex uses them for its workers). The timer is
+// Xenia's XTimer behind the structure (waits on it work through it); its DPC,
+// if any, runs on the kernel's dispatch thread each time it fires, with the
+// fire time as its two arguments.
+static uint32_t xeKeSetTimerEx(uint32_t timer_ptr, int64_t due_time,
+                               uint32_t period_ms, uint32_t dpc_ptr) {
+  auto timer = XObject::GetNativeObject<XTimer>(
+      kernel_state(), kernel_memory()->TranslateVirtual<void*>(timer_ptr));
+  if (!timer) {
+    return 0;
+  }
+  std::function<void()> on_fire = nullptr;
+  if (dpc_ptr) {
+    on_fire = [dpc_ptr]() {
+      kernel_state()->QueueDispatch([dpc_ptr]() {
+        auto thread = XThread::GetCurrentThread();
+        if (!thread) {
+          return;
+        }
+        auto dpc = kernel_memory()->TranslateVirtual<XDPC*>(dpc_ptr);
+        const uint32_t routine = dpc->routine;
+        if (!routine) {
+          return;
+        }
+        const uint64_t time = xe::Clock::QueryGuestSystemTime();
+        auto thread_state = thread->thread_state();
+        auto ppc_context = thread_state->context();
+        DPCImpersonationScope dpc_scope{};
+        kernel_state()->BeginDPCImpersonation(ppc_context, dpc_scope);
+        uint64_t args[] = {dpc_ptr, uint32_t(dpc->context), uint32_t(time),
+                           uint32_t(time >> 32)};
+        kernel_state()->processor()->Execute(thread_state, routine, args,
+                                             xe::countof(args));
+        kernel_state()->EndDPCImpersonation(ppc_context, dpc_scope);
+      });
+    };
+  }
+  timer->SetTimerHost(due_time, period_ms, std::move(on_fire));
+  return 0;
+}
+
+dword_result_t KeSetTimerEx_entry(pointer_t<X_KTIMER> timer, qword_t due_time,
+                                  dword_t period, pointer_t<XDPC> dpc) {
+  return xeKeSetTimerEx(timer.guest_address(),
+                        static_cast<int64_t>(uint64_t(due_time)), period,
+                        dpc.guest_address());
+}
+DECLARE_XBOXKRNL_EXPORT1(KeSetTimerEx, kThreading, kImplemented);
+
+dword_result_t KeSetTimer_entry(pointer_t<X_KTIMER> timer, qword_t due_time,
+                                pointer_t<XDPC> dpc) {
+  return xeKeSetTimerEx(timer.guest_address(),
+                        static_cast<int64_t>(uint64_t(due_time)), 0,
+                        dpc.guest_address());
+}
+DECLARE_XBOXKRNL_EXPORT1(KeSetTimer, kThreading, kImplemented);
+
+dword_result_t KeCancelTimer_entry(pointer_t<X_KTIMER> timer) {
+  auto xtimer = XObject::GetNativeObject<XTimer>(
+      kernel_state(),
+      kernel_memory()->TranslateVirtual<void*>(timer.guest_address()));
+  if (xtimer) {
+    xtimer->Cancel();
+  }
+  return 0;
+}
+DECLARE_XBOXKRNL_EXPORT1(KeCancelTimer, kThreading, kImplemented);
+
 }  // namespace xboxkrnl
 }  // namespace kernel
 }  // namespace xe

@@ -9,6 +9,7 @@
 #include "xenia/kernel/xam/b360_xamlle.h"
 
 #include <atomic>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <future>
@@ -142,6 +143,27 @@ int RunCalls() {
       keep_going = true;
       spec.remove_suffix(1);
     }
+    // "@address": the word there logged (with what it points to).
+    if (!spec.empty() && spec.front() == '@') {
+      uint32_t at = 0;
+      if (ParseHex(spec.substr(1), &at)) {
+        auto memory = kernel_state()->memory();
+        const uint32_t w =
+            xe::load_and_swap<uint32_t>(memory->TranslateVirtual<uint8_t*>(at));
+        uint32_t next[4] = {};
+        if (w >= 0x10000 && memory->LookupHeap(w)) {
+          for (int i = 0; i < 4; ++i) {
+            next[i] = xe::load_and_swap<uint32_t>(
+                memory->TranslateVirtual<uint8_t*>(w + 4 * i));
+          }
+        }
+        XELOGI(
+            "Basically360 xam: [{:08X}] = {:08X} -> {:08X} {:08X} {:08X} "
+            "{:08X}",
+            at, w, next[0], next[1], next[2], next[3]);
+      }
+      continue;
+    }
     auto parts = xe::utf8::split(spec, ":");
     if (parts.empty()) {
       continue;
@@ -158,11 +180,15 @@ int RunCalls() {
     }
     XELOGI("Basically360 xam: calling {:08X} ({} arguments)", address,
            args.size());
+    const auto started = std::chrono::steady_clock::now();
     uint64_t result = processor->Execute(thread->thread_state(), address,
                                          args.data(), args.size());
+    const auto ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                        std::chrono::steady_clock::now() - started)
+                        .count();
     const int32_t r = static_cast<int32_t>(result);
-    XELOGI("Basically360 xam: {:08X} returned {:08X}", address,
-           static_cast<uint32_t>(r));
+    XELOGI("Basically360 xam: {:08X} returned {:08X} ({} ms)", address,
+           static_cast<uint32_t>(r), ms);
     // (0xDEADBABE: Xenia's answer when the routine couldn't be run at all.)
     if (static_cast<uint32_t>(r) == 0xDEADBABE) {
       XELOGW("Basically360 xam: {:08X} couldn't be run", address);
@@ -227,6 +253,15 @@ bool StartXamLle() {
   loaded_.store(true);
   XELOGI("Basically360 xam: {} loaded (entry {:08X}, not run)",
          xe::path_to_utf8(path), module_->entry_point());
+
+  // XboxHardwareInfo flag 0x200: xam sets up its graphics and its screens
+  // only with it (a console with video) - Xenia's kernel doesn't set it.
+  {
+    auto info =
+        kernel_state()->memory()->TranslateVirtual<uint8_t*>(0x801D0030);
+    xe::store_and_swap<uint32_t>(info,
+                                 xe::load_and_swap<uint32_t>(info) | 0x200);
+  }
 
   ApplyPatches();
 

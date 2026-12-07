@@ -105,6 +105,12 @@ void ApplyPatches() {
     }
     auto value = Trim(item.substr(eq + 1));
     auto p = memory->TranslateVirtual<uint8_t*>(address);
+    // xam's code is read-only once loaded: writable for the patch.
+    if (auto heap = memory->LookupHeap(address)) {
+      const uint32_t page = heap->page_size();
+      heap->Protect(address & ~(page - 1), page,
+                    kMemoryProtectRead | kMemoryProtectWrite);
+    }
     if (value.substr(0, 4) == "ret:") {
       uint32_t v = 0;
       if (!ParseHex(value.substr(4), &v)) {

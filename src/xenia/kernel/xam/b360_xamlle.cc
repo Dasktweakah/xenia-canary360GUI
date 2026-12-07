@@ -157,6 +157,10 @@ int RunCalls() {
     const int32_t r = static_cast<int32_t>(result);
     XELOGI("Basically360 xam: {:08X} returned {:08X}", address,
            static_cast<uint32_t>(r));
+    // (0xDEADBABE: Xenia's answer when the routine couldn't be run at all.)
+    if (static_cast<uint32_t>(r) == 0xDEADBABE) {
+      XELOGW("Basically360 xam: {:08X} couldn't be run", address);
+    }
     if (r < 0 && !keep_going) {
       XELOGW("Basically360 xam: stopping the calls after {:08X}", address);
       break;
@@ -205,6 +209,13 @@ bool StartXamLle() {
                                                      file.size());
   if (!module_) {
     XELOGW("Basically360 xam: {} didn't load", xe::path_to_utf8(path));
+    return false;
+  }
+  // Its imports and code range (as XexLoadImage does), without its DllMain.
+  if (XFAILED(kernel_state()->FinishLoadingUserModule(module_, false))) {
+    XELOGW("Basically360 xam: {} didn't finish loading",
+           xe::path_to_utf8(path));
+    module_ = nullptr;
     return false;
   }
   loaded_.store(true);

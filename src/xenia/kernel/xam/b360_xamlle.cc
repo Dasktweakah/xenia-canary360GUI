@@ -12,7 +12,6 @@
 #include <chrono>
 #include <cstdio>
 #include <filesystem>
-#include <future>
 #include <string>
 #include <vector>
 
@@ -292,28 +291,29 @@ bool StartXamLle() {
   ApplyPatches();
 
   if (!cvars::b360_xam_lle_calls.empty()) {
-    auto done = std::make_shared<std::promise<void>>();
-    auto finished = done->get_future();
+    auto done = std::make_shared<std::atomic<bool>>(false);
     auto thread = object_ref<XHostThread>(new XHostThread(
         kernel_state(), 256 * 1024, 0,
         [done]() {
           XThread::GetCurrentThread()->set_can_debugger_suspend(true);
           RunCalls();
           XELOGI("Basically360 xam: calls done");
-          done->set_value();
+          done->store(true);
           return 0;
         },
         kernel_state()->GetSystemProcess()));
     thread->set_name("Basically360 xam");
     thread->Create();
     const auto waited = std::chrono::steady_clock::now();
-    const bool ready = finished.wait_for(std::chrono::seconds(60)) ==
-                       std::future_status::ready;
+    while (!done->load() && std::chrono::steady_clock::now() - waited <
+                                std::chrono::seconds(60)) {
+      xe::threading::Sleep(std::chrono::milliseconds(20));
+    }
     XELOGI("Basically360 xam: waited {} ms for the calls",
            std::chrono::duration_cast<std::chrono::milliseconds>(
                std::chrono::steady_clock::now() - waited)
                .count());
-    if (!ready) {
+    if (!done->load()) {
       XELOGW(
           "Basically360 xam: the calls are still running after 60 s - the "
           "title starts anyway");

@@ -299,14 +299,21 @@ bool StartXamLle() {
         [done]() {
           XThread::GetCurrentThread()->set_can_debugger_suspend(true);
           RunCalls();
+          XELOGI("Basically360 xam: calls done");
           done->set_value();
           return 0;
         },
         kernel_state()->GetSystemProcess()));
     thread->set_name("Basically360 xam");
     thread->Create();
-    if (finished.wait_for(std::chrono::seconds(60)) !=
-        std::future_status::ready) {
+    const auto waited = std::chrono::steady_clock::now();
+    const bool ready = finished.wait_for(std::chrono::seconds(60)) ==
+                       std::future_status::ready;
+    XELOGI("Basically360 xam: waited {} ms for the calls",
+           std::chrono::duration_cast<std::chrono::milliseconds>(
+               std::chrono::steady_clock::now() - waited)
+               .count());
+    if (!ready) {
       XELOGW(
           "Basically360 xam: the calls are still running after 60 s - the "
           "title starts anyway");

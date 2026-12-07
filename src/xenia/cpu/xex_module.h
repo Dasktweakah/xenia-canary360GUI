@@ -220,6 +220,21 @@ class XexModule : public xe::cpu::Module {
     return (xex_header()->module_flags & XEX_MODULE_TITLE) != 0;
   }
 
+  // Basically360: a module that's only resources (the 360's huduiskin.xex:
+  // its image is an XUIZ package, with no PE headers and no entry point) - the
+  // console loads them for their sections.
+  bool is_data_only() const {
+    if (!base_address_ || !xex_header()) {
+      return false;
+    }
+    uint32_t entry = 0;  // (a value, not a pointer: key & 0xFF == 0)
+    if (GetOptHeader(XEX_HEADER_ENTRY_POINT, &entry) && entry) {
+      return false;
+    }
+    uint8_t* buffer = memory()->TranslateVirtual(base_address_);
+    return *(uint32_t*)buffer != 0x905A4D;
+  }
+
   bool is_valid_executable() const {
     assert_not_zero(base_address_);
     if (!base_address_) {

@@ -561,7 +561,7 @@ int XexModule::ReadImage(const void* xex_addr, size_t xex_length,
     return result_code;
   }
 
-  if (is_patch() || is_valid_executable()) {
+  if (is_patch() || is_valid_executable() || is_data_only()) {
     return 0;
   }
 
@@ -1052,7 +1052,9 @@ bool XexModule::LoadContinue() {
 
   finished_load_ = true;
 
-  if (ReadPEHeaders()) {
+  if (is_data_only()) {
+    XELOGI("{}: only resources (no code)", name());
+  } else if (ReadPEHeaders()) {
     XELOGE("Failed to load XEX PE headers!");
     return false;
   }
@@ -1093,7 +1095,9 @@ bool XexModule::LoadContinue() {
   }
 
   // Notify backend that we have an executable range.
-  processor_->backend()->CommitExecutableRange(low_address_, high_address_);
+  if (low_address_ < high_address_) {
+    processor_->backend()->CommitExecutableRange(low_address_, high_address_);
+  }
 
   // The rest of the image after the code can hold code a patch adds.
   const uint32_t image_end = base_address_ + image_size();

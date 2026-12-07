@@ -36,13 +36,15 @@ DEFINE_bool(b360_xam_lle, false,
             "address for its system screens (Sign In, the keyboard...) - its "
             "startup isn't run; see b360_xam_lle_calls.",
             "Kernel");
-DEFINE_string(b360_xam_lle_calls, "",
-              "Basically360: xam.xex routines called once, in order, on a "
-              "system-process thread before the title starts - hex addresses, "
-              "each optionally with hex arguments after colons "
-              "(\"816e6618,8168b920:1:0\"); a result below 0 (32-bit) stops "
-              "the rest unless the address is followed by '!'.",
-              "Kernel");
+DEFINE_string(
+    b360_xam_lle_calls, "",
+    "Basically360: xam.xex routines called once, in order, on a "
+    "system-process thread before the title starts - hex addresses, "
+    "each optionally with hex arguments after colons "
+    "(\"816e6618,8168b920:1:0\"; the argument h is xam's module handle; "
+    "\"@address\" logs the word there); a result below 0 (32-bit) stops "
+    "the rest unless the address is followed by '!'.",
+    "Kernel");
 DEFINE_string(b360_xam_lle_patches, "",
               "Basically360: words written into the loaded xam.xex before the "
               "calls - \"address=word\" (hex), or \"address=ret:value\" for "
@@ -175,7 +177,12 @@ int RunCalls() {
     std::vector<uint64_t> args;
     for (size_t i = 1; i < parts.size(); ++i) {
       uint32_t a = 0;
-      ParseHex(parts[i], &a);
+      if (Trim(parts[i]) == "h") {
+        // xam's own module handle (as its DllMain gets it).
+        a = module_->hmodule_ptr();
+      } else {
+        ParseHex(parts[i], &a);
+      }
       args.push_back(a);
     }
     XELOGI("Basically360 xam: calling {:08X} ({} arguments)", address,
@@ -204,6 +211,10 @@ int RunCalls() {
 }  // namespace
 
 bool XamLleLoaded() { return loaded_.load(); }
+
+bool IsXamLleModule(const void* user_module) {
+  return loaded_.load() && user_module && user_module == module_.get();
+}
 
 uint32_t XamLleExport(uint16_t ordinal) {
   if (!loaded_.load() || !module_) {

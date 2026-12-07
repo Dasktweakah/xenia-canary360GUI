@@ -28,6 +28,11 @@ bool StartXamLle();
 // Whether the real xam.xex is loaded (StartXamLle succeeded).
 bool XamLleLoaded();
 
+// Whether a module is that xam.xex: its DllMain is never called by Xenia (it
+// would start the whole of the console's xam) - the harness calls what it
+// wants of it.
+bool IsXamLleModule(const void* user_module);
+
 // The real xam.xex's own export for an ordinal (0 if it isn't loaded or has no
 // such export).
 uint32_t XamLleExport(uint16_t ordinal);

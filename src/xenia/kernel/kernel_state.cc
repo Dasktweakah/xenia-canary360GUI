@@ -1079,6 +1079,9 @@ void KernelState::OnThreadExecute(XThread* thread) {
   // https://msdn.microsoft.com/en-us/library/windows/desktop/ms682583%28v=vs.85%29.aspx
   auto thread_state = thread->thread_state();
   for (auto user_module : user_modules_) {
+    if (xam::b360::IsXamLleModule(user_module.get())) {
+      continue;  // Basically360: the console's xam.xex - never its DllMain
+    }
     if (user_module->is_dll_module() && user_module->entry_point()) {
       uint64_t args[] = {
           DllMainHandle(user_module),
@@ -1108,6 +1111,9 @@ void KernelState::OnThreadExit(XThread* thread) {
   // https://msdn.microsoft.com/en-us/library/windows/desktop/ms682583%28v=vs.85%29.aspx
   auto thread_state = thread->thread_state();
   for (auto user_module : user_modules_) {
+    if (xam::b360::IsXamLleModule(user_module.get())) {
+      continue;  // Basically360: the console's xam.xex - never its DllMain
+    }
     if (user_module->is_dll_module() && user_module->entry_point()) {
       uint64_t args[] = {
           DllMainHandle(user_module),

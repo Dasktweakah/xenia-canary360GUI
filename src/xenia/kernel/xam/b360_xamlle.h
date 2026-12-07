@@ -17,7 +17,9 @@ namespace xam {
 namespace b360 {
 
 // With --b360_xam_lle: the user's own xam.xex (17559) loaded at its own
-// address (0x815F0000) as a module whose startup isn't run, the words of
+// address (0x815F0000) as a module whose startup isn't run (named "xam", so
+// Xenia treats it as already started: threads get only its DLL_THREAD_ATTACH,
+// which records its module handle), the words of
 // --b360_xam_lle_patches written into it, then the routines of
 // --b360_xam_lle_calls called one by one on a system-process thread (the
 // console's xam runs as the system process: its Direct3D then uses the
@@ -27,11 +29,6 @@ bool StartXamLle();
 
 // Whether the real xam.xex is loaded (StartXamLle succeeded).
 bool XamLleLoaded();
-
-// Whether a module is that xam.xex: its DllMain is never called by Xenia (it
-// would start the whole of the console's xam) - the harness calls what it
-// wants of it.
-bool IsXamLleModule(const void* user_module);
 
 // The real xam.xex's own export for an ordinal (0 if it isn't loaded or has no
 // such export).

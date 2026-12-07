@@ -212,10 +212,6 @@ int RunCalls() {
 
 bool XamLleLoaded() { return loaded_.load(); }
 
-bool IsXamLleModule(const void* user_module) {
-  return loaded_.load() && user_module && user_module == module_.get();
-}
-
 uint32_t XamLleExport(uint16_t ordinal) {
   if (!loaded_.load() || !module_) {
     return 0;
@@ -248,7 +244,7 @@ bool StartXamLle() {
     file.resize(std::fread(file.data(), 1, file.size(), f));
     std::fclose(f);
   }
-  module_ = kernel_state()->LoadUserModuleFromMemory("xam_lle.xex", file.data(),
+  module_ = kernel_state()->LoadUserModuleFromMemory("xam.xex", file.data(),
                                                      file.size());
   if (!module_) {
     XELOGW("Basically360 xam: {} didn't load", xe::path_to_utf8(path));

@@ -43,6 +43,7 @@
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/xam/achievement_manager.h"
+#include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xdbf/spa_info.h"
 #include "xenia/kernel/xbdm/xbdm_module.h"
@@ -634,14 +635,18 @@ X_STATUS Emulator::LaunchXexFile(const std::filesystem::path& path) {
   // future.
   file_system_->RegisterSymbolicLink("\\SystemRoot", mount_path);
 
-  auto module = kernel_state_->LoadUserModule("xam.xex");
+  // (Basically360: already loaded, before the title started, with
+  // --b360_xam_lle.)
+  if (!kernel::xam::b360::XamLleLoaded()) {
+    auto module = kernel_state_->LoadUserModule("xam.xex");
 
-  if (!module) {
-    module = kernel_state_->LoadUserModule("$flash_xam.xex");
-  }
+    if (!module) {
+      module = kernel_state_->LoadUserModule("$flash_xam.xex");
+    }
 
-  if (module) {
-    result = kernel_state_->FinishLoadingUserModule(module, false);
+    if (module) {
+      result = kernel_state_->FinishLoadingUserModule(module, false);
+    }
   }
 
   return result;

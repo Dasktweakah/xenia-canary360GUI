@@ -651,6 +651,19 @@ object_ref<UserModule> KernelState::LoadUserModule(
     // Module wasn't loaded, so load it.
     module = object_ref<UserModule>(new UserModule(this));
     X_STATUS status = module->LoadFromFile(path);
+    if (XFAILED(status) && title_id() == kDashboardID &&
+        !xe::utf8::starts_with(name, "$flash_")) {
+      // Basically360: the console's system files as its system update holds
+      // them ("$flash_huduiskin.xex" for xam's \SystemRoot\huduiskin.xex).
+      object_table()->ReleaseHandle(module->handle());
+      const std::string flash_path = xe::utf8::join_guest_paths(
+          xe::utf8::find_base_guest_path(path), std::string("$flash_") + name);
+      module = object_ref<UserModule>(new UserModule(this));
+      status = module->LoadFromFile(flash_path);
+      if (XSUCCEEDED(status)) {
+        XELOGI("Basically360: {} loaded from {}", path, flash_path);
+      }
+    }
     if (XFAILED(status)) {
       object_table()->ReleaseHandle(module->handle());
       return nullptr;
@@ -1079,9 +1092,6 @@ void KernelState::OnThreadExecute(XThread* thread) {
   // https://msdn.microsoft.com/en-us/library/windows/desktop/ms682583%28v=vs.85%29.aspx
   auto thread_state = thread->thread_state();
   for (auto user_module : user_modules_) {
-    if (xam::b360::IsXamLleModule(user_module.get())) {
-      continue;  // Basically360: the console's xam.xex - never its DllMain
-    }
     if (user_module->is_dll_module() && user_module->entry_point()) {
       uint64_t args[] = {
           DllMainHandle(user_module),
@@ -1111,9 +1121,6 @@ void KernelState::OnThreadExit(XThread* thread) {
   // https://msdn.microsoft.com/en-us/library/windows/desktop/ms682583%28v=vs.85%29.aspx
   auto thread_state = thread->thread_state();
   for (auto user_module : user_modules_) {
-    if (xam::b360::IsXamLleModule(user_module.get())) {
-      continue;  // Basically360: the console's xam.xex - never its DllMain
-    }
     if (user_module->is_dll_module() && user_module->entry_point()) {
       uint64_t args[] = {
           DllMainHandle(user_module),

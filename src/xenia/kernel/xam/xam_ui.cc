@@ -1217,6 +1217,14 @@ X_RESULT xeXamShowSigninUI(uint32_t user_index, uint32_t users_needed,
     if (asked_in) {
       XELOGI("Sign In for the dashboard: controller {} already signed in",
              user_index);
+      // The sign-in change its "sign in or out" screen made (XamUserLogonEx),
+      // announced now so the dashboard sees it while this Sign In is open.
+      if (const uint32_t mask = TakeDashSigninPending()) {
+        XELOGI("Sign In for the dashboard: sign-in change for {:X} announced",
+               mask);
+        kernel_state()->BroadcastNotification(
+            kXNotificationSystemSignInChanged, mask);
+      }
       xam->is_xam_dialog_present_.store(true);
       return xeXamDispatchHeadlessAsync([]() {});
     }

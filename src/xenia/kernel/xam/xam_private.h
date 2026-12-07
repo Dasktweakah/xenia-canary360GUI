@@ -19,6 +19,12 @@ namespace xam {
 
 xe::cpu::Export* RegisterExport_xam(xe::cpu::Export* export_entry);
 
+// Basically360: the sign-in change from the dashboard's own "sign in or out"
+// screen (XamUserLogonEx) is held back until the dashboard asks for Sign In
+// right after it (XamShowSigninUIp) - see xam_user.cc. Returns the controllers
+// still waiting to be announced (a mask) and clears them.
+uint32_t TakeDashSigninPending();
+
 // Registration functions, one per file.
 #define XE_MODULE_EXPORT_GROUP(m, n)                                  \
   void Register##n##Exports(xe::cpu::ExportResolver* export_resolver, \

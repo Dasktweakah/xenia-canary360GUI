@@ -7,10 +7,14 @@
  ******************************************************************************
  */
 
+#include <atomic>
+#include <chrono>
 #include <map>
 #include <ranges>
+#include <thread>
 
 #include "xenia/base/logging.h"
+#include "xenia/base/threading.h"
 #include "xenia/emulator.h"
 #include "xenia/hid/input_system.h"
 #include "xenia/kernel/kernel_state.h"
@@ -1283,6 +1287,13 @@ dword_result_t XamUserLogon_entry(lpqword_t xuids_ptr, dword_t flags,
 }
 DECLARE_XAM_EXPORT1(XamUserLogon, kUserProfiles, kImplemented);
 
+namespace {
+std::atomic<uint32_t> g_dash_signin_pending{0};
+constexpr std::chrono::milliseconds kDashSigninFallback(3000);
+}  // namespace
+
+uint32_t TakeDashSigninPending() { return g_dash_signin_pending.exchange(0); }
+
 // Basically360: the dashboard's own "sign in or out" screen signs a profile in
 // with XamUserLogonEx - the profile it picked (as XamProfileEnumerate gave it:
 // XUID then account) and flags (17559's dash: OfflineOnly | AddUser |
@@ -1316,6 +1327,33 @@ dword_result_t XamUserLogonEx_entry(pointer_t<X_PROFILEENUMRESULT> profile_ptr,
       }
     } else if (!profile_manager->GetAccount(xuid)) {
       XELOGW("XamUserLogonEx: no profile {:016X}", xuid);
+    } else if (kernel_state()->title_id() == kDashboardID) {
+      // The dashboard: signed in now, announced later. Its sign-in thread
+      // waits for this to complete and then asks for Sign In
+      // (XamShowSigninUIp), and the dashboard only carries on (dash: and its
+      // home) when that Sign In's pop-up closes after the sign-in change has
+      // been seen. Announced here, the main thread could act on the change
+      // before the Sign In was asked for - the title GPDs load in between,
+      // slowly on a slow PC - and the screen stayed on "SIGNING IN..." for
+      // good. So it's announced by that Sign In (xam_ui.cc), or after
+      // kDashSigninFallback if none comes.
+      XELOGI("XamUserLogonEx: {:016X} on controller {} (flags {:08X}), "
+             "announced with the dashboard's Sign In",
+             xuid, slot, f);
+      profile_manager->Login(xuid, static_cast<uint8_t>(slot), false);
+      const uint32_t mask = 1u << slot;
+      g_dash_signin_pending.fetch_or(mask);
+      std::thread([mask]() {
+        xe::threading::Sleep(kDashSigninFallback);
+        const uint32_t left = g_dash_signin_pending.fetch_and(~mask) & mask;
+        if (left) {
+          XELOGI("XamUserLogonEx: no Sign In from the dashboard, sign-in "
+                 "change for {:X} announced now",
+                 left);
+          kernel_state()->BroadcastNotification(
+              kXNotificationSystemSignInChanged, left);
+        }
+      }).detach();
     } else {
       XELOGI("XamUserLogonEx: {:016X} on controller {} (flags {:08X})", xuid,
              slot, f);

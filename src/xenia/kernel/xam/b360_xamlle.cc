@@ -258,6 +258,13 @@ bool StartXamLle() {
     return false;
   }
   loaded_.store(true);
+
+  // xam's \SystemRoot (huduiskin.xex, signin.xex...): the dashboard's folder,
+  // as Xenia links it after the launch - needed now, before the title runs.
+  if (auto exe = kernel_state()->GetExecutableModule()) {
+    kernel_state()->file_system()->RegisterSymbolicLink(
+        "\\SystemRoot", xe::utf8::find_base_guest_path(exe->path()));
+  }
   XELOGI("Basically360 xam: {} loaded (entry {:08X}, not run)",
          xe::path_to_utf8(path), module_->entry_point());
 

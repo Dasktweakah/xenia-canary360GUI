@@ -9,6 +9,8 @@
 
 #include "xenia/kernel/xboxkrnl/xboxkrnl_video.h"
 
+#include <atomic>
+
 #include "xenia/base/logging.h"
 #include "xenia/emulator.h"
 #include "xenia/gpu/graphics_system.h"
@@ -17,6 +19,7 @@
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_rtl.h"
 #include "xenia/kernel/xconfig.h"
+#include "xenia/kernel/xthread.h"
 #include "xenia/xbox.h"
 
 DEFINE_bool(interlaced, false, "Toggles interlaced mode.", "Video");
@@ -433,12 +436,33 @@ void AppendParam(StringBuffer* string_buffer, pointer_t<BufferScaling> param) {
       uint16_t(param->fb_width), uint16_t(param->fb_height));
 }
 
+// Basically360: xam's graphics notification routine (the console's own
+// xam.xex, run for its system screens, registers one) - told about the title's
+// display as the console's kernel tells it.
+static std::atomic<uint32_t> xam_graphics_notification_{0};
+
+void VdRegisterXamGraphicsNotification_entry(lpvoid_t routine) {
+  xam_graphics_notification_.store(routine.guest_address());
+  XELOGI("VdRegisterXamGraphicsNotification: xam's routine {:08X}",
+         routine.guest_address());
+}
+DECLARE_XBOXKRNL_EXPORT1(VdRegisterXamGraphicsNotification, kVideo,
+                         kImplemented);
+
 dword_result_t VdCallGraphicsNotificationRoutines_entry(
     unknown_t unk0, pointer_t<BufferScaling> args_ptr) {
   assert_true(unk0 == 1);
 
   // TODO(benvanik): what does this mean, I forget:
   // callbacks get 0, r3, r4
+  if (const uint32_t routine = xam_graphics_notification_.load()) {
+    auto thread = XThread::GetCurrentThread();
+    if (thread) {
+      uint64_t args[] = {0, uint32_t(unk0), args_ptr.guest_address()};
+      kernel_state()->processor()->Execute(thread->thread_state(), routine,
+                                           args, xe::countof(args));
+    }
+  }
   return 0;
 }
 DECLARE_XBOXKRNL_EXPORT2(VdCallGraphicsNotificationRoutines, kVideo,

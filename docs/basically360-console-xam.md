@@ -1,0 +1,82 @@
+# Basically360: the console's own system screens (xam.xex run for real)
+
+Goal: the dashboard (dash.xex 17559) opens the console's own system windows (Sign In,
+keyboard, device selector, message boxes, the Guide) instead of Basically360's, by running the
+real xam.xex 17559 and its system apps inside Xenia, as the console does. Everything here is
+behind `--b360_xam_lle` (off by default). The console files come from the user's own copy, read
+at run time.
+
+## How the console does it (from xam.xex 17559)
+
+- The system screens are separate modules in the system update / flash: `signin.xex`, `vk.xex`
+  (keyboard), `deviceselector.xex`, `hud.xex` (Guide), `gamerprofile.xex`, `createprofile.xex`,
+  `huduiskin.xex` (the system XUI skin, resource-only). The update package names them
+  `$flash_<name>`. Fixed bases: signin/gamerprofile/createprofile 0x90100000, huduiskin
+  0x90F90000, hud 0x913E0000, deviceselector 0x916D0000, vk 0x917D0000. xam keeps a name table
+  of them (0x815F9314.., 0x815F9B44..) and loads them on demand.
+- They import XUI (`Xui*`, 194 exports) and xam's app/message API from xam.xex. Each starts its
+  own XUI context (XuiInit, XuiRenderCreateDC, XuiRenderBegin/Present).
+- xam's Direct3D picks its device by process type: `KeGetCurrentProcessType() == 2` (system) ->
+  `*VdGlobalXamDevice`, else `*VdGlobalDevice` (0x81835AA8 and ~40 more places).
+- xam's graphics setup 0x816C9EA0 (needs XboxHardwareInfo flag 0x200 - "video") allocates three
+  256 KB buffers (0x81AA1B04..0C) and a mode-2 device (0x8183EA40(0, 2, ...) -> 0x8184B368: a
+  recording device, NOT registered in VdGlobalXamDevice) stored at 0x81AA1B14, and an object at
+  0x81AA1B00 (0x81842118).
+- xam hands its drawing to the kernel with `VdSetSystemCommandBuffer` (0x81842B08..0x81842BF8):
+  a 0x94-byte block - +0x00 command buffer address, +0x04 size, +0x08 surface base
+  (& ~0xFFF), +0x0C format (& 0x3F), +0x10 param, +0x14 width, +0x18 height, +0x1C flag + 0x38
+  bytes, +0x90 flag + 0x38 bytes. The title's D3D (dash 0x921A5D2C) calls
+  `VdGetSystemCommandBuffer(&block, &id)` each frame and passes `&block` to `VdSwap` (its 3rd
+  pointer argument), which on the console runs xam's commands and lays xam's surface over the
+  frame. Xenia stubs both (`VdGetSystemCommandBuffer` zeroes 0x94 bytes, `VdSwap` ignores it).
+- xam's UI thread (started by 0x816CEBD8, thread routine 0x816CE8B0): registers its graphics
+  notification routine (0x816CBFD8) with `VdRegisterXamGraphicsNotification`, sets up XUI
+  drawing (0x816C8328: XuiRenderInitShared, XuiRenderCreateDC), loads
+  `\SystemRoot\huduiskin.xex`, the font `media:\XenonJKLatin.xtt`, its skin, then waits.
+- `XamShowSigninUIp` (0x816C19C8 -> 0x816C1868) = `XamAppRequestLoadEx` then
+  `XMsgInProcessCall(0xFE, 0x21001, ...)` to the HUD app; 0x65B when that app isn't there.
+- xam's DllMain 0x81696AF0 -> 0x816968A8: synchronous inits, then tasks 0x816964A8 (DVD tray),
+  0x81696558 (system/UI: power, SMC, ... and 0x816CEBD8), 0x81682914 (files), 0x81696988.
+
+## What's in the fork
+
+- `src/xenia/kernel/xam/b360_xamlle.cc`: the harness. `--b360_xam_lle` loads xam.xex (named
+  "xam", so Xenia's special case applies: no DLL_PROCESS_ATTACH, threads get
+  DLL_THREAD_ATTACH, which records xam's module handle) before the title starts, sets
+  XboxHardwareInfo flag 0x200, links `\SystemRoot`, applies `--b360_xam_lle_patches`
+  ("addr=word" or "addr=ret:value"), then runs `--b360_xam_lle_calls` on a system-process thread:
+  "addr[:arg...][!]" (arg h = xam's module handle; ! = go on after a negative result),
+  "@addr" logs a word, "~ms" waits.
+- Kernel: `VdRegisterXamGraphicsNotification` (recorded; called from
+  `VdCallGraphicsNotificationRoutines` with 0, r3, r4).
+- Loader: resource-only xex modules load (huduiskin.xex); for the dashboard, a module that isn't
+  found is looked for as `$flash_<name>` in the same folder.
+
+## Tested (cloud copy, Wine + lavapipe)
+
+Copy `$flash_huduiskin.xex`, `$flash_signin.xex`, `$flash_hud.xex`, `$flash_vk.xex`,
+`$flash_deviceselector.xex`, `$flash_gamerprofile.xex`, `$flash_createprofile.xex` and the
+`$flash_*.xtt/.xttp` fonts beside dash.xex.
+
+Selected inits (UI thread up, skin and font loaded, then idle; the dashboard boots normally):
+
+    --b360_xam_lle=true --b360_xam_lle_calls=816e6618!,8168b920!,816fed30!,816ff008!,81699df0:816fee80!,816ba650!,816c9ea0!,816a17b8!,816a95a0!,8167ed90!,816c0698!,816a45f8!,816db788!,816f44d0!,81696808!,81696280!,81710d18!,81778f68!,816bb468!,816e0400:815f4c04:815f4c18!,816cebd8!
+
+Full DllMain (returns 1 in ~80 ms; quiet with the two patches; the UI task doesn't run yet - a
+worker is left waiting after the file task, see next steps):
+
+    --b360_xam_lle_calls=81696af0:h:1:0! --b360_xam_lle_patches=816964a8=ret:0,816ad76c=48000178
+
+(816964A8: the DVD tray task returns at once; 816AD76C: no disc drive, as STATUS_NO_SUCH_DEVICE.)
+
+## Next steps
+
+1. Full DllMain: find what the worker that ran the file task (secexp.xex, xstudio.xex,
+   `\Device\Harddisk0\SystemExtPartition`) waits for, so task 0x81696558 (UI thread, HUD) runs.
+2. The HUD app (0xFE): where hud.xex is loaded/registered (XamRegisterSysApp), so
+   `XamShowSigninUIp` reaches it and signin.xex loads.
+3. The system layer: real `VdGetSystemCommandBuffer`/`VdSetSystemCommandBuffer`; in `VdSwap`
+   an INDIRECT_BUFFER to xam's commands and xam's surface composited over the frame (passed with
+   PM4_XE_SWAP to the command processor's IssueSwap; D3D12 and Vulkan).
+4. Route the dashboard's `XamShowSigninUIp`/`XamShowKeyboardUI`/... (HLE) to the real ones when
+   `--b360_xam_lle` is on, instead of Basically360's windows.

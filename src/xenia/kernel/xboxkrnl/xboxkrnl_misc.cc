@@ -194,6 +194,15 @@ dword_result_t MicDeviceRequest_entry(pointer_t<X_MIC_DEVICE> device_ptr) {
 }
 DECLARE_XBOXKRNL_EXPORT1(MicDeviceRequest, kNone, kStub);
 
+// Basically360: the console's xam.xex asks this for storage device arrivals
+// and removals (its content-device task). Nothing queued: "no more entries"
+// - without it xam took the empty answer as an arrival with no path and
+// crashed.
+dword_result_t DrvGetContentStorageNotification_entry(lpvoid_t notification) {
+  return 0x8000001A;  // STATUS_NO_MORE_ENTRIES
+}
+DECLARE_XBOXKRNL_EXPORT1(DrvGetContentStorageNotification, kNone, kStub);
+
 }  // namespace xboxkrnl
 }  // namespace kernel
 }  // namespace xe

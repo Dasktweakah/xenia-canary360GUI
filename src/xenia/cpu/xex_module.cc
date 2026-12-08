@@ -1267,6 +1267,10 @@ bool XexModule::SetupLibraryImports(const std::string_view name,
     if (GetOptHeader(XEX_HEADER_BOUNDING_PATH, &bound_path) && bound_path) {
       sysapp_bound_path = std::string(bound_path->path);
     }
+    if (sysapp_bound_path.empty()) {
+      // (Loaded as "$flash_<name>.xex", as the console's flash keeps them.)
+      sysapp_bound_path = name_;
+    }
   }
   uint32_t sysapp_imports = 0;
   if (base_address_ >= 0x90000000u && base_address_ < 0x92000000u) {

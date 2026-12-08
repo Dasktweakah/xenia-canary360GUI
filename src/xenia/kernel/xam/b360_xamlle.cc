@@ -260,8 +260,12 @@ uint32_t XamLleSysAppImport(uint32_t module_base, std::string_view bound_path,
     return 0;
   }
   static const std::string_view kFlash = "\\device\\flash\\";
-  if (bound_path.size() < kFlash.size() ||
-      utf8::lower_ascii(bound_path.substr(0, kFlash.size())) != kFlash) {
+  static const std::string_view kFlashName = "$flash_";
+  const std::string lower = utf8::lower_ascii(bound_path);
+  const bool on_flash = lower.compare(0, kFlash.size(), kFlash) == 0 ||
+                        utf8::find_base_name_from_guest_path(lower).compare(
+                            0, kFlashName.size(), kFlashName) == 0;
+  if (!on_flash) {
     return 0;
   }
   static const std::vector<uint16_t> keep = [] {

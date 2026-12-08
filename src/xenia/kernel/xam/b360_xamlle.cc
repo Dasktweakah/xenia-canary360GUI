@@ -8,12 +8,15 @@
 
 #include "xenia/kernel/xam/b360_xamlle.h"
 
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <filesystem>
+#include <mutex>
 #include <string>
+#include <utility>
 #include <vector>
 
 #include "xenia/base/cvar.h"
@@ -82,6 +85,11 @@ DEFINE_string(
     "(XamContentCreate(Ex)/Close, XamContentCreate(Device/Aggregate)"
     "Enumerator, XamContentGetDeviceData, XamEnumerate), so Sign In lists "
     "Xenia's profiles and storage and signs them in for the title.",
+    "Kernel");
+DEFINE_bool(
+    b360_xam_lle_trace_sysapps, false,
+    "Basically360: log every call a system app (hud.xex, signin.xex...) "
+    "makes into the real xam.xex, with its first arguments and result.",
     "Kernel");
 DEFINE_string(b360_xam_lle_patches, "",
               "Basically360: words written into the loaded xam.xex before the "
@@ -390,6 +398,78 @@ uint32_t XamLleSysAppImport(uint32_t module_base, std::string_view bound_path,
            address);
   }
   return address;
+}
+
+namespace {
+
+// Tracing the system apps' calls into the real xam.xex: each traced import
+// gets its own host handler (one per slot), which logs and then runs the real
+// export with the caller's own registers and stack.
+constexpr size_t kTraceSlots = 768;
+struct TraceSlot {
+  uint16_t ordinal;
+  uint32_t address;
+  std::string name;
+};
+std::vector<TraceSlot> trace_slots_;
+std::mutex trace_mutex_;
+
+void TraceCall(size_t slot, cpu::ppc::PPCContext* context) {
+  const TraceSlot& entry = trace_slots_[slot];
+  XThread* thread = XThread::GetCurrentThread();
+  if (!thread) {
+    return;
+  }
+  const uint32_t caller = uint32_t(context->lr);
+  const uint32_t r3 = uint32_t(context->r[3]), r4 = uint32_t(context->r[4]),
+                 r5 = uint32_t(context->r[5]), r6 = uint32_t(context->r[6]);
+  const uint64_t lr = context->lr;
+  kernel_state()->processor()->ExecuteRaw(thread->thread_state(),
+                                          entry.address);
+  context->lr = lr;
+  XELOGI(
+      "B360 sysapp {:08X} -> xam {} ({:03X}) ({:08X}, {:08X}, {:08X}, "
+      "{:08X}) = {:08X}",
+      caller, entry.name, entry.ordinal, r3, r4, r5, r6,
+      uint32_t(context->r[3]));
+}
+
+template <size_t... I>
+constexpr std::array<cpu::GuestFunction::ExternHandler, sizeof...(I)>
+MakeTraceHandlers(std::index_sequence<I...>) {
+  return {{[](cpu::ppc::PPCContext* context, KernelState*) {
+    TraceCall(I, context);
+  }...}};
+}
+const auto kTraceHandlers =
+    MakeTraceHandlers(std::make_index_sequence<kTraceSlots>());
+
+}  // namespace
+
+void* XamLleTraceHandler(uint16_t ordinal, uint32_t address) {
+  if (!cvars::b360_xam_lle_trace_sysapps) {
+    return nullptr;
+  }
+  std::lock_guard<std::mutex> lock(trace_mutex_);
+  if (trace_slots_.empty()) {
+    trace_slots_.reserve(kTraceSlots);
+  }
+  for (size_t i = 0; i < trace_slots_.size(); ++i) {
+    if (trace_slots_[i].ordinal == ordinal) {
+      return reinterpret_cast<void*>(kTraceHandlers[i]);
+    }
+  }
+  if (trace_slots_.size() >= kTraceSlots) {
+    return nullptr;
+  }
+  std::string name = fmt::format("{:03X}", ordinal);
+  if (auto hle =
+          kernel_state()->processor()->export_resolver()->GetExportByOrdinal(
+              "xam.xex", ordinal)) {
+    name = hle->name;
+  }
+  trace_slots_.push_back({ordinal, address, name});
+  return reinterpret_cast<void*>(kTraceHandlers[trace_slots_.size() - 1]);
 }
 
 bool XamLleForward(uint16_t ordinal, uint32_t& result) {

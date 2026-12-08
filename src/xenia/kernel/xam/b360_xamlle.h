@@ -53,6 +53,12 @@ bool XamLleForward(uint16_t ordinal, uint32_t& result);
 // export for the ordinal, so hud.xex, signin.xex... run against the console's
 // own xam. 0 when the import stays on Xenia's xam (not such a module,
 // b360_xam_lle off, or the ordinal listed in b360_xam_lle_hle_imports).
+// With --b360_xam_lle_trace_sysapps: a host extern handler (a
+// cpu::GuestFunction::ExternHandler) for a system app's import of a real xam
+// export, which logs each call and runs the export; nullptr when tracing is
+// off (the import then branches straight to the export).
+void* XamLleTraceHandler(uint16_t ordinal, uint32_t address);
+
 uint32_t XamLleSysAppImport(uint32_t module_base, std::string_view bound_path,
                             uint16_t ordinal);
 

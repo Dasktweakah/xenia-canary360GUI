@@ -38,6 +38,12 @@ DEFINE_string(b360_xam_overlay_order, "bgra",
 DEFINE_bool(b360_xam_overlay_premultiplied, true,
             "Basically360: xam's overlay surface has premultiplied alpha.",
             "Kernel");
+DEFINE_double(b360_xam_overlay_backdrop, 0.6,
+              "Basically360: how dark xam's full-screen backdrop behind its "
+              "screens is (0 = the title fully visible, 1 = black, as xam "
+              "draws it here) - the console shows the title dimmed behind "
+              "them.",
+              "Kernel");
 DEFINE_path(b360_xam_overlay_dump, "",
             "Basically360: a file xam's overlay surface is written to, raw (as "
             "in guest memory), for checking - the fullest frame so far.",
@@ -109,6 +115,8 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
     a = 0, b = 1, g = 2, r = 3;
   }
   const bool premultiplied = cvars::b360_xam_overlay_premultiplied;
+  const uint8_t backdrop_alpha = uint8_t(
+      std::clamp(cvars::b360_xam_overlay_backdrop, 0.0, 1.0) * 255.0 + 0.5);
 
   pixels_.resize(size_t(width) * height * 4);
   bool visible = false;
@@ -125,6 +133,11 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
       const uint8_t* p = source + offset;
       uint8_t alpha = p[a];
       uint8_t red = p[r], green = p[g], blue = p[b];
+      if (alpha == 255 && !red && !green && !blue) {
+        // xam's full-screen backdrop behind its screens (opaque black here,
+        // where the console shows the title dimmed behind them).
+        alpha = backdrop_alpha;
+      }
       if (alpha) {
         visible = true;
         if (premultiplied && alpha != 255) {

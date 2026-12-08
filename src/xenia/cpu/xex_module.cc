@@ -1395,7 +1395,22 @@ bool XexModule::SetupLibraryImports(const std::string_view name,
       function->set_end_address(record_addr + 16 - 4);
       function->set_name(import_name.to_string_view());
 
-      if (user_export_addr) {
+      void* trace_handler =
+          (user_export_addr && !sysapp_bound_path.empty())
+              ? kernel::xam::b360::XamLleTraceHandler(ordinal, user_export_addr)
+              : nullptr;
+      if (trace_handler) {
+        // Basically360: a traced system app import of the real xam - an
+        // extern thunk whose handler logs the call and runs the export.
+        uint8_t* p = memory()->TranslateVirtual(record_addr);
+        xe::store_and_swap<uint32_t>(p + 0x0, 0x44000042);
+        xe::store_and_swap<uint32_t>(p + 0x4, 0x4E800020);
+        xe::store_and_swap<uint32_t>(p + 0x8, 0x60000000);
+        xe::store_and_swap<uint32_t>(p + 0xC, 0x60000000);
+        static_cast<GuestFunction*>(function)->SetupExtern(
+            reinterpret_cast<GuestFunction::ExternHandler>(trace_handler),
+            nullptr);
+      } else if (user_export_addr) {
         // Rewrite PPC code to set r11 to the target address
         // So we'll have:
         //    lis r11, user_export_addr

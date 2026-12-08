@@ -52,6 +52,11 @@ DEFINE_int32(scribble_heap_value, 0,
              "Memory");
 
 DECLARE_bool(b360_xam_lle);
+DEFINE_bool(
+    b360_separate_xex4k, true,
+    "Basically360: with b360_xam_lle, give 0x90000000-0x9FFFFFFF its own "
+    "memory (not the same as 0x80000000-0x8FFFFFFF).",
+    "Memory");
 
 namespace xe {
 uint32_t get_page_count(uint32_t value, uint32_t page_size) {

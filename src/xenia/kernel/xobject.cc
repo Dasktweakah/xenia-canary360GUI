@@ -9,6 +9,8 @@
 
 #include "xenia/kernel/xobject.h"
 
+#include "xenia/base/cvar.h"
+
 #include "xenia/base/byte_stream.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
@@ -24,6 +26,12 @@
 #include "xenia/kernel/xthread.h"
 #include "xenia/kernel/xtimer.h"
 #include "xenia/xbox.h"
+
+DEFINE_bool(
+    b360_bind_guest_timers, true,
+    "Basically360: a guest timer structure first used by KeSetTimerEx or a "
+    "wait stays tied to its Xenia timer.",
+    "Kernel");
 
 namespace xe {
 namespace kernel {
@@ -516,8 +524,10 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state,
         // lookup checks the guest address) - without it every later
         // KeSetTimerEx was dropped and every later wait on it failed at once
         // (xam's task thread spun on that and never ran a periodic task).
-        timer->SetNativePointer(
-            kernel_state->memory()->HostToGuestVirtual(native_ptr), true);
+        if (cvars::b360_bind_guest_timers) {
+          timer->SetNativePointer(
+              kernel_state->memory()->HostToGuestVirtual(native_ptr), true);
+        }
         result = timer;
       } break;
       case X_OBJECT_TYPES::ProcessObject:

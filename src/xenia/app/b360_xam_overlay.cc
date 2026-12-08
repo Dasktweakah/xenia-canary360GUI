@@ -104,6 +104,35 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
     }
   }
 
+  // Nothing new from xam since the last read: keep the texture as it is (this
+  // runs on every present, often far more often than xam draws).
+  if (raw_.size() == surface_bytes &&
+      std::memcmp(raw_.data(), source, surface_bytes) == 0 &&
+      raw_width_ == width && raw_height_ == height) {
+    return raw_visible_;
+  }
+  raw_.assign(source, source + surface_bytes);
+  raw_width_ = width;
+  raw_height_ = height;
+  pixels_changed_ = true;
+
+  // Where each pixel is in the (tiled) surface - worked out once per size.
+  const bool tiled = cvars::b360_xam_overlay_tiled;
+  if (offsets_.size() != size_t(width) * height || offsets_tiled_ != tiled ||
+      offsets_pitch_ != pitch) {
+    offsets_.resize(size_t(width) * height);
+    for (uint32_t y = 0; y < height; ++y) {
+      for (uint32_t x = 0; x < width; ++x) {
+        offsets_[size_t(y) * width + x] =
+            tiled ? uint32_t(gpu::texture_address::Tiled2D(
+                        int32_t(x), int32_t(y), pitch, 2))
+                  : (y * pitch + x) * 4;
+      }
+    }
+    offsets_tiled_ = tiled;
+    offsets_pitch_ = pitch;
+  }
+
   // Byte positions of red, green, blue and alpha within a pixel in memory.
   unsigned int r = 1, g = 2, b = 3, a = 0;
   const std::string& order = cvars::b360_xam_overlay_order;
@@ -115,44 +144,88 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
     a = 0, b = 1, g = 2, r = 3;
   }
   const bool premultiplied = cvars::b360_xam_overlay_premultiplied;
-  const uint8_t backdrop_alpha = uint8_t(
+  const uint32_t backdrop_alpha = uint32_t(
       std::clamp(cvars::b360_xam_overlay_backdrop, 0.0, 1.0) * 255.0 + 0.5);
 
-  pixels_.resize(size_t(width) * height * 4);
-  bool visible = false;
-  for (uint32_t y = 0; y < height; ++y) {
-    uint8_t* out = pixels_.data() + size_t(y) * width * 4;
-    for (uint32_t x = 0; x < width; ++x, out += 4) {
-      uint32_t offset;
-      if (cvars::b360_xam_overlay_tiled) {
-        offset = uint32_t(
-            gpu::texture_address::Tiled2D(int32_t(x), int32_t(y), pitch, 2));
-      } else {
-        offset = (y * pitch + x) * 4;
-      }
-      const uint8_t* p = source + offset;
-      uint8_t alpha = p[a];
-      uint8_t red = p[r], green = p[g], blue = p[b];
-      if (alpha == 255 && !red && !green && !blue) {
-        // xam's full-screen backdrop behind its screens (opaque black here,
-        // where the console shows the title dimmed behind them).
-        alpha = backdrop_alpha;
-      }
-      if (alpha) {
-        visible = true;
-        if (premultiplied && alpha != 255) {
-          // The immediate drawer blends straight alpha.
-          red = uint8_t(std::min(255u, red * 255u / alpha));
-          green = uint8_t(std::min(255u, green * 255u / alpha));
-          blue = uint8_t(std::min(255u, blue * 255u / alpha));
-        }
-      }
-      out[0] = red;
-      out[1] = green;
-      out[2] = blue;
-      out[3] = alpha;
+  // xam draws its screens over an opaque black backdrop (where the console
+  // shows the title dimmed). Its pixels, and anything drawn into it (text,
+  // shadows and frame lines blended with the black), are found first...
+  const size_t count = size_t(width) * height;
+  backdrop_.assign(count, 0);
+  for (size_t i = 0; i < count; ++i) {
+    const uint8_t* p = source + offsets_[i];
+    if (p[a] == 255 && p[r] <= 6 && p[g] <= 6 && p[b] <= 6) {
+      backdrop_[i] = 1;
     }
   }
+  // ...then the pixels within 2 of it (antialiased edges, thin lines) -
+  // across, then down.
+  const int kReach = 2;
+  std::vector<uint8_t>& across = near_across_;
+  across.assign(count, 0);
+  for (uint32_t y = 0; y < height; ++y) {
+    const uint8_t* row = backdrop_.data() + size_t(y) * width;
+    uint8_t* out_row = across.data() + size_t(y) * width;
+    for (int x = 0; x < int(width); ++x) {
+      const int x0 = std::max(0, x - kReach);
+      const int x1 = std::min(int(width) - 1, x + kReach);
+      for (int k = x0; k <= x1; ++k) {
+        if (row[k]) {
+          out_row[x] = 1;
+          break;
+        }
+      }
+    }
+  }
+  near_.assign(count, 0);
+  for (int y = 0; y < int(height); ++y) {
+    const int y0 = std::max(0, y - kReach);
+    const int y1 = std::min(int(height) - 1, y + kReach);
+    uint8_t* out_row = near_.data() + size_t(y) * width;
+    for (int k = y0; k <= y1; ++k) {
+      const uint8_t* row = across.data() + size_t(k) * width;
+      for (uint32_t x = 0; x < width; ++x) {
+        out_row[x] |= row[x];
+      }
+    }
+  }
+
+  pixels_.resize(count * 4);
+  bool visible = false;
+  for (size_t i = 0; i < count; ++i) {
+    const uint8_t* p = source + offsets_[i];
+    uint8_t* out = pixels_.data() + i * 4;
+    uint32_t alpha = p[a];
+    uint32_t red = p[r], green = p[g], blue = p[b];
+    if (backdrop_[i]) {
+      red = green = blue = 0;
+      alpha = backdrop_alpha;
+    } else if (near_[i] && alpha == 255) {
+      // Drawn over the black: as much of it shows as the pixel is bright,
+      // the rest is backdrop. (Kept opaque, these were the black outlines
+      // round text and the dark lines beside the Guide.)
+      const uint32_t m = std::max({red, green, blue});
+      alpha = m + backdrop_alpha * (255 - m) / 255;
+      if (alpha) {
+        red = std::min(255u, red * 255u / alpha);
+        green = std::min(255u, green * 255u / alpha);
+        blue = std::min(255u, blue * 255u / alpha);
+      }
+    } else if (premultiplied && alpha && alpha != 255) {
+      // The immediate drawer blends straight alpha.
+      red = std::min(255u, red * 255u / alpha);
+      green = std::min(255u, green * 255u / alpha);
+      blue = std::min(255u, blue * 255u / alpha);
+    }
+    if (alpha) {
+      visible = true;
+    }
+    out[0] = uint8_t(red);
+    out[1] = uint8_t(green);
+    out[2] = uint8_t(blue);
+    out[3] = uint8_t(alpha);
+  }
+  raw_visible_ = visible;
   return visible;
 }
 
@@ -179,7 +252,8 @@ void XamOverlayDrawer::Draw(ui::UIDrawContext& context) {
 
   // A new texture only when the picture changed.
   if (!texture_ || texture_width_ != surface.width ||
-      texture_height_ != surface.height || texture_pixels_ != pixels_) {
+      texture_height_ != surface.height || pixels_changed_) {
+    pixels_changed_ = false;
     texture_ = immediate_drawer_->CreateTexture(
         surface.width, surface.height, ui::ImmediateTextureFilter::kLinear,
         false, pixels_.data());
@@ -188,7 +262,6 @@ void XamOverlayDrawer::Draw(ui::UIDrawContext& context) {
     }
     texture_width_ = surface.width;
     texture_height_ = surface.height;
-    texture_pixels_ = pixels_;
   }
 
   // Fitted to the 16:9 guest output, centred like the presenter's letterbox.

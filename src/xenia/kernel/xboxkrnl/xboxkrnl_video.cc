@@ -9,6 +9,9 @@
 
 #include "xenia/kernel/xboxkrnl/xboxkrnl_video.h"
 
+#include <chrono>
+#include <thread>
+
 #include <atomic>
 #include <cstring>
 #include <mutex>
@@ -472,7 +475,13 @@ DECLARE_XBOXKRNL_EXPORT1(VdSetSystemCommandBuffer, kVideo, kImplemented);
 
 dword_result_t VdQuerySystemCommandBuffer_entry(dword_t unk) {
   // TRUE when xam's last frame has gone into a title frame (or there was none).
-  return system_cb_pending_.load() ? 0 : 1;
+  // xam's UI thread asks in a loop until then - a short sleep while it waits
+  // keeps that from taking a whole core from the title's threads.
+  if (system_cb_pending_.load()) {
+    std::this_thread::sleep_for(std::chrono::microseconds(500));
+    return 0;
+  }
+  return 1;
 }
 DECLARE_XBOXKRNL_EXPORT2(VdQuerySystemCommandBuffer, kVideo, kImplemented,
                          kHighFrequency);

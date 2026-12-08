@@ -45,7 +45,19 @@ class XamOverlayDrawer final : public ui::UIDrawer {
   ui::ImmediateDrawer* immediate_drawer_ = nullptr;
   std::unique_ptr<ui::ImmediateTexture> texture_;
   std::vector<uint8_t> pixels_;
-  std::vector<uint8_t> texture_pixels_;
+  // The surface as last read (to skip unchanged frames), where each pixel is
+  // in it, and the backdrop masks.
+  std::vector<uint8_t> raw_;
+  uint32_t raw_width_ = 0;
+  uint32_t raw_height_ = 0;
+  bool raw_visible_ = false;
+  bool pixels_changed_ = false;
+  std::vector<uint32_t> offsets_;
+  bool offsets_tiled_ = false;
+  uint32_t offsets_pitch_ = 0;
+  std::vector<uint8_t> backdrop_;
+  std::vector<uint8_t> near_;
+  std::vector<uint8_t> near_across_;
   uint32_t texture_width_ = 0;
   uint32_t texture_height_ = 0;
   uint32_t dumped_nonzero_ = 0;

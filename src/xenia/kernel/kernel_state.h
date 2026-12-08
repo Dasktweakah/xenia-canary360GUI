@@ -280,6 +280,15 @@ class KernelState {
   void OnThreadExecute(XThread* thread);
   void OnThreadExit(XThread* thread);
   object_ref<XThread> GetThreadByID(uint32_t thread_id);
+  // Basically360 (diagnostics): the threads, read without the global lock
+  // (so a dump still works when something holds it).
+  std::vector<XThread*> ThreadsUnlocked() const {
+    std::vector<XThread*> list;
+    for (auto& entry : threads_by_id_) {
+      list.push_back(entry.second);
+    }
+    return list;
+  }
   std::vector<uint32_t> GetAllThreadIDs();
 
   void RegisterNotifyListener(XNotifyListener* listener);

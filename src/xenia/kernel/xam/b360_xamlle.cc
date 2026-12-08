@@ -930,9 +930,9 @@ void DumpThreads(uint32_t at_ms) {
   auto valid = [](uint32_t a) {
     return a >= 0x70000000u && a < 0x7F000000u && !(a & 3);
   };
-  auto threads = kernel_state()->object_table()->GetObjectsByType<XThread>();
+  auto threads = kernel_state()->ThreadsUnlocked();
   XELOGI("B360 threads at {} ms: {}", at_ms, threads.size());
-  for (auto& thread : threads) {
+  for (XThread* thread : threads) {
     if (!thread->is_guest_thread() || !thread->thread_state()) {
       continue;
     }

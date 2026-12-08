@@ -51,6 +51,22 @@ at run time.
   `VdCallGraphicsNotificationRoutines` with 0, r3, r4).
 - Loader: resource-only xex modules load (huduiskin.xex); for the dashboard, a module that isn't
   found is looked for as `$flash_<name>` in the same folder.
+- Loader: the console's system apps (bound to `\Device\Flash\`, loaded between 0x90000000 and
+  the dashboard - hud.xex, signin.xex, vk.xex...) get the real xam.xex's exports for their xam
+  imports (`--b360_xam_lle_sysapps`, on by default; `--b360_xam_lle_hle_imports` keeps chosen
+  ordinals on Xenia's xam).
+- Kernel: the system command buffer. `VdSetSystemCommandBuffer` keeps xam's 0x94-byte block,
+  `VdGetSystemCommandBuffer` hands it to the title's Direct3D, `VdSwap` runs xam's commands
+  (INDIRECT_BUFFER) in the title's frame, `VdQuerySystemCommandBuffer` is TRUE once that's done
+  (xam's UI loop waits on it before drawing its next frame).
+- The overlay: `XamOverlayDrawer` (src/xenia/app/b360_xam_overlay.cc) reads xam's surface from
+  guest memory (resolves reach it through `readback_resolve`), untiles it and draws it over the
+  16:9 guest output with the immediate drawer - D3D12 and Vulkan alike. Cvars
+  `b360_xam_overlay(_tiled/_order/_premultiplied/_dump)`.
+- `--b360_xam_lle_forward`: the title's XamShowSigninUI(Ex/p), XamShowKeyboardUI,
+  XamShowMessageBoxUI(Ex), XamShowDeviceSelectorUI, XamShowCreateProfileUI,
+  XamShowGamerCardUIForXUID and XamShowFriendsUI call the real xam's export with the title's own
+  registers and stack.
 
 ## Tested (cloud copy, Wine + lavapipe)
 
@@ -68,6 +84,19 @@ worker is left waiting after the file task, see next steps):
     --b360_xam_lle_calls=81696af0:h:1:0! --b360_xam_lle_patches=816964a8=ret:0,816ad76c=48000178
 
 (816964A8: the DVD tray task returns at once; 816AD76C: no disc drive, as STATUS_NO_SUCH_DEVICE.)
+
+### The system layer (from xam 17559, 0x81842B08)
+
+The block xam passes to `VdSetSystemCommandBuffer`: +0x00 its command buffer (physical), +0x04
+its length in dwords, +0x08 its surface - a Direct3D texture: base (virtual, from the fetch
+constant), +0x0C format (6 = 8_8_8_8), +0x10 a parameter, +0x14/+0x18 width/height (852x480 at
+720p), +0x1C a flag and a 0x38-byte block, +0x90 a flag and another 0x38-byte block. On the
+console the display hardware lays the surface over the title's picture.
+
+App system init `0x816BDE90(1)` (before the UI thread `0x816CEBD8`) loads hud.xex (app 0xFE); with
+hud's imports on Xenia's xam it fails at `XamRegisterSysApp` (E_OUTOFMEMORY) - hence the import
+routing above. With it in place, `XamShowSigninUIp` (0x816C19C8) loads signin.xex and xam starts
+handing over frames (surface 0xFFA50000, 852x480, ~2900-3500 dwords of commands).
 
 ## Next steps
 

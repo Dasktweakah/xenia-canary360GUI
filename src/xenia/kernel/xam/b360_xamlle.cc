@@ -8,6 +8,7 @@
 
 #include "xenia/kernel/xam/b360_xamlle.h"
 
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <chrono>
@@ -29,6 +30,7 @@
 #include "xenia/cpu/export_resolver.h"
 #include "xenia/cpu/function.h"
 #include "xenia/cpu/processor.h"
+#include "xenia/cpu/xex_module.h"
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
@@ -108,6 +110,21 @@ DEFINE_string(b360_xam_lle_patches, "",
               "calls - \"address=word\" (hex), or \"address=ret:value\" for "
               "li r3,value; blr (a routine made to return at once).",
               "Kernel");
+DEFINE_string(b360_xam_lle_hooks, "",
+              "Basically360 (diagnostics): routines in the console's system "
+              "apps logged each time they're entered, with their first "
+              "arguments and caller - \"app@address\" items (hex, "
+              "comma-separated, e.g. signin@901183e0,hud@913f0000). Each "
+              "routine must start with mflr r12.",
+              "Kernel");
+DEFINE_string(b360_test_input, "",
+              "Basically360 (testing): controller presses played to player 1 "
+              "as if from a real controller - \"ms:button\" items, ms counted "
+              "from when the console's xam.xex starts (buttons A B X Y UP DOWN "
+              "LEFT RIGHT START BACK LB RB GUIDE), e.g. "
+              "\"20000:DOWN,21000:A\". With it set, player 1's controller "
+              "counts as connected.",
+              "Kernel");
 
 namespace xe {
 namespace kernel {
@@ -115,6 +132,8 @@ namespace xam {
 namespace b360 {
 
 namespace {
+
+void TestInputStart();
 
 std::atomic<bool> loaded_{false};
 object_ref<UserModule> module_;
@@ -610,6 +629,7 @@ bool StartXamLle() {
   if (!LoadXamLle()) {
     return false;
   }
+  TestInputStart();
 
   // xam's \SystemRoot (huduiskin.xex, signin.xex...): the dashboard's folder,
   // as Xenia links it after the launch - needed now, before the title runs.
@@ -658,6 +678,275 @@ bool StartXamLle() {
     }
   }
   return true;
+}
+
+namespace {
+
+// --- Hooks on system-app routines (b360_xam_lle_hooks) ---------------------
+// The routine's first instruction (mflr r12) becomes a branch to a stub in the
+// module's own code padding (after its last import thunk) -
+//   mflr r12 / bl log / mtlr r12 / lis r11 / ori r11 / mtctr r11 / bctr
+//   log: sc 2 / blr
+// which jumps on to the routine's second instruction with r12 = LR, as the
+// replaced mflr would have left it.
+constexpr size_t kHookSlots = 128;
+constexpr uint32_t kHookStubSize = 0x24;
+struct HookSlot {
+  std::string app;
+  uint32_t address;
+};
+std::vector<HookSlot> hook_slots_;
+std::mutex hook_mutex_;
+
+void HookLog(size_t slot, cpu::ppc::PPCContext* context) {
+  const HookSlot& entry = hook_slots_[slot];
+  XThread* thread = XThread::GetCurrentThread();
+  XELOGI(
+      "B360 hook {}@{:08X} from {:08X} ({:08X}, {:08X}, {:08X}, {:08X}, "
+      "{:08X}) thread {:08X}",
+      entry.app, entry.address, uint32_t(context->r[12]),
+      uint32_t(context->r[3]), uint32_t(context->r[4]), uint32_t(context->r[5]),
+      uint32_t(context->r[6]), uint32_t(context->r[7]),
+      thread ? thread->handle() : 0u);
+}
+
+template <size_t... I>
+constexpr std::array<cpu::GuestFunction::ExternHandler, sizeof...(I)>
+MakeHookHandlers(std::index_sequence<I...>) {
+  return {{[](cpu::ppc::PPCContext* context, KernelState*) {
+    HookLog(I, context);
+  }...}};
+}
+const auto kHookHandlers =
+    MakeHookHandlers(std::make_index_sequence<kHookSlots>());
+
+std::string AppName(std::string_view module_name) {
+  std::string name = utf8::lower_ascii(
+      utf8::find_base_name_from_guest_path(std::string(module_name)));
+  static const std::string_view kFlashName = "$flash_";
+  if (name.compare(0, kFlashName.size(), kFlashName) == 0) {
+    name = name.substr(kFlashName.size());
+  }
+  auto dot = name.rfind('.');
+  if (dot != std::string::npos) {
+    name = name.substr(0, dot);
+  }
+  return name;
+}
+
+// --- Scripted controller presses (b360_test_input) --------------------------
+struct TestPress {
+  uint32_t ms;
+  uint16_t vk;
+  uint16_t button;
+  std::string name;
+};
+std::vector<TestPress> test_presses_;
+std::chrono::steady_clock::time_point test_start_;
+std::atomic<bool> test_started_{false};
+std::mutex test_mutex_;
+size_t test_next_ = 0;
+int test_pending_up_ = -1;
+
+void TestInputStart() {
+  if (cvars::b360_test_input.empty() || test_started_.exchange(true)) {
+    return;
+  }
+  struct Button {
+    const char* name;
+    uint16_t vk;
+    uint16_t bit;
+  };
+  static const Button kButtons[] = {
+      {"A", 0x5800, 0x1000},     {"B", 0x5801, 0x2000},
+      {"X", 0x5802, 0x4000},     {"Y", 0x5803, 0x8000},
+      {"RB", 0x5804, 0x0200},    {"LB", 0x5805, 0x0100},
+      {"UP", 0x5810, 0x0001},    {"DOWN", 0x5811, 0x0002},
+      {"LEFT", 0x5812, 0x0004},  {"RIGHT", 0x5813, 0x0008},
+      {"START", 0x5814, 0x0010}, {"BACK", 0x5815, 0x0020},
+      {"GUIDE", 0x0000, 0x0400},
+  };
+  for (auto& item : xe::utf8::split(cvars::b360_test_input, ",")) {
+    auto colon = item.find(':');
+    if (colon == std::string_view::npos) {
+      continue;
+    }
+    const uint32_t ms = uint32_t(
+        std::strtoul(std::string(item.substr(0, colon)).c_str(), nullptr, 10));
+    std::string name =
+        utf8::upper_ascii(std::string(Trim(item.substr(colon + 1))));
+    for (auto& b : kButtons) {
+      if (name == b.name) {
+        test_presses_.push_back({ms, b.vk, b.bit, name});
+      }
+    }
+  }
+  std::sort(test_presses_.begin(), test_presses_.end(),
+            [](const TestPress& a, const TestPress& b) { return a.ms < b.ms; });
+  test_start_ = std::chrono::steady_clock::now();
+  XELOGI("Basically360 test input: {} presses", test_presses_.size());
+}
+
+uint32_t TestNowMs() {
+  return uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                      std::chrono::steady_clock::now() - test_start_)
+                      .count());
+}
+
+}  // namespace
+
+void XamLleHookModule(cpu::XexModule* module) {
+  if (cvars::b360_xam_lle_hooks.empty() || !module) {
+    return;
+  }
+  const uint32_t base = module->base_address();
+  const uint32_t size = module->image_size();
+  if (base < 0x90000000u || base >= 0x92000000u || !size) {
+    return;
+  }
+  const std::string app = AppName(module->name());
+  std::vector<uint32_t> wanted;
+  for (auto& item : xe::utf8::split(cvars::b360_xam_lle_hooks, ",")) {
+    auto at = item.find('@');
+    if (at == std::string_view::npos) {
+      continue;
+    }
+    if (utf8::lower_ascii(std::string(Trim(item.substr(0, at)))) != app) {
+      continue;
+    }
+    uint32_t address = 0;
+    if (ParseHex(Trim(item.substr(at + 1)), &address) && address >= base &&
+        address < base + size) {
+      wanted.push_back(address);
+    }
+  }
+  if (wanted.empty()) {
+    return;
+  }
+  auto memory = kernel_state()->memory();
+  auto word = [&](uint32_t a) {
+    return xe::load_and_swap<uint32_t>(memory->TranslateVirtual<uint8_t*>(a));
+  };
+  // The stubs' room: the zeros after the last import thunk (sc 2 / blr / nop).
+  uint32_t room = 0, room_end = 0;
+  for (uint32_t a = base + 12; a + 4 <= base + size; a += 4) {
+    if (word(a) == 0 && word(a - 4) == 0x60000000 &&
+        word(a - 8) == 0x4E800020 && word(a - 12) == 0x44000042) {
+      uint32_t e = a;
+      while (e + 4 <= base + size && word(e) == 0) {
+        e += 4;
+      }
+      if (e - a > room_end - room) {
+        room = a;
+        room_end = e;
+      }
+    }
+  }
+  room = (room + 0x1F) & ~0xFu;
+  if (!room || room_end <= room) {
+    XELOGW("Basically360 hooks: no room for stubs in {}", app);
+    return;
+  }
+  std::lock_guard<std::mutex> lock(hook_mutex_);
+  uint32_t stub = room;
+  for (uint32_t address : wanted) {
+    if (stub + kHookStubSize > room_end) {
+      XELOGW("Basically360 hooks: out of room in {}", app);
+      break;
+    }
+    if (word(address) != 0x7D8802A6) {
+      XELOGW("Basically360 hooks: {}@{:08X} doesn't start with mflr r12", app,
+             address);
+      continue;
+    }
+    size_t slot = hook_slots_.size();
+    for (size_t i = 0; i < hook_slots_.size(); ++i) {
+      if (hook_slots_[i].app == app && hook_slots_[i].address == address) {
+        slot = i;
+      }
+    }
+    if (slot == hook_slots_.size()) {
+      if (slot >= kHookSlots) {
+        break;
+      }
+      hook_slots_.push_back({app, address});
+    }
+    const uint32_t target = address + 4;
+    const uint32_t words[9] = {
+        0x7D8802A6,                      // mflr r12
+        0x48000019,                      // bl +0x18 (log)
+        0x7D8803A6,                      // mtlr r12
+        0x3D600000 | (target >> 16),     // lis r11, hi
+        0x616B0000 | (target & 0xFFFF),  // ori r11, r11, lo
+        0x7D6903A6,                      // mtctr r11
+        0x4E800420,                      // bctr
+        0x44000042,                      // log: sc 2
+        0x4E800020,                      // blr
+    };
+    auto p = memory->TranslateVirtual<uint8_t*>(stub);
+    for (int i = 0; i < 9; ++i) {
+      xe::store_and_swap<uint32_t>(p + i * 4, words[i]);
+    }
+    xe::store_and_swap<uint32_t>(memory->TranslateVirtual<uint8_t*>(address),
+                                 0x48000000 | ((stub - address) & 0x03FFFFFC));
+    cpu::Function* function = nullptr;
+    auto status = module->DeclareFunction(stub + 0x1C, &function);
+    if (function) {
+      function->set_end_address(stub + 0x20);
+      function->set_name(fmt::format("b360_hook_{}_{:08X}", app, address));
+      static_cast<cpu::GuestFunction*>(function)->SetupExtern(
+          kHookHandlers[slot], nullptr);
+      if (status == cpu::Symbol::Status::kNew) {
+        function->set_status(cpu::Symbol::Status::kDeclared);
+      }
+    }
+    XELOGI("Basically360 hooks: {}@{:08X} (stub {:08X})", app, address, stub);
+    stub += kHookStubSize;
+  }
+}
+
+bool XamLleTestInputActive() {
+  return test_started_.load() && !test_presses_.empty();
+}
+
+bool XamLleTestKeystroke(uint16_t* virtual_key, uint16_t* flags) {
+  if (!XamLleTestInputActive()) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(test_mutex_);
+  if (test_pending_up_ >= 0) {
+    *virtual_key = test_presses_[test_pending_up_].vk;
+    *flags = 0x0002;  // KEYUP
+    test_pending_up_ = -1;
+    return true;
+  }
+  const uint32_t now = TestNowMs();
+  while (test_next_ < test_presses_.size() &&
+         now >= test_presses_[test_next_].ms) {
+    const TestPress& press = test_presses_[test_next_++];
+    XELOGI("Basically360 test input: {} at {} ms", press.name, now);
+    if (press.vk) {
+      *virtual_key = press.vk;
+      *flags = 0x0001;  // KEYDOWN
+      test_pending_up_ = int(test_next_ - 1);
+      return true;
+    }
+  }
+  return false;
+}
+
+uint16_t XamLleTestButtons() {
+  if (!XamLleTestInputActive()) {
+    return 0;
+  }
+  const uint32_t now = TestNowMs();
+  uint16_t buttons = 0;
+  for (auto& press : test_presses_) {
+    if (now >= press.ms && now < press.ms + 150) {
+      buttons |= press.button;
+    }
+  }
+  return buttons;
 }
 
 }  // namespace b360

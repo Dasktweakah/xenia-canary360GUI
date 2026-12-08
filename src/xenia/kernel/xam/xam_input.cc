@@ -93,7 +93,17 @@ dword_result_t XamInputGetCapabilitiesEx_entry(
 
   auto input_system = kernel_state()->emulator()->input_system();
   auto lock = input_system->lock();
-  return input_system->GetCapabilities(actual_user_index, actual_flags, caps);
+  X_RESULT result =
+      input_system->GetCapabilities(actual_user_index, actual_flags, caps);
+  // Basically360 --b360_test_input: player 1's controller is there.
+  if (result != X_ERROR_SUCCESS && actual_user_index == 0 &&
+      b360::XamLleTestInputActive()) {
+    caps.Zero();
+    caps->type = 1;      // XINPUT_DEVTYPE_GAMEPAD
+    caps->sub_type = 1;  // XINPUT_DEVSUBTYPE_GAMEPAD
+    result = X_ERROR_SUCCESS;
+  }
+  return result;
 }
 DECLARE_XAM_EXPORT1(XamInputGetCapabilitiesEx, kInput, kSketchy);
 
@@ -162,6 +172,22 @@ dword_result_t XamInputGetState_entry(dword_t user_index, dword_t flags,
     result = input_system->GetState(
         user_index, !flags ? X_INPUT_FLAG::X_INPUT_FLAG_GAMEPAD : flags,
         input_state);
+  }
+
+  // Basically360 --b360_test_input: the scripted presses, as player 1's.
+  if (actual_user_index == 0 && b360::XamLleTestInputActive()) {
+    if (result != X_ERROR_SUCCESS && input_state) {
+      memset((void*)input_state.host_address(), 0, sizeof(X_INPUT_STATE));
+    }
+    result = X_ERROR_SUCCESS;
+    if (input_state) {
+      static std::atomic<uint32_t> packet{1};
+      const uint16_t test = b360::XamLleTestButtons();
+      if (test) {
+        input_state->gamepad.buttons = input_state->gamepad.buttons | test;
+        input_state->packet_number = packet.fetch_add(1);
+      }
+    }
   }
 
   if (input_state && result == X_ERROR_SUCCESS) {
@@ -234,6 +260,19 @@ dword_result_t XamInputGetKeystrokeEx_entry(
   }
 
   uint32_t user_index = *user_index_ptr;
+  // Basically360 --b360_test_input: the scripted presses, as player 1's.
+  {
+    uint16_t vk = 0, key_flags = 0;
+    if (((user_index & XUserIndexAny) == XUserIndexAny || user_index == 0 ||
+         (flags & X_INPUT_FLAG::X_INPUT_FLAG_ANY_USER)) &&
+        b360::XamLleTestKeystroke(&vk, &key_flags)) {
+      keystroke->virtual_key = vk;
+      keystroke->flags = key_flags;
+      keystroke->user_index = 0;
+      *user_index_ptr = 0;
+      return X_ERROR_SUCCESS;
+    }
+  }
   auto input_system = kernel_state()->emulator()->input_system();
   auto lock = input_system->lock();
   bool any_user = (flags & X_INPUT_FLAG::X_INPUT_FLAG_ANY_USER) != 0;

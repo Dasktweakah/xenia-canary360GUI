@@ -13,6 +13,9 @@
 #include <string_view>
 
 namespace xe {
+namespace cpu {
+class XexModule;
+}  // namespace cpu
 namespace kernel {
 namespace xam {
 namespace b360 {
@@ -59,6 +62,18 @@ uint32_t XamLleExport(uint16_t ordinal);
 // b360_xam_lle off, or the ordinal listed in b360_xam_lle_hle_imports).
 uint32_t XamLleSysAppImport(uint32_t module_base, std::string_view bound_path,
                             uint16_t ordinal);
+
+// With --b360_xam_lle_hooks: patches the listed routines of a system app
+// that's just been loaded (its imports set up, before it runs) so each entry
+// is logged. Called by the loader for every module.
+void XamLleHookModule(cpu::XexModule* module);
+
+// --b360_test_input: scripted presses for player 1 (testing without a
+// controller). Whether any are set; the next keystroke (KEYDOWN, then its
+// KEYUP on the following call) if one is due; the buttons held right now.
+bool XamLleTestInputActive();
+bool XamLleTestKeystroke(uint16_t* virtual_key, uint16_t* flags);
+uint16_t XamLleTestButtons();
 
 }  // namespace b360
 }  // namespace xam

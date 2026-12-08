@@ -1161,6 +1161,9 @@ bool XexModule::LoadContinue() {
     }
   }
 
+  // Basically360: diagnostic hooks on a system app's routines.
+  kernel::xam::b360::XamLleHookModule(this);
+
   // Load a specified module map and diff.
   if (cvars::load_module_map.size()) {
     if (!ReadMap(cvars::load_module_map.c_str())) {

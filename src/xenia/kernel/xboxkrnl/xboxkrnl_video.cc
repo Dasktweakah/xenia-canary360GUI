@@ -424,7 +424,8 @@ void VdGetSystemCommandBuffer_entry(lpunknown_t p0_ptr, lpunknown_t p1_ptr) {
   xe::store_and_swap<uint32_t>(p0_ptr, 0xBEEF0000);
   xe::store_and_swap<uint32_t>(p1_ptr, 0xBEEF0001);
 }
-DECLARE_XBOXKRNL_EXPORT1(VdGetSystemCommandBuffer, kVideo, kStub);
+DECLARE_XBOXKRNL_EXPORT2(VdGetSystemCommandBuffer, kVideo, kStub,
+                         kHighFrequency);
 
 void VdSetSystemCommandBuffer_entry(lpvoid_t block_ptr) {
   if (!block_ptr) {
@@ -473,7 +474,8 @@ dword_result_t VdQuerySystemCommandBuffer_entry(dword_t unk) {
   // TRUE when xam's last frame has gone into a title frame (or there was none).
   return system_cb_pending_.load() ? 0 : 1;
 }
-DECLARE_XBOXKRNL_EXPORT1(VdQuerySystemCommandBuffer, kVideo, kImplemented);
+DECLARE_XBOXKRNL_EXPORT2(VdQuerySystemCommandBuffer, kVideo, kImplemented,
+                         kHighFrequency);
 
 void VdSetSystemCommandBufferGpuIdentifierAddress_entry(lpunknown_t unk) {
   // r3 = 0x2B10(d3d?) + 8

@@ -73,13 +73,15 @@ DEFINE_string(
 DEFINE_string(
     b360_xam_lle_hle_imports,
     "20A,20B,20C,20D,210,211,216,219,21A,21B,21C,221,224,230,231,232,233,234,"
-    "235,237,238,23A,3C3,492,4F0",
+    "235,237,238,23A,3C3,492,4F0,250,259,25A,25C,25D,25E,279",
     "Basically360: xam ordinals (hex, comma-separated) the system apps keep "
     "on Xenia's own xam even with b360_xam_lle_sysapps - by default the "
     "profiles and signed-in users (XamProfileCreateEnumerator/Enumerate/"
     "Create/Open..., XamUserLogon(Ex), XamUserGetSigninState, XamUserGetXUID, "
-    "XamUserGetGamerTag, XamUserReadProfileSettings...), so Sign In lists "
-    "Xenia's profiles and signs them in for the title.",
+    "XamUserGetGamerTag, XamUserReadProfileSettings...) and content "
+    "(XamContentCreate(Ex)/Close, XamContentCreate(Device/Aggregate)"
+    "Enumerator, XamContentGetDeviceData, XamEnumerate), so Sign In lists "
+    "Xenia's profiles and storage and signs them in for the title.",
     "Kernel");
 DEFINE_string(b360_xam_lle_patches, "",
               "Basically360: words written into the loaded xam.xex before the "

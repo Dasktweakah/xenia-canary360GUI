@@ -39,8 +39,8 @@ DEFINE_bool(b360_xam_overlay_premultiplied, true,
             "Basically360: xam's overlay surface has premultiplied alpha.",
             "Kernel");
 DEFINE_path(b360_xam_overlay_dump, "",
-            "Basically360: a file the first visible frame of xam's overlay "
-            "surface is written to, raw (as in guest memory), for checking.",
+            "Basically360: a file xam's overlay surface is written to, raw (as "
+            "in guest memory), for checking - the fullest frame so far.",
             "Kernel");
 
 namespace xe {
@@ -75,23 +75,25 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
     return false;
   }
 
-  if (!dumped_ && !cvars::b360_xam_overlay_dump.empty()) {
-    // Written once something in it is visible (any non-zero word).
-    bool any = false;
+  if (!cvars::b360_xam_overlay_dump.empty()) {
+    // Written again each time more of it is non-zero than in any frame
+    // written before - so the file ends up with the fullest frame.
+    uint32_t nonzero = 0;
     for (uint32_t i = 0; i < surface_bytes; i += 4) {
       if (*reinterpret_cast<const uint32_t*>(source + i)) {
-        any = true;
-        break;
+        ++nonzero;
       }
     }
-    if (any) {
-      dumped_ = true;
+    if (nonzero > dumped_nonzero_) {
+      dumped_nonzero_ = nonzero;
       if (FILE* f =
               xe::filesystem::OpenFile(cvars::b360_xam_overlay_dump, "wb")) {
         std::fwrite(source, 1, surface_bytes, f);
         std::fclose(f);
-        XELOGI("Basically360: xam's overlay surface {:08X} ({}x{}) dumped",
-               physical_address, width, height);
+        XELOGI(
+            "Basically360: xam's overlay surface {:08X} ({}x{}) dumped, {} "
+            "pixels set",
+            physical_address, width, height, nonzero);
       }
     }
   }

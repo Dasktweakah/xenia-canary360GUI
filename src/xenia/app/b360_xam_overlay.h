@@ -48,7 +48,7 @@ class XamOverlayDrawer final : public ui::UIDrawer {
   std::vector<uint8_t> texture_pixels_;
   uint32_t texture_width_ = 0;
   uint32_t texture_height_ = 0;
-  bool dumped_ = false;
+  uint32_t dumped_nonzero_ = 0;
   bool logged_ = false;
 };
 

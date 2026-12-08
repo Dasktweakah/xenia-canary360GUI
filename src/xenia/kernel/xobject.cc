@@ -512,6 +512,12 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state,
         auto timer = new XTimer(kernel_state);
         timer->Initialize(
             header->type == X_OBJECT_TYPES::TimerNotificationObject ? 0 : 1);
+        // Tied to the structure, so later uses find this same timer (the
+        // lookup checks the guest address) - without it every later
+        // KeSetTimerEx was dropped and every later wait on it failed at once
+        // (xam's task thread spun on that and never ran a periodic task).
+        timer->SetNativePointer(
+            kernel_state->memory()->HostToGuestVirtual(native_ptr), true);
         result = timer;
       } break;
       case X_OBJECT_TYPES::ProcessObject:

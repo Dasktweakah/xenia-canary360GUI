@@ -1261,7 +1261,9 @@ bool XexModule::SetupLibraryImports(const std::string_view name,
   // Basically360: a console system app (hud.xex, signin.xex...) importing xam
   // gets the real xam.xex's exports when that is loaded (b360_xam_lle).
   std::string sysapp_bound_path;
-  if (kernel_resolver && utf8::lower_ascii(base_name) == "xam.xex" &&
+  if (kernel_resolver &&
+      (utf8::lower_ascii(base_name) == "xam" ||
+       utf8::lower_ascii(base_name) == "xam.xex") &&
       kernel::xam::b360::XamLleLoaded()) {
     xex2_opt_bound_path* bound_path = nullptr;
     if (GetOptHeader(XEX_HEADER_BOUNDING_PATH, &bound_path) && bound_path) {

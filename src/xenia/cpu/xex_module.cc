@@ -1204,6 +1204,10 @@ bool XexModule::LoadContinue() {
 }
 
 void XexModule::Precompile() {
+  // Basically360: a module with only resources has no code to look at.
+  if (low_address_ >= high_address_) {
+    return;
+  }
   sha1::SHA1 final_image_sha_;
 
   final_image_sha_.reset();

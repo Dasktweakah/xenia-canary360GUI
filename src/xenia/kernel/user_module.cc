@@ -1240,6 +1240,13 @@ void UserModule::CalculateHash() {
     return UINT32_MAX;
   };
 
+  // A module with no code (huduiskin.xex: only resources) - nothing to hash.
+  // (Hashing from "page -1" read the page before the module, which isn't
+  // committed: an access violation on Windows.)
+  if (find_code_section_page(true) == UINT32_MAX) {
+    hash_ = 0;
+    return;
+  }
   const uint32_t start_address =
       xex_module()->base_address() + (find_code_section_page(true) * page_size);
   const uint32_t end_address =

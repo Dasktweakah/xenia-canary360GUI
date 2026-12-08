@@ -248,12 +248,25 @@ void EmulatorWindow::SetupGraphicsSystemPresenterPainting() {
                                                   immediate_drawer_.get());
     Profiler::SetUserIO(kZOrderProfiler, window_.get(), presenter,
                         immediate_drawer_.get());
+    if (!xam_overlay_drawer_) {
+      xam_overlay_drawer_ = std::make_unique<XamOverlayDrawer>(emulator_);
+    }
+    xam_overlay_drawer_->SetImmediateDrawer(immediate_drawer_.get());
+    presenter->AddUIDrawerFromUIThread(xam_overlay_drawer_.get(),
+                                       kZOrderXamOverlay);
+    xam_overlay_presenter_ = presenter;
   }
 }
 
 void EmulatorWindow::ShutdownGraphicsSystemPresenterPainting() {
   Profiler::SetUserIO(kZOrderProfiler, window_.get(), nullptr, nullptr);
   imgui_drawer_->SetPresenterAndImmediateDrawer(nullptr, nullptr);
+  if (xam_overlay_presenter_ && xam_overlay_drawer_) {
+    xam_overlay_presenter_->RemoveUIDrawerFromUIThread(
+        xam_overlay_drawer_.get());
+    xam_overlay_drawer_->SetImmediateDrawer(nullptr);
+  }
+  xam_overlay_presenter_ = nullptr;
   immediate_drawer_.reset();
   if (window_) {
     window_->SetPresenter(nullptr);

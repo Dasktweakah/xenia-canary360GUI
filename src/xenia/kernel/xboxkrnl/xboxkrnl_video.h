@@ -18,6 +18,22 @@ namespace xboxkrnl {
 
 void VdQueryVideoMode(X_VIDEO_MODE* video_mode, bool is_internal_resolution);
 
+// Basically360: the surface the console's own xam.xex draws its system screens
+// into (from the last VdSetSystemCommandBuffer), for laying over the title's
+// picture when it's presented - the console's display hardware does that.
+struct XamOverlaySurface {
+  // Physical (GPU) address of the surface.
+  uint32_t physical_address;
+  // Its texture format (6 = 8_8_8_8) and size in pixels.
+  uint32_t format;
+  uint32_t width;
+  uint32_t height;
+  // How many of xam's frames have run in a title frame so far.
+  uint32_t frames_run;
+};
+// False when xam hasn't handed over a surface.
+bool GetXamOverlaySurface(XamOverlaySurface& out);
+
 }  // namespace xboxkrnl
 }  // namespace kernel
 }  // namespace xe

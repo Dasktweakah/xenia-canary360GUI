@@ -381,7 +381,35 @@ uint8_t system_cb_[0x94] = {};
 bool system_cb_set_ = false;
 std::atomic<bool> system_cb_pending_{false};
 std::atomic<uint32_t> system_cb_count_{0};
+std::atomic<uint32_t> system_cb_run_{0};
 }  // namespace
+
+bool GetXamOverlaySurface(XamOverlaySurface& out) {
+  uint32_t surface, format, width, height;
+  {
+    std::lock_guard<std::mutex> lock(system_cb_mutex_);
+    if (!system_cb_set_) {
+      return false;
+    }
+    surface = xe::load_and_swap<uint32_t>(system_cb_ + 0x08);
+    format = xe::load_and_swap<uint32_t>(system_cb_ + 0x0C);
+    width = xe::load_and_swap<uint32_t>(system_cb_ + 0x14);
+    height = xe::load_and_swap<uint32_t>(system_cb_ + 0x18);
+  }
+  if (!surface || !width || !height || width > 4096 || height > 4096) {
+    return false;
+  }
+  uint32_t physical = kernel_memory()->GetPhysicalAddress(surface);
+  if (physical == UINT32_MAX) {
+    return false;
+  }
+  out.physical_address = physical;
+  out.format = format;
+  out.width = width;
+  out.height = height;
+  out.frames_run = system_cb_run_.load();
+  return true;
+}
 
 void VdGetSystemCommandBuffer_entry(lpunknown_t p0_ptr, lpunknown_t p1_ptr) {
   {
@@ -659,6 +687,7 @@ void VdSwap_entry(
       }
     }
     system_cb_pending_.store(false);
+    system_cb_run_.fetch_add(1);
   }
 
   // Write in the GPU texture fetch.

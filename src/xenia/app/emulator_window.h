@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 
+#include "xenia/app/b360_xam_overlay.h"
 #include "xenia/app/profile_dialogs.h"
 #include "xenia/app/split_screen.h"
 #include "xenia/emulator.h"
@@ -47,6 +48,8 @@ class EmulatorWindow {
     // The UI is on top of the game and is open in special cases, so
     // lowest-priority.
     kZOrderHidInput,
+    // Basically360: the console's own system screens, part of the picture.
+    kZOrderXamOverlay,
     kZOrderImGui,
     kZOrderProfiler,
     // Emulator window controls are expected to be always accessible by the
@@ -316,6 +319,9 @@ class EmulatorWindow {
       display_config_game_config_load_callback_;
   // Creation may fail, in this case immediate drawer UI must not be drawn.
   std::unique_ptr<ui::ImmediateDrawer> immediate_drawer_;
+  // Basically360: the console's xam.xex's system screens over the title.
+  std::unique_ptr<XamOverlayDrawer> xam_overlay_drawer_;
+  ui::Presenter* xam_overlay_presenter_ = nullptr;
 
   bool emulator_initialized_ = false;
   std::atomic<bool> disable_hotkeys_ = false;

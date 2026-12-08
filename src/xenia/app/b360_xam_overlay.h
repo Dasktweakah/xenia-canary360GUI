@@ -1,0 +1,58 @@
+/**
+ ******************************************************************************
+ * Xenia : Xbox 360 Emulator Research Project                                 *
+ ******************************************************************************
+ * Basically360: the console's own system screens laid over the title.       *
+ ******************************************************************************
+ */
+
+#ifndef XENIA_APP_B360_XAM_OVERLAY_H_
+#define XENIA_APP_B360_XAM_OVERLAY_H_
+
+#include <cstdint>
+#include <memory>
+#include <vector>
+
+#include "xenia/ui/immediate_drawer.h"
+#include "xenia/ui/presenter.h"
+#include "xenia/ui/ui_drawer.h"
+
+namespace xe {
+class Emulator;
+namespace app {
+
+// With --b360_xam_lle, the console's xam.xex draws its system screens (Sign In,
+// the keyboard, message boxes, the Guide...) into a surface of its own and
+// hands it to the kernel with VdSetSystemCommandBuffer; on the console the
+// display hardware lays that surface over the title's picture. This drawer does
+// the same over Xenia's guest output: it reads the surface from guest memory
+// (resolves reach it with readback_resolve), untiles it, and draws it with the
+// immediate drawer, fitted to the 16:9 guest output.
+class XamOverlayDrawer final : public ui::UIDrawer {
+ public:
+  explicit XamOverlayDrawer(Emulator* emulator) : emulator_(emulator) {}
+
+  void SetImmediateDrawer(ui::ImmediateDrawer* immediate_drawer);
+
+  void Draw(ui::UIDrawContext& context) override;
+
+ private:
+  // Reads xam's surface into pixels_ (R8G8B8A8). Returns whether anything in
+  // it is visible.
+  bool ReadSurface(uint32_t physical_address, uint32_t width, uint32_t height);
+
+  Emulator* emulator_;
+  ui::ImmediateDrawer* immediate_drawer_ = nullptr;
+  std::unique_ptr<ui::ImmediateTexture> texture_;
+  std::vector<uint8_t> pixels_;
+  std::vector<uint8_t> texture_pixels_;
+  uint32_t texture_width_ = 0;
+  uint32_t texture_height_ = 0;
+  bool dumped_ = false;
+  bool logged_ = false;
+};
+
+}  // namespace app
+}  // namespace xe
+
+#endif  // XENIA_APP_B360_XAM_OVERLAY_H_

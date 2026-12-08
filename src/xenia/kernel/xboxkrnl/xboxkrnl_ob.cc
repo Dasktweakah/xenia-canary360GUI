@@ -9,6 +9,9 @@
 
 #include "xenia/kernel/xboxkrnl/xboxkrnl_ob.h"
 
+#include <mutex>
+#include <unordered_set>
+
 #include <cstddef>
 
 #include "xenia/base/logging.h"
@@ -379,6 +382,11 @@ dword_result_t ObReferenceObjectByName_entry(pointer_t<X_ANSI_STRING> name,
 }
 DECLARE_XBOXKRNL_EXPORT1(ObReferenceObjectByName, kNone, kImplemented);
 
+// Basically360: guest Object Manager objects given a handle by ObInsertObject
+// (see below) - not dispatcher objects, so references to them aren't looked
+// up as such (that made an event of one and wrote into it).
+bool IsGuestObObject(uint32_t native_ptr);
+
 void xeObDereferenceObject(PPCContext* context, uint32_t native_ptr) {
   // Check if a dummy value from ObReferenceObjectByHandle.
   if (native_ptr == 0xDEADF00D) {
@@ -386,6 +394,9 @@ void xeObDereferenceObject(PPCContext* context, uint32_t native_ptr) {
   }
   if (!native_ptr) {
     XELOGE("Null native ptr in ObDereferenceObject!");
+    return;
+  }
+  if (IsGuestObObject(native_ptr)) {
     return;
   }
 
@@ -410,6 +421,9 @@ void ObDereferenceObject_entry(dword_t native_ptr, const ppc_context_t& ctx) {
 DECLARE_XBOXKRNL_EXPORT1(ObDereferenceObject, kNone, kImplemented);
 
 void ObReferenceObject_entry(dword_t native_ptr) {
+  if (IsGuestObObject(native_ptr)) {
+    return;
+  }
   // Check if a dummy value from ObReferenceObjectByHandle.
   auto global_lock = global_critical_region::AcquireDirect();
   auto object = XObject::GetNativeObject<XObject>(
@@ -590,6 +604,9 @@ DECLARE_XBOXKRNL_EXPORT1(NtClose, kNone, kImplemented);
 // notification listeners), given a handle so ObReferenceObjectByHandle finds
 // it again. Its header isn't a dispatcher header, so nothing is stashed in it.
 namespace {
+std::mutex guest_ob_mutex_;
+std::unordered_set<uint32_t> guest_ob_objects_;
+
 class XGuestObObject : public XObject {
  public:
   XGuestObObject(KernelState* kernel_state, uint32_t object_ptr)
@@ -599,6 +616,11 @@ class XGuestObObject : public XObject {
   }
 };
 }  // namespace
+
+bool IsGuestObObject(uint32_t native_ptr) {
+  std::lock_guard<std::mutex> lock(guest_ob_mutex_);
+  return guest_ob_objects_.count(native_ptr) != 0;
+}
 
 dword_result_t ObInsertObject_entry(dword_t object_ptr,
                                     lpvoid_t optional_attributes,
@@ -612,6 +634,10 @@ dword_result_t ObInsertObject_entry(dword_t object_ptr,
   }
   auto global_lock = global_critical_region::AcquireDirect();
   auto object = new XGuestObObject(kernel_state(), object_ptr);
+  {
+    std::lock_guard<std::mutex> lock(guest_ob_mutex_);
+    guest_ob_objects_.insert(object_ptr);
+  }
   if (out_handle_ptr) {
     *out_handle_ptr = object->handle();
   }

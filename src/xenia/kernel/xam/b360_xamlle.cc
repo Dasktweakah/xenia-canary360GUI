@@ -18,6 +18,7 @@
 #include <filesystem>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -117,6 +118,11 @@ DEFINE_string(b360_xam_lle_hooks, "",
               "comma-separated, e.g. signin@901183e0,hud@913f0000). Each "
               "routine must start with mflr r12.",
               "Kernel");
+DEFINE_string(b360_dump_threads, "",
+              "Basically360 (diagnostics): times (ms after the console's xam "
+              "starts, comma-separated) at which every guest thread's place "
+              "is logged - its LR and the return addresses up its stack.",
+              "Kernel");
 DEFINE_string(b360_test_input, "",
               "Basically360 (testing): controller presses played to player 1 "
               "as if from a real controller - \"ms:button\" items, ms counted "
@@ -134,6 +140,7 @@ namespace b360 {
 namespace {
 
 void TestInputStart();
+void StartThreadDumps();
 
 std::atomic<bool> loaded_{false};
 object_ref<UserModule> module_;
@@ -630,6 +637,7 @@ bool StartXamLle() {
     return false;
   }
   TestInputStart();
+  StartThreadDumps();
 
   // xam's \SystemRoot (huduiskin.xex, signin.xex...): the dashboard's folder,
   // as Xenia links it after the launch - needed now, before the title runs.
@@ -793,6 +801,58 @@ uint32_t TestNowMs() {
                       .count());
 }
 
+}  // namespace
+
+namespace {
+void DumpThreads(uint32_t at_ms) {
+  auto memory = kernel_state()->memory();
+  auto valid = [](uint32_t a) {
+    return a >= 0x70000000u && a < 0x7F000000u && !(a & 3);
+  };
+  auto threads = kernel_state()->object_table()->GetObjectsByType<XThread>();
+  XELOGI("B360 threads at {} ms: {}", at_ms, threads.size());
+  for (auto& thread : threads) {
+    if (!thread->is_guest_thread() || !thread->thread_state()) {
+      continue;
+    }
+    auto ctx = thread->thread_state()->context();
+    std::string chain;
+    uint32_t sp = uint32_t(ctx->r[1]);
+    for (int i = 0; i < 16 && valid(sp); ++i) {
+      const uint32_t back =
+          xe::load_and_swap<uint32_t>(memory->TranslateVirtual<uint8_t*>(sp));
+      if (!valid(back) || back <= sp) {
+        break;
+      }
+      const uint32_t lr = xe::load_and_swap<uint32_t>(
+          memory->TranslateVirtual<uint8_t*>(back - 8));
+      chain += fmt::format(" {:08X}", lr);
+      sp = back;
+    }
+    XELOGI("B360 thread {:08X} '{}' lr {:08X} r1 {:08X} r3 {:08X} :{}",
+           thread->handle(), thread->thread_name(), uint32_t(ctx->lr),
+           uint32_t(ctx->r[1]), uint32_t(ctx->r[3]), chain);
+  }
+}
+
+void StartThreadDumps() {
+  if (cvars::b360_dump_threads.empty()) {
+    return;
+  }
+  std::vector<uint32_t> times;
+  for (auto& item : xe::utf8::split(cvars::b360_dump_threads, ",")) {
+    times.push_back(
+        uint32_t(std::strtoul(std::string(Trim(item)).c_str(), nullptr, 10)));
+  }
+  std::sort(times.begin(), times.end());
+  std::thread([times]() {
+    const auto start = std::chrono::steady_clock::now();
+    for (uint32_t t : times) {
+      std::this_thread::sleep_until(start + std::chrono::milliseconds(t));
+      DumpThreads(t);
+    }
+  }).detach();
+}
 }  // namespace
 
 void XamLleHookModule(cpu::XexModule* module) {

@@ -8,6 +8,9 @@
  */
 
 #include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
+#include <condition_variable>
+#include <deque>
+#include <mutex>
 #include "xenia/base/atomic.h"
 #include "xenia/base/clock.h"
 #include "xenia/base/platform.h"
@@ -1954,8 +1957,62 @@ DECLARE_XBOXKRNL_EXPORT1(KeInitializeTimerEx, kThreading, kImplemented);
 // Basically360: KeSetTimerEx / KeSetTimer / KeCancelTimer on a timer in a guest
 // structure (the console's xam.xex uses them for its workers). The timer is
 // Xenia's XTimer behind the structure (waits on it work through it); its DPC,
-// if any, runs on the kernel's dispatch thread each time it fires, with the
-// fire time as its two arguments.
+// if any, runs on a worker thread of its own each time it fires, with the fire
+// time as its two arguments.
+namespace {
+std::mutex timer_dpc_mutex_;
+std::condition_variable timer_dpc_cond_;
+std::deque<uint32_t> timer_dpc_queue_;
+object_ref<XHostThread> timer_dpc_thread_;
+
+void RunTimerDpc(uint32_t dpc_ptr) {
+  auto thread = XThread::GetCurrentThread();
+  auto dpc = kernel_memory()->TranslateVirtual<XDPC*>(dpc_ptr);
+  const uint32_t routine = dpc->routine;
+  if (!thread || !routine) {
+    return;
+  }
+  const uint64_t time = xe::Clock::QueryGuestSystemTime();
+  auto thread_state = thread->thread_state();
+  auto ppc_context = thread_state->context();
+  DPCImpersonationScope dpc_scope{};
+  kernel_state()->BeginDPCImpersonation(ppc_context, dpc_scope);
+  uint64_t args[] = {dpc_ptr, uint32_t(dpc->context), uint32_t(time),
+                     uint32_t(time >> 32)};
+  kernel_state()->processor()->Execute(thread_state, routine, args,
+                                       xe::countof(args));
+  kernel_state()->EndDPCImpersonation(ppc_context, dpc_scope);
+}
+
+void QueueTimerDpc(uint32_t dpc_ptr) {
+  std::lock_guard<std::mutex> lock(timer_dpc_mutex_);
+  if (!timer_dpc_thread_) {
+    timer_dpc_thread_ = object_ref<XHostThread>(new XHostThread(
+        kernel_state(), 128 * 1024, 0,
+        []() {
+          XThread::GetCurrentThread()->set_can_debugger_suspend(true);
+          while (true) {
+            uint32_t next;
+            {
+              std::unique_lock<std::mutex> lock(timer_dpc_mutex_);
+              timer_dpc_cond_.wait(lock,
+                                   [] { return !timer_dpc_queue_.empty(); });
+              next = timer_dpc_queue_.front();
+              timer_dpc_queue_.pop_front();
+            }
+            RunTimerDpc(next);
+          }
+          return 0;
+        },
+        kernel_state()->GetSystemProcess()));
+    timer_dpc_thread_->set_name("Kernel Timer DPCs");
+    timer_dpc_thread_->Create();
+  }
+  timer_dpc_queue_.push_back(dpc_ptr);
+  timer_dpc_cond_.notify_one();
+}
+}  // namespace
+
 static uint32_t xeKeSetTimerEx(uint32_t timer_ptr, int64_t due_time,
                                uint32_t period_ms, uint32_t dpc_ptr) {
   auto timer = XObject::GetNativeObject<XTimer>(
@@ -1965,29 +2022,7 @@ static uint32_t xeKeSetTimerEx(uint32_t timer_ptr, int64_t due_time,
   }
   std::function<void()> on_fire = nullptr;
   if (dpc_ptr) {
-    on_fire = [dpc_ptr]() {
-      kernel_state()->QueueDispatch([dpc_ptr]() {
-        auto thread = XThread::GetCurrentThread();
-        if (!thread) {
-          return;
-        }
-        auto dpc = kernel_memory()->TranslateVirtual<XDPC*>(dpc_ptr);
-        const uint32_t routine = dpc->routine;
-        if (!routine) {
-          return;
-        }
-        const uint64_t time = xe::Clock::QueryGuestSystemTime();
-        auto thread_state = thread->thread_state();
-        auto ppc_context = thread_state->context();
-        DPCImpersonationScope dpc_scope{};
-        kernel_state()->BeginDPCImpersonation(ppc_context, dpc_scope);
-        uint64_t args[] = {dpc_ptr, uint32_t(dpc->context), uint32_t(time),
-                           uint32_t(time >> 32)};
-        kernel_state()->processor()->Execute(thread_state, routine, args,
-                                             xe::countof(args));
-        kernel_state()->EndDPCImpersonation(ppc_context, dpc_scope);
-      });
-    };
+    on_fire = [dpc_ptr]() { QueueTimerDpc(dpc_ptr); };
   }
   timer->SetTimerHost(due_time, period_ms, std::move(on_fire));
   return 0;

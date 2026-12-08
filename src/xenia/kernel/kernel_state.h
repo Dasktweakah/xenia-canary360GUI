@@ -296,10 +296,6 @@ class KernelState {
   void CompleteOverlappedImmediateEx(uint32_t overlapped_ptr, X_RESULT result,
                                      uint32_t extended_error, uint32_t length);
 
-  // Basically360: work run on the kernel's dispatch thread (a guest-capable
-  // host thread) - a timer's DPC, say.
-  void QueueDispatch(std::function<void()> fn);
-
   void CompleteOverlappedDeferred(
       std::function<void()> completion_callback, uint32_t overlapped_ptr,
       X_RESULT result, std::function<void()> pre_callback = nullptr,

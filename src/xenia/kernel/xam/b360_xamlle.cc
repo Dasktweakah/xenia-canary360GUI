@@ -286,7 +286,13 @@ uint32_t XamLleSysAppImport(uint32_t module_base, std::string_view bound_path,
       return 0;
     }
   }
-  return module_->GetProcAddressByOrdinal(ordinal);
+  const uint32_t address = module_->GetProcAddressByOrdinal(ordinal);
+  static std::atomic<uint32_t> logged{0};
+  if (logged.fetch_add(1) < 4) {
+    XELOGI("Basically360 xam: system app import {:03X} -> {:08X}", ordinal,
+           address);
+  }
+  return address;
 }
 
 bool XamLleForward(uint16_t ordinal, uint32_t& result) {

@@ -31,7 +31,7 @@ DEFINE_bool(b360_xam_overlay_tiled, true,
             "Basically360: xam's overlay surface is stored tiled (as resolves "
             "write it).",
             "Kernel");
-DEFINE_string(b360_xam_overlay_order, "argb",
+DEFINE_string(b360_xam_overlay_order, "bgra",
               "Basically360: byte order of a pixel of xam's overlay surface in "
               "memory (\"argb\", \"bgra\", \"rgba\" or \"abgr\").",
               "Kernel");

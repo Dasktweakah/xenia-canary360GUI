@@ -1269,6 +1269,14 @@ bool XexModule::SetupLibraryImports(const std::string_view name,
     }
   }
   uint32_t sysapp_imports = 0;
+  if (base_address_ >= 0x90000000u && base_address_ < 0x92000000u) {
+    XELOGI(
+        "Basically360: {} at {:08X} imports {} ({} entries) - kernel {}, real "
+        "xam {}, bound to \"{}\"",
+        name_, base_address_, name, uint32_t(library->count),
+        kernel_resolver != nullptr, kernel::xam::b360::XamLleLoaded(),
+        sysapp_bound_path);
+  }
 
   ImportLibrary library_info;
   library_info.name = base_name;

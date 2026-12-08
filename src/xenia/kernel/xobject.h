@@ -253,6 +253,11 @@ class XObject {
   // Creates the kernel object for guest code to use. Typically not needed.
   uint8_t* CreateNative(uint32_t size);
   void SetNativePointer(uint32_t native_ptr, bool uninitialized = false);
+  // Basically360: a guest Object Manager object (no dispatcher header to
+  // stash a handle in) - just remembered.
+  void SetGuestObjectNoStash(uint32_t native_ptr) {
+    guest_object_ptr_ = native_ptr;
+  }
 
   template <typename T>
   T* CreateNative() {

@@ -585,6 +585,40 @@ uint32_t NtClose(uint32_t handle) {
 dword_result_t NtClose_entry(dword_t handle) { return NtClose(handle); }
 DECLARE_XBOXKRNL_EXPORT1(NtClose, kNone, kImplemented);
 
+// Basically360: an Object Manager object the guest made itself
+// (ObCreateObject with its own object type - the console's xam.xex's
+// notification listeners), given a handle so ObReferenceObjectByHandle finds
+// it again. Its header isn't a dispatcher header, so nothing is stashed in it.
+namespace {
+class XGuestObObject : public XObject {
+ public:
+  XGuestObObject(KernelState* kernel_state, uint32_t object_ptr)
+      : XObject(kernel_state, XObject::Type::Undefined) {
+    SetGuestObjectNoStash(object_ptr);
+    SetNativeType();
+  }
+};
+}  // namespace
+
+dword_result_t ObInsertObject_entry(dword_t object_ptr,
+                                    lpvoid_t optional_attributes,
+                                    dword_t pointer_bias,
+                                    lpdword_t out_handle_ptr) {
+  if (out_handle_ptr) {
+    *out_handle_ptr = 0;
+  }
+  if (!object_ptr) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  auto global_lock = global_critical_region::AcquireDirect();
+  auto object = new XGuestObObject(kernel_state(), object_ptr);
+  if (out_handle_ptr) {
+    *out_handle_ptr = object->handle();
+  }
+  return X_STATUS_SUCCESS;
+}
+DECLARE_XBOXKRNL_EXPORT1(ObInsertObject, kNone, kImplemented);
+
 dword_result_t ObCreateObject_entry(
     pointer_t<X_OBJECT_TYPE> object_factory,
     pointer_t<X_OBJECT_ATTRIBUTES> optional_attributes,

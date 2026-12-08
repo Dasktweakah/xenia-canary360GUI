@@ -31,6 +31,10 @@ namespace b360 {
 // main thread starts. Returns whether xam.xex is loaded.
 bool StartXamLle();
 
+// --b360_console_windows: turns the settings above on (called first thing in
+// Emulator::Setup, before guest memory is set up).
+void ApplyConsoleWindowsPreset();
+
 // Just the loading part of StartXamLle (it calls this itself when needed):
 // called before the title's module loads, so the title's imports can be
 // pointed at the real xam.xex (b360_xam_lle_forward).

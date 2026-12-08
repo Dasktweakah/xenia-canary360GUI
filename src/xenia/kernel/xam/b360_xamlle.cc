@@ -44,6 +44,12 @@
 
 DECLARE_path(b360_xam_xex);
 
+DEFINE_bool(b360_console_windows, false,
+            "Basically360: the console's own system windows (Sign In, the "
+            "keyboard, message boxes, the Guide...) for the 360 dashboard - "
+            "turns on b360_xam_lle and b360_xam_lle_forward with the start-up "
+            "calls and patches tested with xam.xex 17559 (unless they're set).",
+            "Kernel");
 DEFINE_bool(b360_xam_lle, false,
             "Basically360: load the console's own xam.xex (17559) at its own "
             "address for its system screens (Sign In, the keyboard...) - its "
@@ -377,7 +383,9 @@ int RunCalls(const std::string& list) {
           std::memset(memory->TranslateVirtual<uint8_t*>(a), 0, size);
         }
       } else {
-        ParseHex(parts[i], &a);
+        // (Up to 64 bits - a XUID, say.)
+        args.push_back(std::strtoull(std::string(part).c_str(), nullptr, 16));
+        continue;
       }
       args.push_back(a);
     }
@@ -405,6 +413,32 @@ int RunCalls(const std::string& list) {
 }
 
 }  // namespace
+
+// xam.xex 17559's start-up routines (its UI thread, skin, fonts, the HUD and
+// its tasks), run in place of its DllMain, and the patch that lets them run
+// outside one of its tasks (its "should this task stop?" check, 0x816B7FB0,
+// answers no).
+constexpr char kConsoleWindowsCalls[] =
+    "816e6618!,8168b920!,816fed30!,816ff008!,81699df0:816fee80!,816ba650!,"
+    "816c9ea0!,816a17b8!,816a95a0!,8167ed90!,816c0698!,816a45f8!,816db788!,"
+    "816f44d0!,81696808!,81696280!,81710d18!,81778f68!,816bb468!,"
+    "816bde90:1!,816e0400:815f4c04:815f4c18!,816cebd8!,~3000";
+constexpr char kConsoleWindowsPatches[] = "816b7fb0=ret:0";
+
+void ApplyConsoleWindowsPreset() {
+  if (!cvars::b360_console_windows) {
+    return;
+  }
+  OVERRIDE_bool(b360_xam_lle, true);
+  OVERRIDE_bool(b360_xam_lle_forward, true);
+  if (cvars::b360_xam_lle_calls.empty()) {
+    OVERRIDE_string(b360_xam_lle_calls, kConsoleWindowsCalls);
+  }
+  if (cvars::b360_xam_lle_patches.empty()) {
+    OVERRIDE_string(b360_xam_lle_patches, kConsoleWindowsPatches);
+  }
+  XELOGI("Basically360: the console's own system windows are on");
+}
 
 bool XamLleLoaded() { return loaded_.load(); }
 

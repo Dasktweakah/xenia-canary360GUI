@@ -221,6 +221,9 @@ X_STATUS Emulator::Setup(
 
   XELOGI("{}: Initializing Memory...", __func__);
   // Create memory system first, as it is required for other systems.
+  // Basically360: the console's own system windows preset (it decides how
+  // guest memory is laid out, so before that).
+  kernel::xam::b360::ApplyConsoleWindowsPreset();
   memory_ = std::make_unique<Memory>();
   if (!memory_->Initialize()) {
     XELOGE("{}: Cannot initalize memory!", __func__);

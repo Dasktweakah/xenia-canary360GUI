@@ -98,6 +98,18 @@ hud's imports on Xenia's xam it fails at `XamRegisterSysApp` (E_OUTOFMEMORY) - h
 routing above. With it in place, `XamShowSigninUIp` (0x816C19C8) loads signin.xex and xam starts
 handing over frames (surface 0xFFA50000, 852x480, ~2900-3500 dwords of commands).
 
+### First window (cloud copy, 38460f2)
+
+With the selected inits, `816bde90:1`, `816cebd8`, then `816c19c8:1:0:0` (XamShowSigninUIp), the
+console's own Sign In opens over the dashboard: "Sign In", Create Profile, Download Profile,
+A Select / B Back and xam's clock, drawn by signin.xex through the real xam and laid over the
+frame by the overlay drawer (run with `--gpu=vulkan`). The surface is tiled, premultiplied, alpha
+in the fourth byte. `0x816BDE90` still returns 8007000E - from app 1 (`0x816BD270(1, ...)`), not
+hud.xex, which now loads once and stays.
+
+Missing: the profiles (real xam looks for STFS profile packages on the hard drive; Xenia keeps
+profiles its own way) and controller input to xam (it reads the controllers through the kernel).
+
 ## Next steps
 
 1. Full DllMain: find what the worker that ran the file task (secexp.xex, xstudio.xex,

@@ -40,6 +40,12 @@ uint32_t XamLleExport(uint16_t ordinal);
 // ordinal, so hud.xex, signin.xex... run against the console's own xam. 0 when
 // the import stays on Xenia's xam (not such a module, b360_xam_lle off, or the
 // ordinal listed in b360_xam_lle_hle_imports).
+// With --b360_xam_lle_forward: calls the real xam.xex's export for the ordinal
+// with the calling title thread's own arguments (from inside Xenia's HLE
+// export of it), storing its result. False (nothing called) when forwarding
+// is off, xam.xex isn't loaded, or it has no such export.
+bool XamLleForward(uint16_t ordinal, uint32_t& result);
+
 uint32_t XamLleSysAppImport(uint32_t module_base, std::string_view bound_path,
                             uint16_t ordinal);
 

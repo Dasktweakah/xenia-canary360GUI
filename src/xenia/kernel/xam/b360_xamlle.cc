@@ -53,6 +53,13 @@ DEFINE_bool(b360_xam_lle_sysapps, true,
             "for their xam imports instead of Xenia's (except the ordinals in "
             "b360_xam_lle_hle_imports).",
             "Kernel");
+DEFINE_bool(b360_xam_lle_forward, false,
+            "Basically360: with b360_xam_lle, the title's calls to xam's "
+            "system screens (XamShowSigninUI, XamShowKeyboardUI, "
+            "XamShowMessageBoxUI, XamShowDeviceSelectorUI...) go to the real "
+            "xam.xex, which shows the console's own, instead of Xenia's or "
+            "Basically360's windows.",
+            "Kernel");
 DEFINE_string(b360_xam_lle_hle_imports, "",
               "Basically360: xam ordinals (hex, comma-separated) the system "
               "apps keep on Xenia's own xam even with b360_xam_lle_sysapps.",
@@ -280,6 +287,41 @@ uint32_t XamLleSysAppImport(uint32_t module_base, std::string_view bound_path,
     }
   }
   return module_->GetProcAddressByOrdinal(ordinal);
+}
+
+bool XamLleForward(uint16_t ordinal, uint32_t& result) {
+  if (!cvars::b360_xam_lle_forward || !loaded_.load() || !module_) {
+    return false;
+  }
+  const uint32_t address = module_->GetProcAddressByOrdinal(ordinal);
+  if (!address) {
+    return false;
+  }
+  XThread* thread = XThread::GetCurrentThread();
+  if (!thread) {
+    return false;
+  }
+  cpu::ThreadState* thread_state = thread->thread_state();
+  cpu::ppc::PPCContext* context = thread_state->context();
+  // The title's arguments are still in r3-r10 and on its stack (the HLE
+  // export only read them), and r1 is its stack pointer at the call - so the
+  // real export runs just as if the title had called it directly.
+  const uint64_t lr = context->lr;
+  const bool called =
+      kernel_state()->processor()->ExecuteRaw(thread_state, address);
+  context->lr = lr;
+  if (!called) {
+    return false;
+  }
+  result = uint32_t(context->r[3]);
+  static std::atomic<uint32_t> logged{0};
+  if (logged.fetch_add(1) < 64) {
+    XELOGI(
+        "Basically360 xam: xam ordinal {:03X} went to the real xam ({:08X})"
+        " - {:08X}",
+        ordinal, address, result);
+  }
+  return true;
 }
 
 bool StartXamLle() {

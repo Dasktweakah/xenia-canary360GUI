@@ -19,6 +19,7 @@
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_bridge.h"
+#include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xam/xam_content_device.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/ui/file_picker.h"
@@ -44,6 +45,16 @@ constexpr std::chrono::milliseconds kUIDelayMillis(200);
 namespace xe {
 namespace kernel {
 namespace xam {
+
+// Basically360: with --b360_xam_lle_forward, the console's own xam.xex shows
+// its system screen instead (the title's arguments go to it as they are).
+#define B360_FORWARD_TO_REAL_XAM(name)                           \
+  {                                                              \
+    uint32_t forwarded_result;                                   \
+    if (b360::XamLleForward(ordinals::name, forwarded_result)) { \
+      return forwarded_result;                                   \
+    }                                                            \
+  }
 // TODO(gibbed): This is all one giant WIP that seems to work better than the
 // previous immediate synchronous completion of dialogs.
 //
@@ -484,6 +495,7 @@ dword_result_t XamShowMessageBoxUI_entry(
     dword_t button_count, lpdword_t button_ptrs, dword_t active_button,
     dword_t flags, pointer_t<MESSAGEBOX_RESULT> result_ptr,
     pointer_t<XAM_OVERLAPPED> overlapped) {
+  B360_FORWARD_TO_REAL_XAM(XamShowMessageBoxUI)
   return XamShowMessageBoxUi(user_index, title_ptr, text_ptr, button_count,
                              button_ptrs, active_button, flags, result_ptr,
                              overlapped);
@@ -496,6 +508,7 @@ dword_result_t XamShowMessageBoxUIEx_entry(
     dword_t flags, dword_t unknown_unused,
     pointer_t<MESSAGEBOX_RESULT> result_ptr,
     pointer_t<XAM_OVERLAPPED> overlapped) {
+  B360_FORWARD_TO_REAL_XAM(XamShowMessageBoxUIEx)
   return XamShowMessageBoxUi(user_index, title_ptr, text_ptr, button_count,
                              button_ptrs, active_button, flags, result_ptr,
                              overlapped);
@@ -550,6 +563,7 @@ dword_result_t XamShowKeyboardUI_entry(
     dword_t user_index, dword_t flags, lpu16string_t default_text,
     lpu16string_t title, lpu16string_t description, lpu16string_t buffer,
     dword_t buffer_length, pointer_t<XAM_OVERLAPPED> overlapped) {
+  B360_FORWARD_TO_REAL_XAM(XamShowKeyboardUI)
   if (!buffer) {
     return X_ERROR_INVALID_PARAMETER;
   }
@@ -644,6 +658,7 @@ dword_result_t XamShowDeviceSelectorUI_entry(
     dword_t user_index, dword_t content_type, dword_t content_flags,
     qword_t total_requested, lpdword_t device_id_ptr,
     pointer_t<XAM_OVERLAPPED> overlapped) {
+  B360_FORWARD_TO_REAL_XAM(XamShowDeviceSelectorUI)
   if (!overlapped) {
     return X_ERROR_INVALID_PARAMETER;
   }
@@ -1326,6 +1341,7 @@ X_RESULT xeXamShowCreateProfileUIEx(uint32_t user_index, dword_t flag,
 }
 
 dword_result_t XamShowSigninUI_entry(dword_t users_needed, dword_t flags) {
+  B360_FORWARD_TO_REAL_XAM(XamShowSigninUI)
   return xeXamShowSigninUI(XUserIndexAny, users_needed, flags);
 }
 DECLARE_XAM_EXPORT1(XamShowSigninUI, kUserProfiles, kImplemented);
@@ -1333,6 +1349,7 @@ DECLARE_XAM_EXPORT1(XamShowSigninUI, kUserProfiles, kImplemented);
 dword_result_t XamShowSigninUIEx_entry(
     dword_t users_needed, dword_t flags,
     pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  B360_FORWARD_TO_REAL_XAM(XamShowSigninUIEx)
   X_RESULT result = xeXamShowSigninUI(XUserIndexAny, users_needed, flags);
   if (overlapped_ptr) {
     kernel_state()->CompleteOverlappedImmediate(overlapped_ptr, result);
@@ -1358,6 +1375,7 @@ DECLARE_XAM_EXPORT1(XamShowNuiSigninUI, kUserProfiles, kSketchy);
 
 dword_result_t XamShowSigninUIp_entry(dword_t user_index, dword_t users_needed,
                                       dword_t flags) {
+  B360_FORWARD_TO_REAL_XAM(XamShowSigninUIp)
   return xeXamShowSigninUI(user_index, users_needed, flags);
 }
 DECLARE_XAM_EXPORT1(XamShowSigninUIp, kUserProfiles, kImplemented);
@@ -1369,6 +1387,7 @@ dword_result_t XamShowCreateProfileUIEx_entry(dword_t user_index, dword_t flag,
 DECLARE_XAM_EXPORT1(XamShowCreateProfileUIEx, kUserProfiles, kImplemented);
 
 dword_result_t XamShowCreateProfileUI_entry(dword_t user_index, dword_t flag) {
+  B360_FORWARD_TO_REAL_XAM(XamShowCreateProfileUI)
   return xeXamShowCreateProfileUIEx(user_index, flag, 0);
 }
 DECLARE_XAM_EXPORT1(XamShowCreateProfileUI, kUserProfiles, kImplemented);
@@ -1445,6 +1464,7 @@ DECLARE_XAM_EXPORT1(XamShowGamerCardUI, kUserProfiles, kImplemented);
 // it's running (a profile on this PC by its gamertag).
 dword_result_t XamShowGamerCardUIForXUID_entry(dword_t user_index,
                                                qword_t xuid_player) {
+  B360_FORWARD_TO_REAL_XAM(XamShowGamerCardUIForXUID)
   std::string tag;
   for (uint32_t i = 0; i < XUserMaxUserCount; i++) {
     auto user = kernel_state()->xam_state()->GetUserProfile(i);
@@ -1463,6 +1483,7 @@ DECLARE_XAM_EXPORT1(XamShowGamerCardUIForXUID, kUI, kSketchy);
 // Basically360: the Guide's Friends, Players (recent players), Messages and
 // game invites (its Invite Players to Party) - the dashboard's own windows.
 dword_result_t XamShowFriendsUI_entry(dword_t user_index) {
+  B360_FORWARD_TO_REAL_XAM(XamShowFriendsUI)
   if (B360ShowAsync({"FRIENDS", B360Xuid(user_index)})) {
     return X_ERROR_SUCCESS;
   }

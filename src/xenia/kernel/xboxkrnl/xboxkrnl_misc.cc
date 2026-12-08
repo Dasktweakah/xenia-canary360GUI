@@ -18,6 +18,11 @@ DEFINE_bool(allow_mic_initialization, false,
             " Only set true when testing mic related functions",
             "Kernel");
 
+DEFINE_bool(b360_storage_arrival, true,
+            "Basically360: tell the console's xam.xex once that the hard drive "
+            "arrived (DrvGetContentStorageNotification).",
+            "Kernel");
+
 namespace xe {
 namespace kernel {
 namespace xboxkrnl {
@@ -198,7 +203,25 @@ DECLARE_XBOXKRNL_EXPORT1(MicDeviceRequest, kNone, kStub);
 // and removals (its content-device task). Nothing queued: "no more entries"
 // - without it xam took the empty answer as an arrival with no path and
 // crashed.
+// With b360_storage_arrival, the hard drive's arrival is reported once first
+// (its path at +0x0C, 1 = arrived at +0x10, device type 2 = hard drive at
+// +0x14), so xam knows the drive and tells its listeners (Sign In) that the
+// storage devices changed.
 dword_result_t DrvGetContentStorageNotification_entry(lpvoid_t notification) {
+  static std::atomic<bool> reported{false};
+  if (cvars::b360_storage_arrival && notification && !reported.exchange(true)) {
+    auto memory = kernel_state()->memory();
+    static const char kPath[] = "\\Device\\Harddisk0\\Partition1";
+    const uint32_t path = memory->SystemHeapAlloc(sizeof(kPath));
+    std::memcpy(memory->TranslateVirtual<char*>(path), kPath, sizeof(kPath));
+    auto p = notification.as<uint8_t*>();
+    std::memset(p, 0, 0x20);
+    xe::store_and_swap<uint32_t>(p + 0x0C, path);
+    xe::store_and_swap<uint32_t>(p + 0x10, 1);
+    xe::store_and_swap<uint32_t>(p + 0x14, 2);
+    XELOGI("Basically360: reporting the hard drive's arrival to xam");
+    return X_STATUS_SUCCESS;
+  }
   return 0x8000001A;  // STATUS_NO_MORE_ENTRIES
 }
 DECLARE_XBOXKRNL_EXPORT1(DrvGetContentStorageNotification, kNone, kStub);

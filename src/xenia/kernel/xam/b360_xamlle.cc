@@ -22,6 +22,8 @@
 #include "xenia/base/string.h"
 #include "xenia/base/threading.h"
 #include "xenia/base/utf8.h"
+#include "xenia/cpu/export_resolver.h"
+#include "xenia/cpu/function.h"
 #include "xenia/cpu/processor.h"
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
@@ -60,10 +62,25 @@ DEFINE_bool(b360_xam_lle_forward, false,
             "xam.xex, which shows the console's own, instead of Xenia's or "
             "Basically360's windows.",
             "Kernel");
-DEFINE_string(b360_xam_lle_hle_imports, "",
-              "Basically360: xam ordinals (hex, comma-separated) the system "
-              "apps keep on Xenia's own xam even with b360_xam_lle_sysapps.",
-              "Kernel");
+DEFINE_string(
+    b360_xam_lle_hle_exports, "190,191,198,2AD",
+    "Basically360: xam ordinals (hex, comma-separated) whose code in the real "
+    "xam.xex is replaced by Xenia's own - by default the controller reads "
+    "(XamInputGetCapabilities, XamInputGetState, XamInputGetKeystrokeEx, "
+    "XamInputGetCapabilitiesEx), as the console's xam reads controllers "
+    "through kernel functions Xenia doesn't have.",
+    "Kernel");
+DEFINE_string(
+    b360_xam_lle_hle_imports,
+    "20A,20B,20C,20D,210,211,216,219,21A,21B,21C,221,224,230,231,232,233,234,"
+    "235,237,238,23A,3C3,492,4F0",
+    "Basically360: xam ordinals (hex, comma-separated) the system apps keep "
+    "on Xenia's own xam even with b360_xam_lle_sysapps - by default the "
+    "profiles and signed-in users (XamProfileCreateEnumerator/Enumerate/"
+    "Create/Open..., XamUserLogon(Ex), XamUserGetSigninState, XamUserGetXUID, "
+    "XamUserGetGamerTag, XamUserReadProfileSettings...), so Sign In lists "
+    "Xenia's profiles and signs them in for the title.",
+    "Kernel");
 DEFINE_string(b360_xam_lle_patches, "",
               "Basically360: words written into the loaded xam.xex before the "
               "calls - \"address=word\" (hex), or \"address=ret:value\" for "
@@ -150,6 +167,56 @@ void ApplyPatches() {
       xe::store_and_swap<uint32_t>(p, w);
       XELOGI("Basically360 xam: {:08X} = {:08X}", address, w);
     }
+  }
+}
+
+// The real xam.xex's code for the ordinals of --b360_xam_lle_hle_exports
+// replaced by Xenia's HLE export: its first words become the same "sc 2; blr"
+// extern thunk an import of it gets, so xam's own calls (and the system apps'
+// imports, which point at it) reach Xenia's implementation.
+void ApplyHleExports() {
+  auto memory = kernel_state()->memory();
+  auto processor = kernel_state()->processor();
+  auto xex = module_->xex_module();
+  for (auto& item : xe::utf8::split(cvars::b360_xam_lle_hle_exports, ",")) {
+    uint32_t ordinal = 0;
+    if (!ParseHex(Trim(item), &ordinal) || ordinal > 0xFFFF) {
+      continue;
+    }
+    const uint32_t address =
+        module_->GetProcAddressByOrdinal(uint16_t(ordinal));
+    cpu::Export* hle = processor->export_resolver()->GetExportByOrdinal(
+        "xam.xex", uint16_t(ordinal));
+    if (!address || !hle || !hle->function_data.trampoline) {
+      XELOGW("Basically360 xam: no HLE export to put in place of {:03X}",
+             ordinal);
+      continue;
+    }
+    if (auto heap = memory->LookupHeap(address)) {
+      const uint32_t page = heap->page_size();
+      heap->Protect(address & ~(page - 1), page,
+                    kMemoryProtectRead | kMemoryProtectWrite);
+    }
+    auto p = memory->TranslateVirtual<uint8_t*>(address);
+    xe::store_and_swap<uint32_t>(p + 0x0, 0x44000042);  // sc 2
+    xe::store_and_swap<uint32_t>(p + 0x4, 0x4E800020);  // blr
+    xe::store_and_swap<uint32_t>(p + 0x8, 0x60000000);
+    xe::store_and_swap<uint32_t>(p + 0xC, 0x60000000);
+    cpu::Function* function = nullptr;
+    auto status = xex->DeclareFunction(address, &function);
+    if (!function) {
+      continue;
+    }
+    function->set_end_address(address + 16 - 4);
+    function->set_name(hle->name);
+    static_cast<cpu::GuestFunction*>(function)->SetupExtern(
+        (cpu::GuestFunction::ExternHandler)hle->function_data.trampoline, hle);
+    if (status == cpu::Symbol::Status::kNew) {
+      function->set_status(cpu::Symbol::Status::kDeclared);
+    }
+    XELOGI("Basically360 xam: {} ({:03X}, {:08X}) runs Xenia's own{}",
+           hle->name, ordinal, address,
+           status == cpu::Symbol::Status::kNew ? "" : " (already declared)");
   }
 }
 
@@ -241,6 +308,30 @@ int RunCalls() {
 }  // namespace
 
 bool XamLleLoaded() { return loaded_.load(); }
+
+bool XamLleUiActive() {
+  if (!loaded_.load()) {
+    return false;
+  }
+  // xam 17559's own XamIsUIActive (0x816C7D78): the word at 0x81AA2188.
+  return xe::load_and_swap<uint32_t>(
+             kernel_state()->memory()->TranslateVirtual<uint8_t*>(
+                 0x81AA2188)) != 0;
+}
+
+bool XamLleCallerIsSystem() {
+  if (!loaded_.load()) {
+    return false;
+  }
+  XThread* thread = XThread::GetCurrentThread();
+  if (!thread) {
+    return false;
+  }
+  const uint32_t lr = uint32_t(thread->thread_state()->context()->lr);
+  // xam.xex itself, or one of the console's system apps.
+  return (lr >= 0x815F0000u && lr < 0x82000000u) ||
+         (lr >= 0x90000000u && lr < 0x92000000u);
+}
 
 uint32_t XamLleExport(uint16_t ordinal) {
   if (!loaded_.load() || !module_) {
@@ -392,6 +483,7 @@ bool StartXamLle() {
                                  xe::load_and_swap<uint32_t>(info) | 0x200);
   }
 
+  ApplyHleExports();
   ApplyPatches();
 
   if (!cvars::b360_xam_lle_calls.empty()) {

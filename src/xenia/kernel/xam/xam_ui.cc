@@ -485,7 +485,8 @@ static void B360MarketplaceAnswer(const std::string& reply) {
 }
 
 dword_result_t XamIsUIActive_entry() {
-  return kernel_state()->xam_state()->IsUIActive();
+  // (Basically360: or the console's own xam.xex has one of its screens up.)
+  return kernel_state()->xam_state()->IsUIActive() || b360::XamLleUiActive();
 }
 DECLARE_XAM_EXPORT2(XamIsUIActive, kUI, kImplemented, kHighFrequency);
 

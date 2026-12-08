@@ -31,6 +31,13 @@ bool StartXamLle();
 // Whether the real xam.xex is loaded (StartXamLle succeeded).
 bool XamLleLoaded();
 
+// Whether the real xam.xex has a system screen up (its own XamIsUIActive).
+bool XamLleUiActive();
+
+// Whether the current guest call came from the real xam.xex or one of the
+// console's system apps (by its return address).
+bool XamLleCallerIsSystem();
+
 // The real xam.xex's own export for an ordinal (0 if it isn't loaded or has no
 // such export).
 uint32_t XamLleExport(uint16_t ordinal);

@@ -16,6 +16,7 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_bridge.h"
+#include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/xbox.h"
 
@@ -127,7 +128,12 @@ dword_result_t XamInputGetState_entry(dword_t user_index, dword_t flags,
   // anew (Minecraft Store: A on a Marketplace window chose the pack again,
   // and the window came back, over and over).
   static std::atomic<uint16_t> held_from_guide[XUserMaxUserCount] = {};
-  if (kernel_state()->xam_state()->IsUIActive() || b360::GuideOpen()) {
+  // (Basically360: the console's own xam.xex and its system apps read the
+  // controllers through here too - they always get them, and while one of
+  // their screens is up the title doesn't.)
+  const bool system_caller = b360::XamLleCallerIsSystem();
+  if (!system_caller && (kernel_state()->xam_state()->IsUIActive() ||
+                         b360::GuideOpen() || b360::XamLleUiActive())) {
     // 58410A24
     X_INPUT_STATE discarded_state = {};
     auto input_system = kernel_state()->emulator()->input_system();
@@ -206,11 +212,14 @@ dword_result_t XamInputGetKeystrokeEx_entry(
 
   keystroke.Zero();
 
-  if (kernel_state()->xam_state()->IsUIActive()) {
+  // (Basically360: the console's own xam.xex and its system apps always get
+  // the keys; while one of their screens is up the title doesn't.)
+  const bool system_caller = b360::XamLleCallerIsSystem();
+  if (!system_caller && kernel_state()->xam_state()->IsUIActive()) {
     return X_ERROR_SUCCESS;
   }
 
-  if (b360::GuideOpen()) {
+  if (!system_caller && (b360::GuideOpen() || b360::XamLleUiActive())) {
     // Read and dropped, so the Guide's presses don't reach the game once it's
     // closed.
     auto input_system = kernel_state()->emulator()->input_system();

@@ -340,6 +340,23 @@ int RunCalls(const std::string& list) {
       if (part == "h") {
         // xam's own module handle (as its DllMain gets it).
         a = module_->hmodule_ptr();
+      } else if (part.size() >= 2 && part[1] == '=' && part[0] == 'a') {
+        // a=one|two: an array of pointers to UTF-16 copies of the texts.
+        auto memory = kernel_state()->memory();
+        auto texts = xe::utf8::split(part.substr(2), "|");
+        a = memory->SystemHeapAlloc(uint32_t(texts.size() + 1) * 4);
+        auto list = memory->TranslateVirtual<uint8_t*>(a);
+        for (size_t k = 0; k < texts.size(); ++k) {
+          const std::u16string text = xe::to_utf16(std::string(texts[k]));
+          const uint32_t t =
+              memory->SystemHeapAlloc(uint32_t(text.size() + 1) * 2);
+          auto tp = memory->TranslateVirtual<uint8_t*>(t);
+          for (size_t c = 0; c <= text.size(); ++c) {
+            xe::store_and_swap<uint16_t>(tp + c * 2,
+                                         c < text.size() ? text[c] : 0);
+          }
+          xe::store_and_swap<uint32_t>(list + k * 4, t);
+        }
       } else if (part.size() >= 2 && part[1] == '=' &&
                  (part[0] == 'w' || part[0] == 'b')) {
         // w=text: a UTF-16 (big-endian) copy of the text; b=size: zeros.

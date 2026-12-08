@@ -52,6 +52,12 @@ DEFINE_string(
     "\"@address\" logs the word there); a result below 0 (32-bit) stops "
     "the rest unless the address is followed by '!'.",
     "Kernel");
+DEFINE_string(
+    b360_xam_lle_trace_sysapps, "",
+    "Basically360: log the system apps' calls into the real xam.xex (caller "
+    "and first four arguments): \"all\", or \"noxui\" for all but the "
+    "Xui* ones; empty (the default) for none.",
+    "Kernel");
 DEFINE_bool(b360_xam_lle_sysapps, true,
             "Basically360: with b360_xam_lle, the console's system apps "
             "(hud.xex, signin.xex... - bound to \\Device\\Flash\\ and "
@@ -356,6 +362,110 @@ uint32_t XamLleExport(uint16_t ordinal) {
   return module_->GetProcAddressByOrdinal(ordinal);
 }
 
+namespace {
+
+// Tracing the system apps' calls into the real xam.xex, without running guest
+// code from a host handler: each traced import goes through a small stub in
+// the tail padding of xam's last code page -
+//   mflr r12 / bl log / mtlr r12 / lis r11 / ori r11 / mtctr r11 / bctr
+//   log: sc 2 / blr     (an extern whose handler logs the call)
+// so the export then runs as if called directly.
+constexpr uint32_t kTraceStubStart = 0x81A76B00;
+constexpr uint32_t kTraceStubEnd = 0x81A80000;
+constexpr uint32_t kTraceStubSize = 0x24;
+constexpr size_t kTraceSlots = 512;
+struct TraceSlot {
+  uint16_t ordinal;
+  std::string name;
+};
+std::vector<TraceSlot> trace_slots_;
+std::mutex trace_mutex_;
+
+void TraceLog(size_t slot, cpu::ppc::PPCContext* context) {
+  const TraceSlot& entry = trace_slots_[slot];
+  XELOGI(
+      "B360 sysapp {:08X} -> xam {} ({:03X}) ({:08X}, {:08X}, {:08X}, "
+      "{:08X})",
+      uint32_t(context->r[12]), entry.name, entry.ordinal,
+      uint32_t(context->r[3]), uint32_t(context->r[4]), uint32_t(context->r[5]),
+      uint32_t(context->r[6]));
+}
+
+template <size_t... I>
+constexpr std::array<cpu::GuestFunction::ExternHandler, sizeof...(I)>
+MakeTraceHandlers(std::index_sequence<I...>) {
+  return {{[](cpu::ppc::PPCContext* context, KernelState*) {
+    TraceLog(I, context);
+  }...}};
+}
+const auto kTraceHandlers =
+    MakeTraceHandlers(std::make_index_sequence<kTraceSlots>());
+
+uint32_t TraceStub(uint16_t ordinal, uint32_t address) {
+  std::lock_guard<std::mutex> lock(trace_mutex_);
+  for (size_t i = 0; i < trace_slots_.size(); ++i) {
+    if (trace_slots_[i].ordinal == ordinal) {
+      return kTraceStubStart + uint32_t(i) * kTraceStubSize;
+    }
+  }
+  const size_t slot = trace_slots_.size();
+  const uint32_t stub = kTraceStubStart + uint32_t(slot) * kTraceStubSize;
+  if (slot >= kTraceSlots || stub + kTraceStubSize > kTraceStubEnd) {
+    return 0;
+  }
+  auto processor = kernel_state()->processor();
+  std::string name = fmt::format("{:03X}", ordinal);
+  if (auto hle = processor->export_resolver()->GetExportByOrdinal("xam.xex",
+                                                                  ordinal)) {
+    name = hle->name;
+  }
+  if (cvars::b360_xam_lle_trace_sysapps == "noxui" &&
+      (name.compare(0, 3, "Xui") == 0 || name.compare(0, 3, "XUI") == 0)) {
+    return 0;
+  }
+  auto memory = kernel_state()->memory();
+  if (auto heap = memory->LookupHeap(stub)) {
+    const uint32_t page = heap->page_size();
+    heap->Protect(stub & ~(page - 1), page,
+                  kMemoryProtectRead | kMemoryProtectWrite);
+    if (((stub + kTraceStubSize - 1) & ~(page - 1)) != (stub & ~(page - 1))) {
+      heap->Protect((stub + kTraceStubSize - 1) & ~(page - 1), page,
+                    kMemoryProtectRead | kMemoryProtectWrite);
+    }
+  }
+  auto p = memory->TranslateVirtual<uint8_t*>(stub);
+  const uint32_t words[9] = {
+      0x7D8802A6,                       // mflr r12
+      0x48000019,                       // bl +0x18 (log)
+      0x7D8803A6,                       // mtlr r12
+      0x3D600000 | (address >> 16),     // lis r11, hi
+      0x616B0000 | (address & 0xFFFF),  // ori r11, r11, lo
+      0x7D6903A6,                       // mtctr r11
+      0x4E800420,                       // bctr
+      0x44000042,                       // log: sc 2
+      0x4E800020,                       // blr
+  };
+  for (int i = 0; i < 9; ++i) {
+    xe::store_and_swap<uint32_t>(p + i * 4, words[i]);
+  }
+  cpu::Function* function = nullptr;
+  auto status = module_->xex_module()->DeclareFunction(stub + 0x1C, &function);
+  if (!function) {
+    return 0;
+  }
+  function->set_end_address(stub + 0x20);
+  function->set_name("b360_trace_" + name);
+  static_cast<cpu::GuestFunction*>(function)->SetupExtern(kTraceHandlers[slot],
+                                                          nullptr);
+  if (status == cpu::Symbol::Status::kNew) {
+    function->set_status(cpu::Symbol::Status::kDeclared);
+  }
+  trace_slots_.push_back({ordinal, name});
+  return stub;
+}
+
+}  // namespace
+
 uint32_t XamLleSysAppImport(uint32_t module_base, std::string_view bound_path,
                             uint16_t ordinal) {
   if (!cvars::b360_xam_lle_sysapps || !loaded_.load() || !module_) {
@@ -397,7 +507,12 @@ uint32_t XamLleSysAppImport(uint32_t module_base, std::string_view bound_path,
       return 0;
     }
   }
-  const uint32_t address = module_->GetProcAddressByOrdinal(ordinal);
+  uint32_t address = module_->GetProcAddressByOrdinal(ordinal);
+  if (address && !cvars::b360_xam_lle_trace_sysapps.empty()) {
+    if (uint32_t stub = TraceStub(ordinal, address)) {
+      address = stub;
+    }
+  }
   static std::atomic<uint32_t> logged{0};
   if (logged.fetch_add(1) < 4) {
     XELOGI("Basically360 xam: system app import {:03X} -> {:08X}", ordinal,

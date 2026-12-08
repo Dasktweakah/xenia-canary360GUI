@@ -524,9 +524,14 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state,
         // lookup checks the guest address) - without it every later
         // KeSetTimerEx was dropped and every later wait on it failed at once
         // (xam's task thread spun on that and never ran a periodic task).
-        if (cvars::b360_bind_guest_timers) {
-          timer->SetNativePointer(
-              kernel_state->memory()->HostToGuestVirtual(native_ptr), true);
+        // (Only timers in a module's own data, such as xam's task timer:
+        // binding the ones in pool memory too - xam's network stack's 200 ms
+        // timer, whose DPC then ran - stalled the dashboard's GPU.)
+        const uint32_t guest_ptr =
+            kernel_state->memory()->HostToGuestVirtual(native_ptr);
+        if (cvars::b360_bind_guest_timers && guest_ptr >= 0x80000000u &&
+            guest_ptr < 0xA0000000u) {
+          timer->SetNativePointer(guest_ptr, true);
         }
         result = timer;
       } break;

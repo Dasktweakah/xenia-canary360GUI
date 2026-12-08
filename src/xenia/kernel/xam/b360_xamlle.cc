@@ -13,6 +13,7 @@
 #include <chrono>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <mutex>
 #include <string>
@@ -400,6 +401,41 @@ uint32_t XamLleSysAppImport(uint32_t module_base, std::string_view bound_path,
   return address;
 }
 
+// Runs a real xam.xex export from inside a host handler with the calling
+// guest thread's own arguments (r3-r10 as they are; stack arguments copied to
+// a fresh frame below the caller's - as Processor::Execute pads the stack,
+// since guest code writes into its caller's frame).
+bool CallRealExport(cpu::ThreadState* thread_state, uint32_t address) {
+  cpu::ppc::PPCContext* context = thread_state->context();
+  auto memory = kernel_state()->memory();
+  const uint64_t old_r1 = context->r[1];
+  const uint64_t old_lr = context->lr;
+  constexpr uint32_t kPad = 64 + 112 + 0x80;
+  const uint32_t new_r1 = uint32_t(old_r1) - kPad;
+  // The caller's parameter area (stack arguments from the 9th on).
+  std::memcpy(memory->TranslateVirtual(new_r1 + 0x50),
+              memory->TranslateVirtual(uint32_t(old_r1) + 0x50), 0x40);
+  uint64_t saved[32];
+  std::memcpy(saved, context->r, sizeof(saved));
+  context->r[1] = new_r1;
+  const bool called =
+      kernel_state()->processor()->ExecuteRaw(thread_state, address);
+  context->r[1] = old_r1;
+  context->lr = old_lr;
+  // The callee keeps r13-r31 (the ABI's non-volatile registers).
+  static std::atomic<uint32_t> mismatches{0};
+  for (int i = 13; i < 32; ++i) {
+    if (context->r[i] != saved[i]) {
+      if (mismatches.fetch_add(1) < 8) {
+        XELOGW("Basically360 xam: {:08X} changed r{} ({:X} -> {:X})", address,
+               i, saved[i], context->r[i]);
+      }
+      context->r[i] = saved[i];
+    }
+  }
+  return called;
+}
+
 namespace {
 
 // Tracing the system apps' calls into the real xam.xex: each traced import
@@ -423,10 +459,7 @@ void TraceCall(size_t slot, cpu::ppc::PPCContext* context) {
   const uint32_t caller = uint32_t(context->lr);
   const uint32_t r3 = uint32_t(context->r[3]), r4 = uint32_t(context->r[4]),
                  r5 = uint32_t(context->r[5]), r6 = uint32_t(context->r[6]);
-  const uint64_t lr = context->lr;
-  kernel_state()->processor()->ExecuteRaw(thread->thread_state(),
-                                          entry.address);
-  context->lr = lr;
+  CallRealExport(thread->thread_state(), entry.address);
   XELOGI(
       "B360 sysapp {:08X} -> xam {} ({:03X}) ({:08X}, {:08X}, {:08X}, "
       "{:08X}) = {:08X}",
@@ -489,10 +522,7 @@ bool XamLleForward(uint16_t ordinal, uint32_t& result) {
   // The title's arguments are still in r3-r10 and on its stack (the HLE
   // export only read them), and r1 is its stack pointer at the call - so the
   // real export runs just as if the title had called it directly.
-  const uint64_t lr = context->lr;
-  const bool called =
-      kernel_state()->processor()->ExecuteRaw(thread_state, address);
-  context->lr = lr;
+  const bool called = CallRealExport(thread_state, address);
   if (!called) {
     return false;
   }

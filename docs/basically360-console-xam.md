@@ -110,6 +110,56 @@ hud.xex, which now loads once and stays.
 Missing: the profiles (real xam looks for STFS profile packages on the hard drive; Xenia keeps
 profiles its own way) and controller input to xam (it reads the controllers through the kernel).
 
+## Working (cloud copy, 8 Dec - builds 2c8dd9c ... cde86d8)
+
+One switch: `--b360_console_windows=true` turns on `b360_xam_lle`, `b360_xam_lle_forward`, the
+tested start-up calls (below) and the patch `816b7fb0=ret:0`. Put the console's system apps beside
+dash.xex as `$flash_<name>.xex` (hud, huduiskin, signin, vk, deviceselector, createprofile,
+gamerprofile) with the `$flash_*.xtt/.xttp` fonts.
+
+    816e6618!,8168b920!,816fed30!,816ff008!,81699df0:816fee80!,816ba650!,816c9ea0!,816a17b8!,
+    816a95a0!,8167ed90!,816c0698!,816a45f8!,816db788!,816f44d0!,81696808!,81696280!,81710d18!,
+    81778f68!,816bb468!,816bde90:1!,816e0400:815f4c04:815f4c18!,816cebd8!,~3000
+
+The console's own windows, each opened through the real xam.xex and drawn by its own app:
+
+- Sign In (signin.xex): lists Xenia's profiles ("DasTweaker - HDD"), A signs the profile in
+  (XamUserLogonEx stays on Xenia's xam, so the title sees it).
+- The Guide (hud.xex): the Guide button calls xam's own `XamShowGuideUI`; blades with LB/RB,
+  items with the D-pad.
+- The keyboard (vk.xex), message boxes, Create/Download Profile (createprofile.xex), the gamer
+  profile (gamerprofile.xex). The device selector picks the only device without a window, as the
+  console does.
+- The title's own requests (XamShowSigninUI, XamShowKeyboardUI, XamShowMessageBoxUI...) go
+  straight to these (`b360_xam_lle_forward`; checked in the dashboard's import thunks).
+
+What it took (each was a Xenia gap the real xam ran into):
+
+1. 0x80000000 and 0x90000000 shared one backing - vk.xex (0x917D0000) overwrote xam's code
+   (0x817D0000). With xam LLE the 4 KB xex range has its own memory (`b360_separate_xex4k`).
+2. A guest timer first used without KeInitializeTimerEx wasn't tied to its structure: every later
+   wait on xam's task timer failed at once and its periodic-task thread spun. Timers in module
+   data are now bound (`b360_bind_guest_timers`; pool timers aren't - xam's network timer's DPC
+   stalled the GPU).
+3. `DrvGetContentStorageNotification` was missing: xam's device task read an empty answer as an
+   arrival with no path and crashed. It now reports the hard drive once
+   (`\Device\Harddisk0\Partition1`, type 2), then "no more entries" (`b360_storage_arrival`).
+4. `ObInsertObject` was missing: every object xam made itself (its notification listeners) had
+   handle 0, so Sign In never heard XN_SYS_STORAGEDEVICESCHANGED and never looked for profiles.
+   It now gives them a handle; Ob(De)ReferenceObject leave them alone.
+5. xam code run outside one of its tasks asks "should this task stop?" (0x816B7FB0, a TLS read)
+   - patched to answer no.
+
+Testing tools: `--b360_test_input=ms:BUTTON,...` (scripted presses for player 1),
+`--b360_xam_lle_later` (calls after start, with `w=text`, `b=size`, `a=one|two` and 64-bit
+arguments), `--b360_xam_lle_hooks=app@address` (log entries to system-app or xam routines),
+`--b360_dump_threads=ms` (every guest thread's stack), `--b360_log_xam_waits`.
+
+Still missing: profile data inside xam's windows (gamerpics, the gamer profile's numbers - xam
+reads them from STFS profile packages, Xenia keeps profiles as folders); the backdrop is still
+opaque black from xam, drawn at 60% (`b360_xam_overlay_backdrop`); `0x816BDE90` returns
+8007000E because app 1 (xlivebase, Xbox Live) doesn't start - left that way on purpose.
+
 ## Next steps
 
 1. Full DllMain: find what the worker that ran the file task (secexp.xex, xstudio.xex,

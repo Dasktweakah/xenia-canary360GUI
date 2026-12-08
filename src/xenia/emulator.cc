@@ -1621,6 +1621,10 @@ X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
   // Allow xam to request module loads.
   auto xam = kernel_state()->GetKernelModule<kernel::xam::XamModule>("xam.xex");
 
+  // Basically360: the console's own xam.xex (--b360_xam_lle) loaded before
+  // the title, so the title's imports of its system screens can point at it.
+  kernel::xam::b360::LoadXamLle();
+
   XELOGI("Loading module {}", module_path);
   auto module = kernel_state_->LoadUserModule(module_path);
   if (!module) {

@@ -28,6 +28,16 @@ namespace b360 {
 // main thread starts. Returns whether xam.xex is loaded.
 bool StartXamLle();
 
+// Just the loading part of StartXamLle (it calls this itself when needed):
+// called before the title's module loads, so the title's imports can be
+// pointed at the real xam.xex (b360_xam_lle_forward).
+bool LoadXamLle();
+
+// With --b360_xam_lle_forward: the real xam.xex's export for an ordinal the
+// title imports, when it's in b360_xam_lle_forward_ordinals (its system
+// screens); 0 otherwise.
+uint32_t XamLleTitleImport(uint16_t ordinal);
+
 // Whether the real xam.xex is loaded (StartXamLle succeeded).
 bool XamLleLoaded();
 
@@ -42,23 +52,11 @@ bool XamLleCallerIsSystem();
 // such export).
 uint32_t XamLleExport(uint16_t ordinal);
 
-// With --b360_xam_lle_forward: calls the real xam.xex's export for the ordinal
-// with the calling title thread's own arguments (from inside Xenia's HLE
-// export of it), storing its result. False (nothing called) when forwarding
-// is off, xam.xex isn't loaded, or it has no such export.
-bool XamLleForward(uint16_t ordinal, uint32_t& result);
-
 // For a system app's xam import (a module bound to \Device\Flash\ or loaded
 // as $flash_<name>, between 0x90000000 and the dashboard): the real xam.xex's
 // export for the ordinal, so hud.xex, signin.xex... run against the console's
 // own xam. 0 when the import stays on Xenia's xam (not such a module,
 // b360_xam_lle off, or the ordinal listed in b360_xam_lle_hle_imports).
-// With --b360_xam_lle_trace_sysapps: a host extern handler (a
-// cpu::GuestFunction::ExternHandler) for a system app's import of a real xam
-// export, which logs each call and runs the export; nullptr when tracing is
-// off (the import then branches straight to the export).
-void* XamLleTraceHandler(uint16_t ordinal, uint32_t address);
-
 uint32_t XamLleSysAppImport(uint32_t module_base, std::string_view bound_path,
                             uint16_t ordinal);
 

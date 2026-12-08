@@ -10,6 +10,8 @@
 #include "xenia/kernel/xboxkrnl/xboxkrnl_video.h"
 
 #include <atomic>
+#include <cstring>
+#include <mutex>
 
 #include "xenia/base/logging.h"
 #include "xenia/emulator.h"
@@ -365,12 +367,66 @@ void VdEnableRingBufferRPtrWriteBack_entry(lpvoid_t ptr,
 }
 DECLARE_XBOXKRNL_EXPORT1(VdEnableRingBufferRPtrWriteBack, kVideo, kImplemented);
 
+// Basically360: the system command buffer - how the console's xam.xex (run for
+// its system screens) draws over the title. xam hands its frame over with
+// VdSetSystemCommandBuffer (0x94 bytes: +0x00 its command buffer, +0x04 its
+// length in dwords, +0x08 its surface (base, format, ..., width, height) and
+// two 0x38-byte blocks); the title's Direct3D fetches it every frame with
+// VdGetSystemCommandBuffer and passes it to VdSwap, which runs xam's commands
+// in the title's frame; VdQuerySystemCommandBuffer tells xam when that's been
+// done and it can draw its next frame.
+namespace {
+std::mutex system_cb_mutex_;
+uint8_t system_cb_[0x94] = {};
+bool system_cb_set_ = false;
+std::atomic<bool> system_cb_pending_{false};
+std::atomic<uint32_t> system_cb_count_{0};
+}  // namespace
+
 void VdGetSystemCommandBuffer_entry(lpunknown_t p0_ptr, lpunknown_t p1_ptr) {
+  {
+    std::lock_guard<std::mutex> lock(system_cb_mutex_);
+    if (system_cb_set_) {
+      std::memcpy(p0_ptr.as<uint8_t*>(), system_cb_, sizeof(system_cb_));
+      xe::store_and_swap<uint32_t>(p1_ptr, 0xBEEF0001);
+      return;
+    }
+  }
   p0_ptr.Zero(0x94);
   xe::store_and_swap<uint32_t>(p0_ptr, 0xBEEF0000);
   xe::store_and_swap<uint32_t>(p1_ptr, 0xBEEF0001);
 }
 DECLARE_XBOXKRNL_EXPORT1(VdGetSystemCommandBuffer, kVideo, kStub);
+
+void VdSetSystemCommandBuffer_entry(lpvoid_t block_ptr) {
+  if (!block_ptr) {
+    return;
+  }
+  {
+    std::lock_guard<std::mutex> lock(system_cb_mutex_);
+    std::memcpy(system_cb_, block_ptr.as<uint8_t*>(), sizeof(system_cb_));
+    system_cb_set_ = true;
+  }
+  system_cb_pending_.store(true);
+  const uint32_t n = system_cb_count_.fetch_add(1);
+  if (n < 8 || (n % 600) == 0) {
+    auto w = [&](uint32_t o) {
+      return xe::load_and_swap<uint32_t>(block_ptr.as<uint8_t*>() + o);
+    };
+    XELOGI(
+        "VdSetSystemCommandBuffer #{}: commands {:08X} ({} dwords), surface "
+        "{:08X} format {:X} param {:08X} size {}x{}, blocks {} {}",
+        n, w(0x00), w(0x04), w(0x08), w(0x0C), w(0x10), w(0x14), w(0x18),
+        w(0x1C), w(0x90));
+  }
+}
+DECLARE_XBOXKRNL_EXPORT1(VdSetSystemCommandBuffer, kVideo, kImplemented);
+
+dword_result_t VdQuerySystemCommandBuffer_entry(dword_t unk) {
+  // TRUE when xam's last frame has gone into a title frame (or there was none).
+  return system_cb_pending_.load() ? 0 : 1;
+}
+DECLARE_XBOXKRNL_EXPORT1(VdQuerySystemCommandBuffer, kVideo, kImplemented);
 
 void VdSetSystemCommandBufferGpuIdentifierAddress_entry(lpunknown_t unk) {
   // r3 = 0x2B10(d3d?) + 8
@@ -561,6 +617,21 @@ void VdSwap_entry(
 
   uint32_t offset = 0;
   auto dwords = buffer_ptr.as_array<uint32_t>();
+
+  // Basically360: xam's system screens (the system command buffer it handed
+  // over, as the title's Direct3D passes it here) - its commands run first, in
+  // this frame, before the frontbuffer's fetch constant is written.
+  if (unk3 && system_cb_pending_.load()) {
+    const uint32_t commands = xe::load_and_swap<uint32_t>(unk3.as<uint8_t*>());
+    const uint32_t length =
+        xe::load_and_swap<uint32_t>(unk3.as<uint8_t*>() + 4) & 0xFFFFF;
+    if (commands && commands != 0xBEEF0000 && length) {
+      dwords[offset++] = xenos::MakePacketType3(xenos::PM4_INDIRECT_BUFFER, 2);
+      dwords[offset++] = commands;
+      dwords[offset++] = length;
+    }
+    system_cb_pending_.store(false);
+  }
 
   // Write in the GPU texture fetch.
   dwords[offset++] =

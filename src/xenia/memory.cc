@@ -51,6 +51,8 @@ DEFINE_int32(scribble_heap_value, 0,
              "Valid range: [1-255]",
              "Memory");
 
+DECLARE_bool(b360_xam_lle);
+
 namespace xe {
 uint32_t get_page_count(uint32_t value, uint32_t page_size) {
   return xe::round_up(value, page_size) / page_size;
@@ -364,11 +366,21 @@ int Memory::MapViews(uint8_t* mapping_base) {
   // side if system allocation granularity is bigger than 4 KB.
   uint64_t granularity_mask = ~uint64_t(system_allocation_granularity_ - 1);
   for (size_t n = 0; n < xe::countof(map_info); n++) {
+    uint64_t target_address = map_info[n].target_address;
+    // Basically360: with the console's own xam.xex (0x815F0000-0x81C00000)
+    // and its system apps (vk.xex at 0x917D0000, deviceselector.xex at
+    // 0x916D0000...) loaded together, the 4 KB-page xex range gets its own
+    // backing - else 0x9xxxxxxx is the same memory as 0x8xxxxxxx, and loading
+    // the keyboard overwrote xam's code. (The backing file's 0x90000000-
+    // 0x9FFFFFFF is otherwise unused.)
+    if (cvars::b360_xam_lle &&
+        map_info[n].virtual_address_start == 0x90000000) {
+      target_address = 0x0000000090000000ull;
+    }
     views_.all_views[n] = reinterpret_cast<uint8_t*>(xe::memory::MapFileView(
         mapping_, mapping_base + map_info[n].virtual_address_start,
         map_info[n].virtual_address_end - map_info[n].virtual_address_start + 1,
-        xe::memory::PageAccess::kReadWrite,
-        map_info[n].target_address & granularity_mask));
+        xe::memory::PageAccess::kReadWrite, target_address & granularity_mask));
     if (!views_.all_views[n]) {
       // Failed, so bail and try again.
       UnmapViews();

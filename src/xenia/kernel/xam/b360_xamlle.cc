@@ -34,6 +34,8 @@
 #include "xenia/cpu/processor.h"
 #include "xenia/cpu/xex_module.h"
 #include "xenia/emulator.h"
+#include "xenia/hid/input.h"
+#include "xenia/hid/input_system.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
@@ -703,6 +705,45 @@ void XamLleGuideButton(uint32_t user_index) {
   });
 }
 
+namespace {
+// The Guide button, watched on the host (the dashboard and xam read keystrokes,
+// which have no Guide key): each press opens the console's own Guide.
+void StartGuideWatch() {
+  if (!cvars::b360_xam_lle_guide) {
+    return;
+  }
+  std::thread([]() {
+    bool down[4] = {};
+    for (;;) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(30));
+      auto input_system = kernel_state()->emulator()->input_system();
+      if (!input_system) {
+        continue;
+      }
+      for (uint32_t user = 0; user < 4; ++user) {
+        hid::X_INPUT_STATE state = {};
+        uint16_t buttons = 0;
+        {
+          auto lock = input_system->lock();
+          if (input_system->GetState(user, hid::X_INPUT_FLAG_GAMEPAD, &state) ==
+              X_ERROR_SUCCESS) {
+            buttons = state.gamepad.buttons;
+          }
+        }
+        if (user == 0) {
+          buttons |= XamLleTestButtons();
+        }
+        const bool now_down = (buttons & 0x0400) != 0;
+        if (now_down && !down[user]) {
+          XamLleGuideButton(user);
+        }
+        down[user] = now_down;
+      }
+    }
+  }).detach();
+}
+}  // namespace
+
 bool StartXamLle() {
   static std::atomic<bool> started{false};
   if (!cvars::b360_xam_lle || started.exchange(true)) {
@@ -713,6 +754,7 @@ bool StartXamLle() {
   }
   TestInputStart();
   StartThreadDumps();
+  StartGuideWatch();
 
   // xam's \SystemRoot (huduiskin.xex, signin.xex...): the dashboard's folder,
   // as Xenia links it after the launch - needed now, before the title runs.

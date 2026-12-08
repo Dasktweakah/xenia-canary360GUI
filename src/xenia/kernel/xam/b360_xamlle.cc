@@ -801,10 +801,11 @@ void XamLleHookModule(cpu::XexModule* module) {
   }
   const uint32_t base = module->base_address();
   const uint32_t size = module->image_size();
-  if (base < 0x90000000u || base >= 0x92000000u || !size) {
+  const std::string app = AppName(module->name());
+  const bool is_xam = base == 0x815F0000u && app == "xam";
+  if ((base < 0x90000000u || base >= 0x92000000u || !size) && !is_xam) {
     return;
   }
-  const std::string app = AppName(module->name());
   std::vector<uint32_t> wanted;
   for (auto& item : xe::utf8::split(cvars::b360_xam_lle_hooks, ",")) {
     auto at = item.find('@');
@@ -827,11 +828,13 @@ void XamLleHookModule(cpu::XexModule* module) {
   auto word = [&](uint32_t a) {
     return xe::load_and_swap<uint32_t>(memory->TranslateVirtual<uint8_t*>(a));
   };
-  // The stubs' room: the zeros after the last import thunk (sc 2 / blr / nop).
+  // The stubs' room: the zeros after the last import thunk (Xenia writes
+  // each as sc 2 / blr / nop / nop).
   uint32_t room = 0, room_end = 0;
-  for (uint32_t a = base + 12; a + 4 <= base + size; a += 4) {
+  for (uint32_t a = base + 16; a + 4 <= base + size; a += 4) {
     if (word(a) == 0 && word(a - 4) == 0x60000000 &&
-        word(a - 8) == 0x4E800020 && word(a - 12) == 0x44000042) {
+        word(a - 8) == 0x60000000 && word(a - 12) == 0x4E800020 &&
+        word(a - 16) == 0x44000042) {
       uint32_t e = a;
       while (e + 4 <= base + size && word(e) == 0) {
         e += 4;
@@ -843,6 +846,11 @@ void XamLleHookModule(cpu::XexModule* module) {
     }
   }
   room = (room + 0x1F) & ~0xFu;
+  if (is_xam) {
+    // xam.xex's last code page's padding, above the trace stubs.
+    room = 0x81A7C000u;
+    room_end = 0x81A80000u;
+  }
   if (!room || room_end <= room) {
     XELOGW("Basically360 hooks: no room for stubs in {}", app);
     return;

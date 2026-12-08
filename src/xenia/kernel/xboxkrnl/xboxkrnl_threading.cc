@@ -21,6 +21,11 @@
 #include "xenia/kernel/xtimer.h"
 #include "xenia/xbox.h"
 
+DEFINE_bool(b360_log_xam_waits, false,
+            "Basically360 (diagnostics): log the console's xam.xex's "
+            "KeWaitForMultipleObjects calls (objects, states, result).",
+            "Kernel");
+
 namespace xe {
 namespace kernel {
 namespace xboxkrnl {
@@ -1068,9 +1073,31 @@ dword_result_t KeWaitForMultipleObjects_entry(
     }
   }
   uint64_t timeout = timeout_ptr ? static_cast<uint64_t>(*timeout_ptr) : 0u;
+  // Basically360 (diagnostics): the console's xam.xex's waits.
+  const uint32_t b360_lr =
+      cvars::b360_log_xam_waits
+          ? uint32_t(XThread::GetCurrentThread()->thread_state()->context()->lr)
+          : 0;
+  const bool b360_log = b360_lr >= 0x815F0000u && b360_lr < 0x81C00000u;
+  if (b360_log) {
+    std::string list;
+    for (uint32_t n = 0; n < count; n++) {
+      auto h =
+          kernel_memory()->TranslateVirtual<X_DISPATCH_HEADER*>(objects_ptr[n]);
+      list += fmt::format(" {:08X}(t{} s{} h{:08X})", uint32_t(objects_ptr[n]),
+                          uint32_t(h->type), int32_t(h->signal_state),
+                          objects[n]->handle());
+    }
+    XELOGI("B360 wait from {:08X}: {} objects, type {}, timeout {}:{}", b360_lr,
+           uint32_t(count), uint32_t(wait_type),
+           timeout_ptr ? int64_t(timeout) : -1, list);
+  }
   X_STATUS result = XObject::WaitMultiple(
       uint32_t(count), reinterpret_cast<XObject**>(&objects[0]), wait_type,
       wait_reason, processor_mode, alertable, timeout_ptr ? &timeout : nullptr);
+  if (b360_log) {
+    XELOGI("B360 wait from {:08X} returned {:08X}", b360_lr, result);
+  }
   if (alertable) {
     if (result == X_STATUS_USER_APC) {
       xeProcessUserApcs(nullptr);

@@ -10,6 +10,7 @@
 #define XENIA_KERNEL_XAM_B360_XAMLLE_H_
 
 #include <cstdint>
+#include <string_view>
 
 namespace xe {
 namespace kernel {
@@ -33,6 +34,14 @@ bool XamLleLoaded();
 // The real xam.xex's own export for an ordinal (0 if it isn't loaded or has no
 // such export).
 uint32_t XamLleExport(uint16_t ordinal);
+
+// For a system app's xam import (a module bound to \Device\Flash\ and loaded
+// between 0x90000000 and the dashboard): the real xam.xex's export for the
+// ordinal, so hud.xex, signin.xex... run against the console's own xam. 0 when
+// the import stays on Xenia's xam (not such a module, b360_xam_lle off, or the
+// ordinal listed in b360_xam_lle_hle_imports).
+uint32_t XamLleSysAppImport(uint32_t module_base, std::string_view bound_path,
+                            uint16_t ordinal);
 
 }  // namespace b360
 }  // namespace xam

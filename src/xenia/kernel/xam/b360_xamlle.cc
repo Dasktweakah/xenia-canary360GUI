@@ -11,6 +11,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -45,6 +46,17 @@ DEFINE_string(
     "\"@address\" logs the word there); a result below 0 (32-bit) stops "
     "the rest unless the address is followed by '!'.",
     "Kernel");
+DEFINE_bool(b360_xam_lle_sysapps, true,
+            "Basically360: with b360_xam_lle, the console's system apps "
+            "(hud.xex, signin.xex... - bound to \\Device\\Flash\\ and "
+            "loaded below the dashboard) get the real xam.xex's own exports "
+            "for their xam imports instead of Xenia's (except the ordinals in "
+            "b360_xam_lle_hle_imports).",
+            "Kernel");
+DEFINE_string(b360_xam_lle_hle_imports, "",
+              "Basically360: xam ordinals (hex, comma-separated) the system "
+              "apps keep on Xenia's own xam even with b360_xam_lle_sysapps.",
+              "Kernel");
 DEFINE_string(b360_xam_lle_patches, "",
               "Basically360: words written into the loaded xam.xex before the "
               "calls - \"address=word\" (hex), or \"address=ret:value\" for "
@@ -226,6 +238,46 @@ bool XamLleLoaded() { return loaded_.load(); }
 uint32_t XamLleExport(uint16_t ordinal) {
   if (!loaded_.load() || !module_) {
     return 0;
+  }
+  return module_->GetProcAddressByOrdinal(ordinal);
+}
+
+uint32_t XamLleSysAppImport(uint32_t module_base, std::string_view bound_path,
+                            uint16_t ordinal) {
+  if (!cvars::b360_xam_lle_sysapps || !loaded_.load() || !module_) {
+    return 0;
+  }
+  // The console's system apps live from 0x90000000 up to the dashboard
+  // (0x92000000), and are bound to the flash device.
+  if (module_base < 0x90000000u || module_base >= 0x92000000u) {
+    return 0;
+  }
+  static const std::string_view kFlash = "\\device\\flash\\";
+  if (bound_path.size() < kFlash.size() ||
+      utf8::lower_ascii(bound_path.substr(0, kFlash.size())) != kFlash) {
+    return 0;
+  }
+  static const std::vector<uint16_t> keep = [] {
+    std::vector<uint16_t> list;
+    std::string rest = cvars::b360_xam_lle_hle_imports;
+    size_t start = 0;
+    while (start <= rest.size()) {
+      size_t end = rest.find(',', start);
+      if (end == std::string::npos) {
+        end = rest.size();
+      }
+      auto item = rest.substr(start, end - start);
+      if (!item.empty()) {
+        list.push_back(uint16_t(std::strtoul(item.c_str(), nullptr, 16)));
+      }
+      start = end + 1;
+    }
+    return list;
+  }();
+  for (auto k : keep) {
+    if (k == ordinal) {
+      return 0;
+    }
   }
   return module_->GetProcAddressByOrdinal(ordinal);
 }

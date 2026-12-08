@@ -25,6 +25,7 @@
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
+#include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xmodule.h"
 
 #include "third_party/crypto/TinySHA1.hpp"
@@ -1257,6 +1258,18 @@ bool XexModule::SetupLibraryImports(const std::string_view name,
 
   auto base_name = utf8::find_base_name_from_guest_path(name);
 
+  // Basically360: a console system app (hud.xex, signin.xex...) importing xam
+  // gets the real xam.xex's exports when that is loaded (b360_xam_lle).
+  std::string sysapp_bound_path;
+  if (kernel_resolver && utf8::lower_ascii(base_name) == "xam.xex" &&
+      kernel::xam::b360::XamLleLoaded()) {
+    xex2_opt_bound_path* bound_path = nullptr;
+    if (GetOptHeader(XEX_HEADER_BOUNDING_PATH, &bound_path) && bound_path) {
+      sysapp_bound_path = std::string(bound_path->path);
+    }
+  }
+  uint32_t sysapp_imports = 0;
+
   ImportLibrary library_info;
   library_info.name = base_name;
   library_info.id = library->id;
@@ -1279,7 +1292,16 @@ bool XexModule::SetupLibraryImports(const std::string_view name,
     Export* kernel_export = nullptr;
     uint32_t user_export_addr = 0;
 
-    if (kernel_resolver) {
+    if (!sysapp_bound_path.empty()) {
+      user_export_addr = kernel::xam::b360::XamLleSysAppImport(
+          base_address_, sysapp_bound_path, ordinal);
+      if (user_export_addr) {
+        sysapp_imports++;
+      }
+    }
+    if (user_export_addr) {
+      // Resolved against the real xam above.
+    } else if (kernel_resolver) {
       kernel_export = kernel_resolver->GetExportByOrdinal(name, ordinal);
     } else if (user_module) {
       user_export_addr = user_module->GetProcAddressByOrdinal(ordinal);
@@ -1419,6 +1441,11 @@ bool XexModule::SetupLibraryImports(const std::string_view name,
       // Bad.
       assert_always();
     }
+  }
+
+  if (sysapp_imports) {
+    XELOGI("Basically360: {} - {} of {} xam imports go to the real xam.xex",
+           name_, sysapp_imports, library->count / 2);
   }
 
   import_libs_.push_back(library_info);

@@ -418,6 +418,25 @@ void VdSetSystemCommandBuffer_entry(lpvoid_t block_ptr) {
         "{:08X} format {:X} param {:08X} size {}x{}, blocks {} {}",
         n, w(0x00), w(0x04), w(0x08), w(0x0C), w(0x10), w(0x14), w(0x18),
         w(0x1C), w(0x90));
+    // The whole block, and (for a few frames) xam's commands, to work out how
+    // the console puts xam's picture on screen.
+    std::string block;
+    for (uint32_t o = 0; o < 0x94; o += 4) {
+      block += fmt::format("{}{:08X}", o ? " " : "", w(o));
+    }
+    XELOGI("VdSetSystemCommandBuffer #{} block: {}", n, block);
+    if (n == 1 || n == 4) {
+      const uint32_t length = w(0x04) & 0xFFFFF;
+      auto commands = kernel_memory()->TranslatePhysical<uint8_t*>(w(0x00));
+      for (uint32_t i = 0; i < length && i < 4096; i += 8) {
+        std::string line;
+        for (uint32_t j = i; j < i + 8 && j < length; ++j) {
+          line += fmt::format(" {:08X}",
+                              xe::load_and_swap<uint32_t>(commands + j * 4));
+        }
+        XELOGI("VdSystemCommands #{} +{:04X}:{}", n, i, line);
+      }
+    }
   }
 }
 DECLARE_XBOXKRNL_EXPORT1(VdSetSystemCommandBuffer, kVideo, kImplemented);
@@ -629,6 +648,15 @@ void VdSwap_entry(
       dwords[offset++] = xenos::MakePacketType3(xenos::PM4_INDIRECT_BUFFER, 2);
       dwords[offset++] = commands;
       dwords[offset++] = length;
+      static std::atomic<uint32_t> logged{0};
+      if (logged.fetch_add(1) < 4) {
+        XELOGI(
+            "VdSwap: xam's commands {:08X} ({} dwords) run in the frame for "
+            "frontbuffer {:08X} ({}x{}, format {}), unk4 {:08X}",
+            commands, length, frontbuffer_physical_address, uint32_t(*width),
+            uint32_t(*height), uint32_t(texture_format_ptr.value()),
+            unk4 ? xe::load_and_swap<uint32_t>(unk4.as<uint8_t*>()) : 0);
+      }
     }
     system_cb_pending_.store(false);
   }

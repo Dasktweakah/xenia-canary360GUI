@@ -134,9 +134,11 @@ DEFINE_string(b360_xam_lle_later, "",
               "w=text (a pointer to that text, UTF-16) or b=size (a pointer "
               "to that many zero bytes).",
               "Kernel");
-DEFINE_bool(b360_xam_lle_guide, true,
-            "Basically360: with b360_xam_lle, the Guide button opens the "
-            "console's own Guide (xam.xex's XamShowGuideUI).",
+DEFINE_bool(b360_xam_lle_guide, false,
+            "Basically360: with b360_xam_lle, also call xam.xex's "
+            "XamShowGuideUI when the Guide button goes down. Off: xam's HUD "
+            "reads the Guide button itself (seen on Chris's PC, 8 Dec), and "
+            "both together could open and close it at once.",
             "Kernel");
 DEFINE_string(b360_dump_threads, "",
               "Basically360 (diagnostics): times (ms after the console's xam "

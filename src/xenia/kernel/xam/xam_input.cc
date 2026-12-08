@@ -192,7 +192,11 @@ dword_result_t XamInputGetState_entry(dword_t user_index, dword_t flags,
   }
 
   if (input_state && result == X_ERROR_SUCCESS) {
-    if (uint16_t held = held_from_guide[user_index].load()) {
+    // (Not for the console's own xam.xex and its system apps: the title,
+    // shut out while the console's Guide is up, keeps marking everything
+    // "held" - masking it here hid B from the Guide.)
+    uint16_t held = system_caller ? 0 : held_from_guide[user_index].load();
+    if (held) {
       const uint16_t now_down = input_state->gamepad.buttons;
       held &= now_down;  // let go since: the game may have it again
       held_from_guide[user_index] = held;

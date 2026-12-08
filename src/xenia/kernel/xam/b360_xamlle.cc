@@ -16,6 +16,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <filesystem>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -118,6 +119,17 @@ DEFINE_string(b360_xam_lle_hooks, "",
               "comma-separated, e.g. signin@901183e0,hud@913f0000). Each "
               "routine must start with mflr r12.",
               "Kernel");
+DEFINE_string(b360_xam_lle_later, "",
+              "Basically360 (testing): like b360_xam_lle_calls, but run on "
+              "their own thread once the title has started, without holding "
+              "it up (\"~ms\" waits between them). Arguments may also be "
+              "w=text (a pointer to that text, UTF-16) or b=size (a pointer "
+              "to that many zero bytes).",
+              "Kernel");
+DEFINE_bool(b360_xam_lle_guide, true,
+            "Basically360: with b360_xam_lle, the Guide button opens the "
+            "console's own Guide (xam.xex's XamShowGuideUI).",
+            "Kernel");
 DEFINE_string(b360_dump_threads, "",
               "Basically360 (diagnostics): times (ms after the console's xam "
               "starts, comma-separated) at which every guest thread's place "
@@ -269,10 +281,10 @@ void ApplyHleExports() {
 }
 
 // The calls, on a system-process thread.
-int RunCalls() {
+int RunCalls(const std::string& list) {
   auto thread = XThread::GetCurrentThread();
   auto processor = kernel_state()->processor();
-  for (auto& item : xe::utf8::split(cvars::b360_xam_lle_calls, ",")) {
+  for (auto& item : xe::utf8::split(list, ",")) {
     auto spec = Trim(item);
     bool keep_going = false;
     if (!spec.empty() && spec.back() == '!') {
@@ -322,9 +334,29 @@ int RunCalls() {
     std::vector<uint64_t> args;
     for (size_t i = 1; i < parts.size(); ++i) {
       uint32_t a = 0;
-      if (Trim(parts[i]) == "h") {
+      const auto part = Trim(parts[i]);
+      if (part == "h") {
         // xam's own module handle (as its DllMain gets it).
         a = module_->hmodule_ptr();
+      } else if (part.size() >= 2 && part[1] == '=' &&
+                 (part[0] == 'w' || part[0] == 'b')) {
+        // w=text: a UTF-16 (big-endian) copy of the text; b=size: zeros.
+        auto memory = kernel_state()->memory();
+        if (part[0] == 'w') {
+          const std::u16string text = xe::to_utf16(std::string(part.substr(2)));
+          a = memory->SystemHeapAlloc(uint32_t(text.size() + 1) * 2);
+          auto p = memory->TranslateVirtual<uint8_t*>(a);
+          for (size_t k = 0; k <= text.size(); ++k) {
+            xe::store_and_swap<uint16_t>(p + k * 2,
+                                         k < text.size() ? text[k] : 0);
+          }
+        } else {
+          uint32_t size = 0;
+          ParseHex(part.substr(2), &size);
+          size = std::max<uint32_t>(size, 4);
+          a = memory->SystemHeapAlloc(size);
+          std::memset(memory->TranslateVirtual<uint8_t*>(a), 0, size);
+        }
       } else {
         ParseHex(parts[i], &a);
       }
@@ -628,6 +660,49 @@ bool LoadXamLle() {
   return true;
 }
 
+namespace {
+// Guest code run on a new system-process thread (never from a host handler).
+void RunGuestAsync(const char* name, std::function<void()> work) {
+  auto thread = object_ref<XHostThread>(new XHostThread(
+      kernel_state(), 256 * 1024, 0,
+      [work]() {
+        XThread::GetCurrentThread()->set_can_debugger_suspend(true);
+        work();
+        return 0;
+      },
+      kernel_state()->GetSystemProcess()));
+  thread->set_name(name);
+  thread->Create();
+}
+}  // namespace
+
+void XamLleGuideButton(uint32_t user_index) {
+  if (!cvars::b360_xam_lle_guide || !loaded_.load() || !module_) {
+    return;
+  }
+  // Not while one is still opening.
+  static std::atomic<int64_t> last{0};
+  const int64_t now = std::chrono::duration_cast<std::chrono::milliseconds>(
+                          std::chrono::steady_clock::now().time_since_epoch())
+                          .count();
+  if (now - last.load() < 700) {
+    return;
+  }
+  last = now;
+  const uint32_t show_guide = module_->GetProcAddressByOrdinal(0x304);
+  if (!show_guide) {
+    return;
+  }
+  XELOGI("Basically360 xam: Guide button (player {}) - XamShowGuideUI",
+         user_index + 1);
+  RunGuestAsync("Basically360 Guide", [show_guide, user_index] {
+    uint64_t args[1] = {user_index};
+    uint64_t r = kernel_state()->processor()->Execute(
+        XThread::GetCurrentThread()->thread_state(), show_guide, args, 1);
+    XELOGI("Basically360 xam: XamShowGuideUI returned {:08X}", uint32_t(r));
+  });
+}
+
 bool StartXamLle() {
   static std::atomic<bool> started{false};
   if (!cvars::b360_xam_lle || started.exchange(true)) {
@@ -662,7 +737,7 @@ bool StartXamLle() {
         kernel_state(), 256 * 1024, 0,
         [done]() {
           XThread::GetCurrentThread()->set_can_debugger_suspend(true);
-          RunCalls();
+          RunCalls(cvars::b360_xam_lle_calls);
           XELOGI("Basically360 xam: calls done");
           done->store(true);
           return 0;
@@ -684,6 +759,10 @@ bool StartXamLle() {
           "Basically360 xam: the calls are still running after 60 s - the "
           "title starts anyway");
     }
+  }
+  if (!cvars::b360_xam_lle_later.empty()) {
+    RunGuestAsync("Basically360 xam later",
+                  [] { RunCalls(cvars::b360_xam_lle_later); });
   }
   return true;
 }

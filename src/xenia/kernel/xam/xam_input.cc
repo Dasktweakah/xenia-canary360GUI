@@ -138,6 +138,17 @@ dword_result_t XamInputGetState_entry(dword_t user_index, dword_t flags,
   // anew (Minecraft Store: A on a Marketplace window chose the pack again,
   // and the window came back, over and over).
   static std::atomic<uint16_t> held_from_guide[XUserMaxUserCount] = {};
+  // Basically360: the Guide button opens the console's own Guide (with the
+  // real xam.xex loaded) - seen here, on any controller read.
+  static std::atomic<bool> guide_down[XUserMaxUserCount] = {};
+  auto observe_guide = [&](uint16_t buttons) {
+    const bool down = (buttons & 0x0400) != 0;
+    if (down && !guide_down[user_index].exchange(true)) {
+      b360::XamLleGuideButton(user_index);
+    } else if (!down) {
+      guide_down[user_index] = false;
+    }
+  };
   // (Basically360: the console's own xam.xex and its system apps read the
   // controllers through here too - they always get them, and while one of
   // their screens is up the title doesn't.)
@@ -151,6 +162,10 @@ dword_result_t XamInputGetState_entry(dword_t user_index, dword_t flags,
     X_RESULT r = input_system->GetState(
         user_index, !flags ? X_INPUT_FLAG::X_INPUT_FLAG_GAMEPAD : flags,
         &discarded_state);
+    if (r == X_ERROR_SUCCESS) {
+      observe_guide(discarded_state.gamepad.buttons |
+                    (user_index == 0 ? b360::XamLleTestButtons() : 0));
+    }
     held_from_guide[user_index] = 0xFFFF;  // (everything, until seen let go)
     return r;
   }
@@ -191,6 +206,7 @@ dword_result_t XamInputGetState_entry(dword_t user_index, dword_t flags,
   }
 
   if (input_state && result == X_ERROR_SUCCESS) {
+    observe_guide(input_state->gamepad.buttons);
     if (uint16_t held = held_from_guide[user_index].load()) {
       const uint16_t now_down = input_state->gamepad.buttons;
       held &= now_down;  // let go since: the game may have it again

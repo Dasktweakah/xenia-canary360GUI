@@ -68,6 +68,10 @@ uint32_t XamLleSysAppImport(uint32_t module_base, std::string_view bound_path,
 // is logged. Called by the loader for every module.
 void XamLleHookModule(cpu::XexModule* module);
 
+// With --b360_xam_lle_guide: the Guide button was pressed on a controller -
+// opens the console's own Guide (on its own thread).
+void XamLleGuideButton(uint32_t user_index);
+
 // --b360_test_input: scripted presses for player 1 (testing without a
 // controller). Whether any are set; the next keystroke (KEYDOWN, then its
 // KEYUP on the following call) if one is due; the buttons held right now.

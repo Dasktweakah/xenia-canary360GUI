@@ -250,7 +250,16 @@ dword_result_t XamInputGetKeystrokeEx_entry(
     return X_ERROR_SUCCESS;
   }
 
-  if (!system_caller && (b360::GuideOpen() || b360::XamLleUiActive())) {
+  // One of the console's own screens up (its Guide...): the title gets nothing
+  // and leaves the keys where they are, for xam - it reads them from the same
+  // queue (Chris, 9 Dec: the dashboard, polling alongside the HUD, drained
+  // them, and the Guide took two or three presses, then none).
+  if (!system_caller && b360::XamLleUiActive()) {
+    keystroke.Zero();
+    return X_ERROR_EMPTY;
+  }
+
+  if (!system_caller && b360::GuideOpen()) {
     // Read and dropped, so the Guide's presses don't reach the game once it's
     // closed.
     auto input_system = kernel_state()->emulator()->input_system();

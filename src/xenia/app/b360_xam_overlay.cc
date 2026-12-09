@@ -55,12 +55,14 @@ DEFINE_path(b360_xam_overlay_dump, "",
             "Basically360: a file xam's overlay surface is written to, raw (as "
             "in guest memory), for checking - the fullest frame so far.",
             "Kernel");
-DEFINE_bool(b360_xam_overlay_fades, true,
+DEFINE_bool(b360_xam_overlay_fades, false,
             "Basically360: parts of xam's screens fading out (going darker, "
             "frame by frame, keeping their colour - drawn over its black "
             "backdrop) fade to see-through instead, as on the console, where "
             "they fade over the dimmed title (Chris, 9 Dec: the message box's "
-            "header left a black trail as it turned into the Guide's).",
+            "header left a black trail as it turned into the Guide's). Off by "
+            "default: it took text drawn as a highlight moved for fades, and "
+            "the frame stayed once xam stopped drawing (Chris, 9 Dec).",
             "Kernel");
 DEFINE_path(b360_xam_overlay_dump_frames, "",
             "Basically360 (diagnostics): a folder each new frame of xam's "

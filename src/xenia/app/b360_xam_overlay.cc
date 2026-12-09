@@ -9,6 +9,7 @@
 #include "xenia/app/b360_xam_overlay.h"
 
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstring>
 
@@ -53,6 +54,16 @@ DEFINE_path(b360_xam_overlay_dump, "",
             "Basically360: a file xam's overlay surface is written to, raw (as "
             "in guest memory), for checking - the fullest frame so far.",
             "Kernel");
+DEFINE_path(b360_xam_overlay_dump_frames, "",
+            "Basically360 (diagnostics): a folder each new frame of xam's "
+            "overlay surface is written into, raw, as frame_NNNN.bin (the "
+            "first b360_xam_overlay_dump_count of them, from when one of its "
+            "screens is first drawn).",
+            "Kernel");
+DEFINE_uint32(b360_xam_overlay_dump_count, 600,
+              "Basically360 (diagnostics): how many frames "
+              "b360_xam_overlay_dump_frames writes.",
+              "Kernel");
 
 namespace xe {
 namespace app {
@@ -115,6 +126,21 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
       std::memcmp(raw_.data(), source, surface_bytes) == 0 &&
       raw_width_ == width && raw_height_ == height) {
     return raw_visible_;
+  }
+  if (!cvars::b360_xam_overlay_dump_frames.empty() &&
+      dumped_frames_ < cvars::b360_xam_overlay_dump_count) {
+    bool any = dumped_frames_ != 0;
+    for (uint32_t i = 0; !any && i < surface_bytes; i += 4) {
+      any = *reinterpret_cast<const uint32_t*>(source + i) != 0;
+    }
+    if (any) {
+      auto path = cvars::b360_xam_overlay_dump_frames /
+                  fmt::format("frame_{:04}.bin", dumped_frames_++);
+      if (FILE* f = xe::filesystem::OpenFile(path, "wb")) {
+        std::fwrite(source, 1, surface_bytes, f);
+        std::fclose(f);
+      }
+    }
   }
   raw_.assign(source, source + surface_bytes);
   raw_width_ = width;
@@ -217,6 +243,8 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
       const uint32_t m = std::max({red, green, blue});
       uint32_t edge_of = m;
       const int x = int(i % width), y = int(i / width);
+      // (Which way the backdrop is, from the backdrop pixels round it.)
+      int toward_x = 0, toward_y = 0;
       for (int dy = -kReach; dy <= kReach; ++dy) {
         const int yy = y + dy;
         if (yy < 0 || yy >= int(height)) {
@@ -229,13 +257,44 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
           }
           const size_t j = size_t(yy) * width + size_t(xx);
           if (backdrop_[j]) {
+            toward_x += dx;
+            toward_y += dy;
             continue;
           }
           const uint8_t* q = source + offsets_[j];
           edge_of = std::max<uint32_t>(edge_of, std::max({q[r], q[g], q[b]}));
         }
       }
-      alpha = edge_of ? std::min(255u, m * 255u / edge_of) : 0;
+      // What it's the edge of: the drawn pixel just inside, the other way
+      // from the backdrop (so a button's ring is measured against the ring,
+      // not the white letter in it - Chris, 9 Dec) - else the brightest one
+      // round it (thin lines and text, nothing inside them).
+      bool from_inside = false;
+      if (toward_x || toward_y) {
+        const float length =
+            std::sqrt(float(toward_x * toward_x) + float(toward_y * toward_y));
+        const int xx =
+            x - int(std::lround(toward_x / length * float(kReach + 1)));
+        const int yy =
+            y - int(std::lround(toward_y / length * float(kReach + 1)));
+        if (xx >= 0 && xx < int(width) && yy >= 0 && yy < int(height)) {
+          const size_t j = size_t(yy) * width + size_t(xx);
+          if (!backdrop_[j]) {
+            const uint8_t* q = source + offsets_[j];
+            const uint32_t cr = q[r], cg = q[g], cb = q[b];
+            const uint32_t cc = cr * cr + cg * cg + cb * cb;
+            if (std::max({cr, cg, cb}) > 24 && cc) {
+              // As much of it as matches that colour (over black).
+              const uint32_t pc = red * cr + green * cg + blue * cb;
+              alpha = std::min(255u, uint32_t(uint64_t(pc) * 255u / cc));
+              from_inside = true;
+            }
+          }
+        }
+      }
+      if (!from_inside) {
+        alpha = edge_of ? std::min(255u, m * 255u / edge_of) : 0;
+      }
       if (alpha) {
         red = std::min(255u, red * 255u / alpha);
         green = std::min(255u, green * 255u / alpha);

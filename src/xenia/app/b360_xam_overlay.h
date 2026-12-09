@@ -62,6 +62,7 @@ class XamOverlayDrawer final : public ui::UIDrawer {
   uint32_t texture_width_ = 0;
   uint32_t texture_height_ = 0;
   uint32_t dumped_nonzero_ = 0;
+  uint32_t dumped_frames_ = 0;
   bool logged_ = false;
   // The dim behind xam's windows, drawn on its own under the surface: whether
   // the surface has its backdrop now, and since when (it comes in over 200 ms

@@ -241,8 +241,15 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
   // b360_xam_overlay_dark): a bar fading in or out over the black, a shadow -
   // drawn partly see-through below (a dark band, kept opaque, was the "black
   // trail" behind the message box's header, frames from Chris's PC, 9 Dec).
+  // (Measured on those frames: a fading bar is dark grey up to about 48; the
+  // console's bars are about twice that when fully in, so a dark pixel is
+  // taken as that colour, as see-through as it's dark; between 48 and 72 it
+  // comes in to opaque, and anything brighter - the bars when steady - is
+  // left as it is.)
   const uint32_t dark_limit =
-      std::min<uint32_t>(cvars::b360_xam_overlay_dark, 200);
+      std::min<uint32_t>(cvars::b360_xam_overlay_dark, 160);
+  const uint32_t dark_top = dark_limit * 3 / 2;
+  const uint32_t dark_full = dark_limit * 2;
   dark_.assign(count, 0);
   if (dark_limit) {
     auto bright = [&](size_t j) {
@@ -266,7 +273,7 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
         if (j == UINT32_MAX || backdrop_[j] || dark_[j]) {
           continue;
         }
-        if (bright(j) <= dark_limit) {
+        if (bright(j) <= dark_top) {
           dark_[j] = 1;
           dark_queue_.push_back(j);
         }
@@ -286,7 +293,7 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
             continue;
           }
           const size_t j = size_t(yy) * width + size_t(xx);
-          if (!backdrop_[j] && bright(j) > dark_limit) {
+          if (!backdrop_[j] && bright(j) > dark_top) {
             dark_[i] = 2;  // (marked: not a dark part after all)
             break;
           }
@@ -354,10 +361,37 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
       red = green = blue = 0;
       alpha = 0;
       ++backdrop_count;
-    } else if (dark_[i] == 1 && alpha == 255) {
-      // A dark part over the backdrop: as see-through as it's dark.
+    } else if (dark_[i] && alpha == 255) {
+      // A dark part over the backdrop: as see-through as it's dark (by the
+      // console's usual bar brightness, dark_full) - beside something bright
+      // (text, a picture, a panel), by that instead, so it doesn't outline it.
       const uint32_t m = std::max({red, green, blue});
-      alpha = std::min(255u, m * 255u / dark_limit);
+      if (dark_[i] == 2) {
+        uint32_t edge_of = m;
+        const int x = int(i % width), y = int(i / width);
+        for (int dy = -2; dy <= 2; ++dy) {
+          for (int dx = -2; dx <= 2; ++dx) {
+            const int xx = x + dx, yy = y + dy;
+            if (xx < 0 || yy < 0 || xx >= int(width) || yy >= int(height)) {
+              continue;
+            }
+            const size_t j = size_t(yy) * width + size_t(xx);
+            if (!backdrop_[j]) {
+              const uint8_t* q = source + offsets_[j];
+              edge_of =
+                  std::max<uint32_t>(edge_of, std::max({q[r], q[g], q[b]}));
+            }
+          }
+        }
+        alpha = edge_of ? std::min(255u, m * 255u / edge_of) : 0;
+      } else if (m <= dark_limit) {
+        alpha = std::min(255u, m * 255u / dark_full);
+      } else {
+        // (dark_limit..dark_top: from half see-through to opaque)
+        const uint32_t from = dark_limit * 255u / dark_full;
+        alpha =
+            from + (255u - from) * (m - dark_limit) / (dark_top - dark_limit);
+      }
       if (alpha) {
         red = std::min(255u, red * 255u / alpha);
         green = std::min(255u, green * 255u / alpha);

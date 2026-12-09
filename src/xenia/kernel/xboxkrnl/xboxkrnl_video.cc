@@ -35,6 +35,13 @@ DEFINE_bool(b360_xam_fetch0, true,
             "title's frontbuffer in texture fetch constant 0 when its commands "
             "run in VdSwap, so it draws the title dimmed behind its windows.",
             "Video");
+DEFINE_bool(b360_xam_clear, true,
+            "Basically360: xam's last copy of its windows into its surface "
+            "each frame also clears them (to transparent) - as nothing clears "
+            "them here before it draws the next, its see-through backdrop "
+            "and fades built up to solid black over the frames; cleared, its "
+            "surface keeps real transparency, and the console's own dim.",
+            "Video");
 DEFINE_path(b360_xam_dump_commands, "",
             "Basically360 (diagnostics): a folder xam's command buffers (the "
             "system windows' drawing, run in VdSwap) are written into - every "
@@ -713,6 +720,50 @@ void VdSwap_entry(
     const uint32_t length =
         xe::load_and_swap<uint32_t>(unk3.as<uint8_t*>() + 4) & 0xFFFFF;
     if (commands && commands != 0xBEEF0000 && length) {
+      if (cvars::b360_xam_clear) {
+        // Its copy of the frame into its 852x480 surface (RB_COPY_CONTROL
+        // "convert", the surface's pitch and height in RB_COPY_DEST_PITCH):
+        // made to clear the render target too, to transparent black (its
+        // RB_COLOR_CLEAR, 0), so its next frame starts from nothing, as it
+        // does on the console.
+        auto memory = kernel_state()->memory();
+        if (auto p =
+                memory->TranslatePhysical<uint8_t*>(commands & 0x1FFFFFFF)) {
+          static std::atomic<uint32_t> patched{0};
+          for (uint32_t i = 0; i < length;) {
+            const uint32_t h = xe::load_and_swap<uint32_t>(p + i * 4);
+            const uint32_t type = h >> 30;
+            if (type == 0) {
+              const uint32_t base = h & 0x7FFF;
+              const uint32_t n = ((h >> 16) & 0x3FFF) + 1;
+              const bool one = (h >> 15) & 1;
+              if (!one && base <= 0x2318 && base + n > 0x231A &&
+                  i + n < length) {
+                uint8_t* control = p + (i + 1 + (0x2318 - base)) * 4;
+                const uint32_t pitch = xe::load_and_swap<uint32_t>(
+                    p + (i + 1 + (0x231A - base)) * 4);
+                const uint32_t value = xe::load_and_swap<uint32_t>(control);
+                if (((value >> 20) & 3) == 1 && (pitch & 0x3FFF) == 0x360 &&
+                    ((pitch >> 16) & 0x3FFF) == 0x1E0 && !(value & 0x100)) {
+                  xe::store_and_swap<uint32_t>(control, value | 0x100);
+                  if (patched.fetch_add(1) < 2) {
+                    XELOGI(
+                        "VdSwap: xam's copy into its surface clears its "
+                        "windows too (b360_xam_clear)");
+                  }
+                }
+              }
+              i += 1 + n;
+            } else if (type == 3) {
+              i += 1 + (((h >> 16) & 0x3FFF) + 1);
+            } else if (type == 2) {
+              i += 1;
+            } else {
+              i += 3;
+            }
+          }
+        }
+      }
       dwords[offset++] = xenos::MakePacketType3(xenos::PM4_INDIRECT_BUFFER, 2);
       dwords[offset++] = commands;
       dwords[offset++] = length;

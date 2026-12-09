@@ -9,11 +9,14 @@
 
 #include "xenia/base/logging.h"
 #include "xenia/base/string_util.h"
+#include "xenia/cpu/processor.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xenumerator.h"
+#include "xenia/kernel/xthread.h"
 #include "xenia/xbox.h"
 
 #include "third_party/fmt/include/fmt/format.h"
@@ -73,6 +76,23 @@ dword_result_t XamEnumerate_entry(dword_t handle, dword_t flags,
                                   lpvoid_t buffer, dword_t buffer_length,
                                   lpdword_t items_returned,
                                   pointer_t<XAM_OVERLAPPED> overlapped) {
+  // Basically360: Xenia's XamEnumerate in place of the console's xam.xex's
+  // (b360_xam_lle_hle_exports) - a handle that isn't one of Xenia's
+  // enumerators is xam's own, made by its code: its own XamEnumerate does it.
+  if (const uint32_t own = b360::XamLleEnumerateFallback()) {
+    if (!kernel_state()->object_table()->LookupObject<XEnumerator>(handle)) {
+      if (auto thread = XThread::GetCurrentThread()) {
+        uint64_t args[] = {handle.value(),
+                           flags.value(),
+                           buffer.guest_address(),
+                           buffer_length.value(),
+                           items_returned.guest_address(),
+                           overlapped.guest_address()};
+        return uint32_t(kernel_state()->processor()->Execute(
+            thread->thread_state(), own, args, xe::countof(args)));
+      }
+    }
+  }
   uint32_t dummy = 0;
   auto result = xeXamEnumerate(handle, flags, buffer, buffer_length,
                                !overlapped ? &dummy : nullptr, overlapped);
@@ -204,6 +224,23 @@ DECLARE_XAM_EXPORT1(XamProfileCreateEnumerator, kNone, kImplemented);
 dword_result_t XamProfileEnumerate_entry(dword_t handle, dword_t flags,
                                          lpvoid_t buffer,
                                          pointer_t<XAM_OVERLAPPED> overlapped) {
+  // Basically360: Xenia's XamEnumerate in place of the console's xam.xex's
+  // (b360_xam_lle_hle_exports) - a handle that isn't one of Xenia's
+  // enumerators is xam's own, made by its code: its own XamEnumerate does it.
+  if (const uint32_t own = b360::XamLleEnumerateFallback()) {
+    if (!kernel_state()->object_table()->LookupObject<XEnumerator>(handle)) {
+      if (auto thread = XThread::GetCurrentThread()) {
+        uint64_t args[] = {handle.value(),
+                           flags.value(),
+                           buffer.guest_address(),
+                           buffer_length.value(),
+                           items_returned.guest_address(),
+                           overlapped.guest_address()};
+        return uint32_t(kernel_state()->processor()->Execute(
+            thread->thread_state(), own, args, xe::countof(args)));
+      }
+    }
+  }
   uint32_t dummy = 0;
   auto result = xeXamEnumerate(handle, flags, buffer, 0,
                                !overlapped ? &dummy : nullptr, overlapped);

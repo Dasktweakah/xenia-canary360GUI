@@ -80,6 +80,12 @@ void XamLleGuideButton(uint32_t user_index);
 // controller). Whether any are set; the next keystroke (KEYDOWN, then its
 // KEYUP on the following call) if one is due; the buttons held right now.
 bool XamLleTestInputActive();
+
+// With XamEnumerate (250) among b360_xam_lle_hle_exports: a copy of the real
+// xam's XamEnumerate start (then on into the rest of it) - Xenia's
+// XamEnumerate calls it for handles that aren't its own enumerators (xam's
+// own, made by its code). 0 when there's none.
+uint32_t XamLleEnumerateFallback();
 bool XamLleTestKeystroke(uint16_t* virtual_key, uint16_t* flags);
 uint16_t XamLleTestButtons();
 

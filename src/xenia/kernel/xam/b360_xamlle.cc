@@ -244,10 +244,113 @@ void ApplyPatches() {
 // replaced by Xenia's HLE export: its first words become the same "sc 2; blr"
 // extern thunk an import of it gets, so xam's own calls (and the system apps'
 // imports, which point at it) reach Xenia's implementation.
+// The real XamEnumerate's first four instructions, moved (a relative branch
+// among them re-aimed), then a branch on into the rest of it - put in the
+// dead body (past its first 16 bytes) of another routine Xenia's code
+// replaces, so it's inside xam's image. Built before anything is replaced.
+uint32_t enumerate_fallback_ = 0;
+
+bool MoveInstruction(uint32_t word, uint32_t from, uint32_t to, uint32_t* out) {
+  const uint32_t op = word >> 26;
+  if (op == 18 && !(word & 2)) {  // b/bl, relative
+    int32_t li = int32_t(word & 0x03FFFFFC);
+    if (li & 0x02000000) {
+      li |= int32_t(0xFC000000);
+    }
+    const int64_t target = int64_t(from) + li;
+    const int64_t d = target - int64_t(to);
+    if (d < -0x2000000 || d >= 0x2000000) {
+      return false;
+    }
+    *out = (word & 0xFC000003) | (uint32_t(d) & 0x03FFFFFC);
+    return true;
+  }
+  if (op == 16 && !(word & 2)) {  // bc, relative: too short a reach to move
+    return false;
+  }
+  *out = word;
+  return true;
+}
+
+void BuildEnumerateFallback(const std::vector<uint16_t>& replaced) {
+  auto memory = kernel_state()->memory();
+  const uint32_t enumerate = module_->GetProcAddressByOrdinal(0x250);
+  if (!enumerate) {
+    return;
+  }
+  // somewhere to put it: past the first 16 bytes of another replaced routine,
+  // 20 bytes without a blr in them (still that routine's body)
+  uint32_t space = 0;
+  for (uint16_t ordinal : replaced) {
+    if (ordinal == 0x250) {
+      continue;
+    }
+    const uint32_t a = module_->GetProcAddressByOrdinal(ordinal);
+    if (!a) {
+      continue;
+    }
+    bool ok = true;
+    for (uint32_t i = 0; i < 9; ++i) {  // its +0..+36: no blr before the end
+      const uint32_t w = xe::load_and_swap<uint32_t>(
+          memory->TranslateVirtual<uint8_t*>(a + i * 4));
+      if (w == 0x4E800020) {
+        ok = false;
+      }
+    }
+    if (ok) {
+      space = a + 16;
+      break;
+    }
+  }
+  if (!space) {
+    XELOGW("Basically360 xam: no room for XamEnumerate's own code");
+    return;
+  }
+  uint32_t words[5];
+  for (uint32_t i = 0; i < 4; ++i) {
+    const uint32_t w = xe::load_and_swap<uint32_t>(
+        memory->TranslateVirtual<uint8_t*>(enumerate + i * 4));
+    if (!MoveInstruction(w, enumerate + i * 4, space + i * 4, &words[i])) {
+      XELOGW("Basically360 xam: XamEnumerate's start can't be moved");
+      return;
+    }
+  }
+  const int32_t back = int32_t((enumerate + 16) - (space + 16));
+  words[4] = 0x48000000 | (uint32_t(back) & 0x03FFFFFC);  // b enumerate+16
+  if (auto heap = memory->LookupHeap(space)) {
+    const uint32_t page = heap->page_size();
+    heap->Protect(space & ~(page - 1), page * 2,
+                  kMemoryProtectRead | kMemoryProtectWrite);
+  }
+  for (uint32_t i = 0; i < 5; ++i) {
+    xe::store_and_swap<uint32_t>(
+        memory->TranslateVirtual<uint8_t*>(space + i * 4), words[i]);
+  }
+  enumerate_fallback_ = space;
+  XELOGI(
+      "Basically360 xam: XamEnumerate's own code for xam's enumerators at "
+      "{:08X}",
+      space);
+}
+
 void ApplyHleExports() {
   auto memory = kernel_state()->memory();
   auto processor = kernel_state()->processor();
   auto xex = module_->xex_module();
+  {
+    std::vector<uint16_t> replaced;
+    bool enumerate = false;
+    for (auto& item : xe::utf8::split(cvars::b360_xam_lle_hle_exports, ",")) {
+      uint32_t ordinal = 0;
+      if (ParseHex(Trim(item), &ordinal) && ordinal <= 0xFFFF) {
+        replaced.push_back(uint16_t(ordinal));
+        enumerate |= ordinal == 0x250;
+      }
+    }
+    if (enumerate) {
+      BuildEnumerateFallback(replaced);
+    }
+  }
   for (auto& item : xe::utf8::split(cvars::b360_xam_lle_hle_exports, ",")) {
     uint32_t ordinal = 0;
     if (!ParseHex(Trim(item), &ordinal) || ordinal > 0xFFFF) {
@@ -426,6 +529,16 @@ constexpr char kConsoleWindowsCalls[] =
     "816f44d0!,81696808!,81696280!,81710d18!,81778f68!,816bb468!,"
     "816bde90:1!,816e0400:815f4c04:815f4c18!,816cebd8!,~3000";
 constexpr char kConsoleWindowsPatches[] = "816b7fb0=ret:0";
+// The ordinals the console's xam runs Xenia's own code for, with its windows:
+// the controller reads (190, 191, 198, 2AD) and the signed-in profile - its
+// XUID, gamertag, name, sign-in state and info, profile settings (gamerscore,
+// gamerpic key, motto...), its tiles (the gamerpic), the games played and
+// their achievements, and XamEnumerate for those (xam's own enumerators still
+// go to its own code) - which xam would read from its own profile store,
+// empty here (Xenia keeps profiles as folders).
+constexpr char kConsoleWindowsHleExports[] =
+    "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250";
+constexpr char kOldHleExports[] = "190,191,198,2AD";
 
 void ApplyConsoleWindowsPreset() {
   if (!cvars::b360_console_windows) {
@@ -438,6 +551,12 @@ void ApplyConsoleWindowsPreset() {
   }
   if (cvars::b360_xam_lle_patches.empty()) {
     OVERRIDE_string(b360_xam_lle_patches, kConsoleWindowsPatches);
+  }
+  // (the config keeps the old default once it's been written: that's taken as
+  // not set)
+  if (cvars::b360_xam_lle_hle_exports.empty() ||
+      cvars::b360_xam_lle_hle_exports == kOldHleExports) {
+    OVERRIDE_string(b360_xam_lle_hle_exports, kConsoleWindowsHleExports);
   }
   XELOGI("Basically360: the console's own system windows are on");
 }
@@ -1146,6 +1265,8 @@ void XamLleHookModule(cpu::XexModule* module) {
     stub += kHookStubSize;
   }
 }
+
+uint32_t XamLleEnumerateFallback() { return enumerate_fallback_; }
 
 bool XamLleTestInputActive() {
   return test_started_.load() && !test_presses_.empty();

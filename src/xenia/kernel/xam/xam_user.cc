@@ -136,6 +136,13 @@ X_HRESULT_result_t XamUserGetSigninInfo_entry(
 
   if (!flags || flags & X_USER_GET_SIGNIN_INFO_OFFLINE_XUID_ONLY) {
     info->xuid = user_profile->xuid();
+  } else if (flags & X_USER_GET_SIGNIN_INFO_ONLINE_XUID_ONLY) {
+    // Basically360: a Live profile's online XUID (the console's dashboard
+    // asks for it)
+    info->xuid = user_profile->GetOnlineXUID();
+  }
+  if (user_profile->IsLiveEnabled()) {
+    info->flags = 1;  // XUSER_INFO_FLAG_LIVE_ENABLED
   }
 
   info->signin_state = user_profile->signin_state();

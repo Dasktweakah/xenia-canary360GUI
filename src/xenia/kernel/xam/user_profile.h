@@ -104,6 +104,9 @@ class UserProfile {
 
   uint64_t xuid() const { return xuid_; }
   uint64_t GetOnlineXUID() const {
+    if (local_live_) {
+      return local_live_xuid_;
+    }
     return IsLiveEnabled() ? static_cast<uint64_t>(account_info_.xuid_online)
                            : 0;
   }
@@ -115,18 +118,25 @@ class UserProfile {
   uint32_t type() const { return 1 | 2; /* local | online profile? */ }
 
   uint32_t GetReservedFlags() const {
-    return account_info_.GetReservedFlags();
+    return account_info_.GetReservedFlags() |
+           (local_live_ ? uint32_t(X_XAMACCOUNTINFO::kLiveEnabled) : 0u);
   };
-  uint32_t GetCachedFlags() const { return account_info_.GetCachedFlags(); };
+  uint32_t GetCachedFlags() const {
+    uint32_t flags = account_info_.GetCachedFlags();
+    if (local_live_ && !(flags & X_XAMACCOUNTINFO::kSubscriptionTierMask)) {
+      flags |= uint32_t(X_XAMACCOUNTINFO::kSubscriptionTierGold) << 20;
+    }
+    return flags;
+  };
   uint32_t GetUserFlags() const {
-    return account_info_.GetCachedFlags() | account_info_.GetReservedFlags();
+    return GetCachedFlags() | GetReservedFlags();
   };
 
   uint32_t GetCountry() const {
     return static_cast<uint32_t>(account_info_.GetCountry());
   };
   uint32_t GetSubscriptionTier() const {
-    return account_info_.GetSubscriptionTier();
+    return (GetCachedFlags() & X_XAMACCOUNTINFO::kSubscriptionTierMask) >> 20;
   }
   uint32_t GetLanguage() const {
     return static_cast<uint32_t>(account_info_.GetLanguage());
@@ -135,7 +145,14 @@ class UserProfile {
   bool IsParentalControlled() const {
     return account_info_.IsParentalControlled();
   };
-  bool IsLiveEnabled() const { return account_info_.IsLiveEnabled(); }
+  bool IsLiveEnabled() const {
+    return local_live_ || account_info_.IsLiveEnabled();
+  }
+  // Basically360 (b360_local_live): a profile that isn't an Xbox Live one is
+  // treated as one here - Live-enabled, an online XUID of its own, Gold - so
+  // the console's dashboard and Guide show their Live parts, fed locally.
+  // Only in what's reported: the profile's saved account isn't changed.
+  bool IsLocalLive() const { return local_live_; }
 
   std::span<const uint8_t> GetProfileIcon(XTileType icon_type) {
     // Overwrite same types?
@@ -166,6 +183,8 @@ class UserProfile {
   friend class GpdAchievementBackend;
 
  private:
+  bool local_live_ = false;
+  uint64_t local_live_xuid_ = 0;
   uint64_t xuid_;
   X_XAMACCOUNTINFO account_info_;
 

@@ -460,7 +460,8 @@ uint8_t ProfileManager::GetUserIndexAssignedToProfile(
       continue;
     }
 
-    if (entry->xuid() != xuid) {
+    // (Basically360: by its online XUID too - the console's xam asks either)
+    if (entry->xuid() != xuid && (!xuid || entry->GetOnlineXUID() != xuid)) {
       continue;
     }
 

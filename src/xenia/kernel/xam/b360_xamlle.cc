@@ -535,10 +535,17 @@ constexpr char kConsoleWindowsPatches[] = "816b7fb0=ret:0";
 // gamerpic key, motto...), its tiles (the gamerpic), the games played and
 // their achievements, and XamEnumerate for those (xam's own enumerators still
 // go to its own code) - which xam would read from its own profile store,
-// empty here (Xenia keeps profiles as folders).
+// empty here (Xenia keeps profiles as folders) - and its Live status (user
+// flags, membership tier, online enabled, online XUID: with b360_local_live a
+// local profile counts as a Live one, fed locally).
 constexpr char kConsoleWindowsHleExports[] =
-    "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250";
-constexpr char kOldHleExports[] = "190,191,198,2AD";
+    "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250,"
+    "216,217,21B,21C,221,222,4F0";
+// earlier defaults (a config keeps whichever it was written with): taken as
+// not set
+constexpr const char* kOldHleExportsList[] = {
+    "190,191,198,2AD",
+    "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250"};
 // The title's system screens that go to the console's own xam with its
 // windows - the defaults (Sign In, the keyboard, message boxes, the device
 // selector, creating a profile, a gamer card by XUID) and (Chris, 9 Dec: "the
@@ -564,8 +571,11 @@ void ApplyConsoleWindowsPreset() {
   }
   // (the config keeps the old default once it's been written: that's taken as
   // not set)
-  if (cvars::b360_xam_lle_hle_exports.empty() ||
-      cvars::b360_xam_lle_hle_exports == kOldHleExports) {
+  bool old_exports = cvars::b360_xam_lle_hle_exports.empty();
+  for (const char* old : kOldHleExportsList) {
+    old_exports |= cvars::b360_xam_lle_hle_exports == old;
+  }
+  if (old_exports) {
     OVERRIDE_string(b360_xam_lle_hle_exports, kConsoleWindowsHleExports);
   }
   if (cvars::b360_xam_lle_forward_ordinals.empty() ||

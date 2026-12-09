@@ -23,6 +23,8 @@ DEFINE_bool(xam_signin_live, false,
             "config file.",
             "Kernel");
 
+DECLARE_bool(b360_local_live);
+
 namespace xe {
 namespace kernel {
 namespace xam {
@@ -36,6 +38,12 @@ uint32_t UserProfile::signin_state() const {
 UserProfile::UserProfile(const uint64_t xuid,
                          const X_XAMACCOUNTINFO* account_info)
     : xuid_(xuid), account_info_(*account_info), profile_images_() {
+  if (cvars::b360_local_live && !account_info_.IsLiveEnabled()) {
+    local_live_ = true;
+    // 0009... like a Live account's; the offline XUID's low bits keep it its
+    // own (and the same every time)
+    local_live_xuid_ = 0x0009000000000000ull | (xuid & 0x0000FFFFFFFFFFFFull);
+  }
   // 58410A1F checks the user XUID against a mask of 0x00C0000000000000 (3<<54),
   // if non-zero, it prevents the user from playing the game.
   // "You do not have permissions to perform this operation."

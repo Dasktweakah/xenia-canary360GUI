@@ -911,6 +911,9 @@ std::span<const uint8_t> UserTracker::GetIcon(uint64_t xuid, uint32_t title_id,
   switch (tile_type) {
     case XTileType::kAchievement: {
       if (title_id == kernel_state()->title_id()) {
+        if (!spa_data_) {
+          return {};
+        }
         return spa_data_->GetIcon(tile_id);
       } else {
         const auto gpd = user->GetGpd(title_id);
@@ -923,11 +926,18 @@ std::span<const uint8_t> UserTracker::GetIcon(uint64_t xuid, uint32_t title_id,
     }
     case XTileType::kGameIcon: {
       const auto gpd = user->GetGpd(title_id);
-      if (!gpd) {
-        return {};
+      std::span<const uint8_t> image;
+      if (gpd) {
+        image = gpd->GetImage(tile_id);
       }
-
-      return gpd->GetImage(tile_id);
+      // Basically360: the running title's own icon from its SPA when the
+      // profile hasn't a copy (the console's gamer card in the Guide shows
+      // the title it's over - the dashboard's own, for the 360 dashboard).
+      if (image.empty() && spa_data_ &&
+          title_id == kernel_state()->title_id()) {
+        image = spa_data_->GetIcon(tile_id);
+      }
+      return image;
     }
     case XTileType::kGamerTile:
     case XTileType::kGamerTileSmall:

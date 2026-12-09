@@ -28,6 +28,11 @@
 #include "xenia/xbox.h"
 
 DEFINE_bool(interlaced, false, "Toggles interlaced mode.", "Video");
+DEFINE_bool(b360_xam_fetch0, true,
+            "Basically360: the console's xam (its system windows) gets the "
+            "title's frontbuffer in texture fetch constant 0 when its commands "
+            "run in VdSwap, so it draws the title dimmed behind its windows.",
+            "Video");
 // BT.709 on modern monitors and TVs looks the closest to the Xbox 360 connected
 // to an HDTV.
 DEFINE_uint32(kernel_display_gamma_type, 2,
@@ -676,9 +681,26 @@ void VdSwap_entry(
   uint32_t offset = 0;
   auto dwords = buffer_ptr.as_array<uint32_t>();
 
+  auto write_fetch = [&]() {
+    dwords[offset++] =
+        xenos::MakePacketType0(gpu::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0, 6);
+    dwords[offset++] = gpu_fetch.dword_0;
+    dwords[offset++] = gpu_fetch.dword_1;
+    dwords[offset++] = gpu_fetch.dword_2;
+    dwords[offset++] = gpu_fetch.dword_3;
+    dwords[offset++] = gpu_fetch.dword_4;
+    dwords[offset++] = gpu_fetch.dword_5;
+  };
+
   // Basically360: xam's system screens (the system command buffer it handed
-  // over, as the title's Direct3D passes it here) - its commands run first, in
-  // this frame, before the frontbuffer's fetch constant is written.
+  // over, as the title's Direct3D passes it here) - its commands run in this
+  // frame, with the title's frontbuffer in fetch constant 0 (b360_xam_fetch0:
+  // as the console's VdSwap leaves it, so xam can draw the title, dimmed,
+  // behind its windows), and the frontbuffer's fetch constant written again
+  // after them for the swap.
+  if (unk3 && system_cb_pending_.load() && cvars::b360_xam_fetch0) {
+    write_fetch();
+  }
   if (unk3 && system_cb_pending_.load()) {
     const uint32_t commands = xe::load_and_swap<uint32_t>(unk3.as<uint8_t*>());
     const uint32_t length =
@@ -702,14 +724,7 @@ void VdSwap_entry(
   }
 
   // Write in the GPU texture fetch.
-  dwords[offset++] =
-      xenos::MakePacketType0(gpu::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0, 6);
-  dwords[offset++] = gpu_fetch.dword_0;
-  dwords[offset++] = gpu_fetch.dword_1;
-  dwords[offset++] = gpu_fetch.dword_2;
-  dwords[offset++] = gpu_fetch.dword_3;
-  dwords[offset++] = gpu_fetch.dword_4;
-  dwords[offset++] = gpu_fetch.dword_5;
+  write_fetch();
 
   dwords[offset++] = xenos::MakePacketType3(xenos::PM4_XE_SWAP, 4);
   dwords[offset++] = xe::gpu::xenos::kSwapSignature;

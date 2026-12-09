@@ -16,6 +16,8 @@
 #include <cstring>
 #include <mutex>
 
+#include "xenia/base/cvar.h"
+#include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/emulator.h"
 #include "xenia/gpu/graphics_system.h"
@@ -32,6 +34,11 @@ DEFINE_bool(b360_xam_fetch0, true,
             "Basically360: the console's xam (its system windows) gets the "
             "title's frontbuffer in texture fetch constant 0 when its commands "
             "run in VdSwap, so it draws the title dimmed behind its windows.",
+            "Video");
+DEFINE_path(b360_xam_dump_commands, "",
+            "Basically360 (diagnostics): a folder xam's command buffers (the "
+            "system windows' drawing, run in VdSwap) are written into - every "
+            "60th one, 40 at most, with the buffers they call, raw.",
             "Video");
 // BT.709 on modern monitors and TVs looks the closest to the Xbox 360 connected
 // to an HDTV.
@@ -709,6 +716,58 @@ void VdSwap_entry(
       dwords[offset++] = xenos::MakePacketType3(xenos::PM4_INDIRECT_BUFFER, 2);
       dwords[offset++] = commands;
       dwords[offset++] = length;
+      if (!cvars::b360_xam_dump_commands.empty()) {
+        // (diagnostics) xam's commands and the buffers they call, raw: a
+        // record per buffer - its address, its length in dwords, the dwords.
+        static std::atomic<uint32_t> runs{0}, dumped{0};
+        const uint32_t run = runs.fetch_add(1);
+        if (run % 60 == 59 && dumped.load() < 40) {
+          auto path = cvars::b360_xam_dump_commands /
+                      fmt::format("xam_cb_{:04}.bin", dumped.fetch_add(1));
+          if (FILE* f = xe::filesystem::OpenFile(path, "wb")) {
+            auto memory = kernel_state()->memory();
+            auto write_buffer = [&](uint32_t address, uint32_t count) {
+              const uint32_t head[3] = {address, count,
+                                        frontbuffer_physical_address};
+              std::fwrite(head, 4, 3, f);
+              if (auto p = memory->TranslatePhysical<const uint8_t*>(
+                      address & 0x1FFFFFFF)) {
+                std::fwrite(p, 4, count, f);
+              }
+            };
+            write_buffer(commands, length);
+            // the buffers it calls (one level)
+            if (auto p = memory->TranslatePhysical<const uint8_t*>(
+                    commands & 0x1FFFFFFF)) {
+              for (uint32_t i = 0; i < length;) {
+                const uint32_t h = xe::load_and_swap<uint32_t>(p + i * 4);
+                const uint32_t type = h >> 30;
+                if (type == 3) {
+                  const uint32_t op = (h >> 8) & 0x7F;
+                  const uint32_t n = ((h >> 16) & 0x3FFF) + 1;
+                  if ((op == 0x3F || op == 0x37) && i + 2 < length) {
+                    const uint32_t a =
+                        xe::load_and_swap<uint32_t>(p + i * 4 + 4);
+                    const uint32_t c =
+                        xe::load_and_swap<uint32_t>(p + i * 4 + 8) & 0xFFFFF;
+                    if (c && c < 0x100000) {
+                      write_buffer(a, c);
+                    }
+                  }
+                  i += 1 + n;
+                } else if (type == 0) {
+                  i += 1 + (((h >> 16) & 0x3FFF) + 1);
+                } else if (type == 2) {
+                  i += 1;
+                } else {
+                  i += 3;
+                }
+              }
+            }
+            std::fclose(f);
+          }
+        }
+      }
       static std::atomic<uint32_t> logged{0};
       if (logged.fetch_add(1) < 4) {
         XELOGI(

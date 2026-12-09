@@ -262,6 +262,7 @@ void ApplyPatches() {
 // dead body (past its first 16 bytes) of another routine Xenia's code
 // replaces, so it's inside xam's image. Built before anything is replaced.
 uint32_t enumerate_fallback_ = 0;
+uint32_t xmsg_fallback_ = 0;
 
 bool MoveInstruction(uint32_t word, uint32_t from, uint32_t to, uint32_t* out) {
   const uint32_t op = word >> 26;
@@ -285,21 +286,26 @@ bool MoveInstruction(uint32_t word, uint32_t from, uint32_t to, uint32_t* out) {
   return true;
 }
 
-void BuildEnumerateFallback(const std::vector<uint16_t>& replaced) {
+// The console's own code for a routine whose place Xenia's code takes
+// (b360_xam_lle_hle_exports), still to be had for the calls Xenia leaves to
+// it: its first four instructions moved into the body of another replaced
+// routine (past its first 16 bytes, 20 bytes without a blr - never run now),
+// then a branch back to the rest. 0 if there's no room.
+uint32_t BuildFallback(uint16_t target, const char* name,
+                       const std::vector<uint16_t>& replaced,
+                       std::vector<uint32_t>* used) {
   auto memory = kernel_state()->memory();
-  const uint32_t enumerate = module_->GetProcAddressByOrdinal(0x250);
-  if (!enumerate) {
-    return;
+  const uint32_t routine = module_->GetProcAddressByOrdinal(target);
+  if (!routine) {
+    return 0;
   }
-  // somewhere to put it: past the first 16 bytes of another replaced routine,
-  // 20 bytes without a blr in them (still that routine's body)
   uint32_t space = 0;
   for (uint16_t ordinal : replaced) {
-    if (ordinal == 0x250) {
+    if (ordinal == target) {
       continue;
     }
     const uint32_t a = module_->GetProcAddressByOrdinal(ordinal);
-    if (!a) {
+    if (!a || std::find(used->begin(), used->end(), a) != used->end()) {
       continue;
     }
     bool ok = true;
@@ -311,25 +317,26 @@ void BuildEnumerateFallback(const std::vector<uint16_t>& replaced) {
       }
     }
     if (ok) {
+      used->push_back(a);
       space = a + 16;
       break;
     }
   }
   if (!space) {
-    XELOGW("Basically360 xam: no room for XamEnumerate's own code");
-    return;
+    XELOGW("Basically360 xam: no room for {}'s own code", name);
+    return 0;
   }
   uint32_t words[5];
   for (uint32_t i = 0; i < 4; ++i) {
     const uint32_t w = xe::load_and_swap<uint32_t>(
-        memory->TranslateVirtual<uint8_t*>(enumerate + i * 4));
-    if (!MoveInstruction(w, enumerate + i * 4, space + i * 4, &words[i])) {
-      XELOGW("Basically360 xam: XamEnumerate's start can't be moved");
-      return;
+        memory->TranslateVirtual<uint8_t*>(routine + i * 4));
+    if (!MoveInstruction(w, routine + i * 4, space + i * 4, &words[i])) {
+      XELOGW("Basically360 xam: {}'s start can't be moved", name);
+      return 0;
     }
   }
-  const int32_t back = int32_t((enumerate + 16) - (space + 16));
-  words[4] = 0x48000000 | (uint32_t(back) & 0x03FFFFFC);  // b enumerate+16
+  const int32_t back = int32_t((routine + 16) - (space + 16));
+  words[4] = 0x48000000 | (uint32_t(back) & 0x03FFFFFC);  // b routine+16
   if (auto heap = memory->LookupHeap(space)) {
     const uint32_t page = heap->page_size();
     heap->Protect(space & ~(page - 1), page * 2,
@@ -339,11 +346,9 @@ void BuildEnumerateFallback(const std::vector<uint16_t>& replaced) {
     xe::store_and_swap<uint32_t>(
         memory->TranslateVirtual<uint8_t*>(space + i * 4), words[i]);
   }
-  enumerate_fallback_ = space;
-  XELOGI(
-      "Basically360 xam: XamEnumerate's own code for xam's enumerators at "
-      "{:08X}",
-      space);
+  XELOGI("Basically360 xam: {}'s own code for xam's calls at {:08X}", name,
+         space);
+  return space;
 }
 
 void ApplyHleExports() {
@@ -352,21 +357,33 @@ void ApplyHleExports() {
   auto xex = module_->xex_module();
   {
     std::vector<uint16_t> replaced;
-    bool enumerate = false;
+    bool enumerate = false, xmsg = false;
     for (auto& item : xe::utf8::split(cvars::b360_xam_lle_hle_exports, ",")) {
       uint32_t ordinal = 0;
       if (ParseHex(Trim(item), &ordinal) && ordinal <= 0xFFFF) {
         replaced.push_back(uint16_t(ordinal));
         enumerate |= ordinal == 0x250;
+        xmsg |= ordinal == 0x1F4;
       }
     }
+    std::vector<uint32_t> used;
     if (enumerate) {
-      BuildEnumerateFallback(replaced);
+      enumerate_fallback_ =
+          BuildFallback(0x250, "XamEnumerate", replaced, &used);
+    }
+    if (xmsg) {
+      xmsg_fallback_ =
+          BuildFallback(0x1F4, "XMsgInProcessCall", replaced, &used);
     }
   }
   for (auto& item : xe::utf8::split(cvars::b360_xam_lle_hle_exports, ",")) {
     uint32_t ordinal = 0;
     if (!ParseHex(Trim(item), &ordinal) || ordinal > 0xFFFF) {
+      continue;
+    }
+    if (ordinal == 0x1F4 && !xmsg_fallback_) {
+      // (its own code is still needed for nearly every message)
+      XELOGW("Basically360 xam: XMsgInProcessCall left as it is");
       continue;
     }
     const uint32_t address =
@@ -553,12 +570,14 @@ constexpr char kConsoleWindowsPatches[] = "816b7fb0=ret:0";
 // local profile counts as a Live one, fed locally).
 constexpr char kConsoleWindowsHleExports[] =
     "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250,"
-    "216,217,21B,21C,221,222,4F0";
+    "216,217,21B,21C,221,222,4F0,1F4";
 // earlier defaults (a config keeps whichever it was written with): taken as
 // not set
 constexpr const char* kOldHleExportsList[] = {
     "190,191,198,2AD",
-    "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250"};
+    "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250",
+    "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250,"
+    "216,217,21B,21C,221,222,4F0"};
 // The title's system screens that go to the console's own xam with its
 // windows - the defaults (Sign In, the keyboard, message boxes, the device
 // selector, creating a profile, a gamer card by XUID) and (Chris, 9 Dec: "the
@@ -1340,6 +1359,7 @@ void XamLleHookModule(cpu::XexModule* module) {
 }
 
 uint32_t XamLleEnumerateFallback() { return enumerate_fallback_; }
+uint32_t XamLleXMsgFallback() { return xmsg_fallback_; }
 
 bool XamLleTestInputActive() {
   return test_started_.load() && !test_presses_.empty();

@@ -7,14 +7,19 @@
  ******************************************************************************
  */
 
+#include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
+#include "xenia/cpu/processor.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_error.h"
 #include "xenia/kernel/xevent.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/xbox.h"
+
+DECLARE_bool(b360_local_live);
 
 namespace xe {
 namespace kernel {
@@ -22,6 +27,23 @@ namespace xam {
 
 dword_result_t XMsgInProcessCall_entry(dword_t app, dword_t message,
                                        dword_t arg1, dword_t arg2) {
+  // Basically360: Xenia's XMsgInProcessCall in place of the console's xam.xex's
+  // (b360_xam_lle_hle_exports) - the console's own code (its Guide...) gets
+  // Xenia's answer only for the Xbox Live logon state (b360_local_live: "the
+  // logon is done", so its Guide is online as the dashboard is); its other
+  // messages go to its own XMsgInProcessCall.
+  if (const uint32_t own = b360::XamLleXMsgFallback()) {
+    const bool logon_state =
+        cvars::b360_local_live && app == 0xFC && message == 0x00058003;
+    if (!logon_state && b360::XamLleCallerIsSystem()) {
+      if (auto thread = XThread::GetCurrentThread()) {
+        uint64_t args[] = {app.value(), message.value(), arg1.value(),
+                           arg2.value()};
+        return uint32_t(kernel_state()->processor()->Execute(
+            thread->thread_state(), own, args, xe::countof(args)));
+      }
+    }
+  }
   auto result = kernel_state()->app_manager()->DispatchMessageSync(app, message,
                                                                    arg1, arg2);
   if (result == X_ERROR_NOT_FOUND) {

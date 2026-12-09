@@ -88,6 +88,11 @@ bool XamLleTestInputActive();
 // XamEnumerate calls it for handles that aren't its own enumerators (xam's
 // own, made by its code). 0 when there's none.
 uint32_t XamLleEnumerateFallback();
+
+// With XMsgInProcessCall (1F4) in b360_xam_lle_hle_exports: the console's own
+// XMsgInProcessCall, for its own code's messages Xenia leaves to it (all but
+// the Xbox Live logon state, with b360_local_live); 0 if not there.
+uint32_t XamLleXMsgFallback();
 bool XamLleTestKeystroke(uint16_t* virtual_key, uint16_t* flags);
 uint16_t XamLleTestButtons();
 

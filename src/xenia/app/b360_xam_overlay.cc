@@ -334,11 +334,16 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
             y - int(std::lround(toward_y / length * float(kReach + 1)));
         if (xx >= 0 && xx < int(width) && yy >= 0 && yy < int(height)) {
           const size_t j = size_t(yy) * width + size_t(xx);
-          if (!backdrop_[j]) {
+          // (Only a pixel well inside the shape, no brighter than it: across
+          // a thin stroke - text, the B's ring - the pixel there is the other
+          // edge, and measured against it the strokes came out speckled
+          // with dark grey - Chris, 9 Dec.)
+          if (!backdrop_[j] && !near_[j]) {
             const uint8_t* q = source + offsets_[j];
             const uint32_t cr = q[r], cg = q[g], cb = q[b];
             const uint32_t cc = cr * cr + cg * cg + cb * cb;
-            if (std::max({cr, cg, cb}) > 24 && cc) {
+            if (std::max({cr, cg, cb}) > 24 && std::max({cr, cg, cb}) >= m &&
+                cc) {
               // As much of it as matches that colour (over black).
               const uint32_t pc = red * cr + green * cg + blue * cb;
               alpha = std::min(255u, uint32_t(uint64_t(pc) * 255u / cc));

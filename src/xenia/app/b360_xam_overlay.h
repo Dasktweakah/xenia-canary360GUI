@@ -9,6 +9,7 @@
 #ifndef XENIA_APP_B360_XAM_OVERLAY_H_
 #define XENIA_APP_B360_XAM_OVERLAY_H_
 
+#include <chrono>
 #include <cstdint>
 #include <memory>
 #include <vector>
@@ -62,6 +63,11 @@ class XamOverlayDrawer final : public ui::UIDrawer {
   uint32_t texture_height_ = 0;
   uint32_t dumped_nonzero_ = 0;
   bool logged_ = false;
+  // The dim behind xam's windows, drawn on its own under the surface: whether
+  // the surface has its backdrop now, and since when (it comes in over 200 ms
+  // as a window opens, as on the console).
+  bool backdrop_present_ = false;
+  std::chrono::steady_clock::time_point backdrop_since_;
 };
 
 }  // namespace app

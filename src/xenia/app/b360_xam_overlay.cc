@@ -38,11 +38,16 @@ DEFINE_string(b360_xam_overlay_order, "bgra",
 DEFINE_bool(b360_xam_overlay_premultiplied, true,
             "Basically360: xam's overlay surface has premultiplied alpha.",
             "Kernel");
-DEFINE_double(b360_xam_overlay_backdrop, 0.6,
+DEFINE_double(b360_xam_overlay_backdrop, 0.62,
               "Basically360: how dark xam's full-screen backdrop behind its "
               "screens is (0 = the title fully visible, 1 = black, as xam "
               "draws it here) - the console shows the title dimmed behind "
-              "them.",
+              "them (0.62 of the way to near-black, measured from recordings), "
+              "coming in over 200 ms as a window opens.",
+              "Kernel");
+DEFINE_uint32(b360_xam_overlay_backdrop_ms, 200,
+              "Basically360: how long the dim behind xam's windows takes to "
+              "come in as one opens (ms).",
               "Kernel");
 DEFINE_path(b360_xam_overlay_dump, "",
             "Basically360: a file xam's overlay surface is written to, raw (as "
@@ -144,8 +149,6 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
     a = 0, b = 1, g = 2, r = 3;
   }
   const bool premultiplied = cvars::b360_xam_overlay_premultiplied;
-  const uint32_t backdrop_alpha = uint32_t(
-      std::clamp(cvars::b360_xam_overlay_backdrop, 0.0, 1.0) * 255.0 + 0.5);
 
   // xam draws its screens over an opaque black backdrop (where the console
   // shows the title dimmed). Its pixels, and anything drawn into it (text,
@@ -192,20 +195,24 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
 
   pixels_.resize(count * 4);
   bool visible = false;
+  size_t backdrop_count = 0;
   for (size_t i = 0; i < count; ++i) {
     const uint8_t* p = source + offsets_[i];
     uint8_t* out = pixels_.data() + i * 4;
     uint32_t alpha = p[a];
     uint32_t red = p[r], green = p[g], blue = p[b];
     if (backdrop_[i]) {
+      // the backdrop itself: see-through here - the dim is drawn on its own,
+      // under the surface (Draw), so it can come in as the console's does
       red = green = blue = 0;
-      alpha = backdrop_alpha;
+      alpha = 0;
+      ++backdrop_count;
     } else if (near_[i] && alpha == 255) {
       // Drawn over the black: as much of it shows as the pixel is bright,
-      // the rest is backdrop. (Kept opaque, these were the black outlines
-      // round text and the dark lines beside the Guide.)
+      // the rest is backdrop (the dim under it). (Kept opaque, these were the
+      // black outlines round text and the dark lines beside the Guide.)
       const uint32_t m = std::max({red, green, blue});
-      alpha = m + backdrop_alpha * (255 - m) / 255;
+      alpha = m;
       if (alpha) {
         red = std::min(255u, red * 255u / alpha);
         green = std::min(255u, green * 255u / alpha);
@@ -225,8 +232,15 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
     out[2] = uint8_t(blue);
     out[3] = uint8_t(alpha);
   }
-  raw_visible_ = visible;
-  return visible;
+  // A window's open (the backdrop covers a good part of the surface): the dim
+  // comes in from when it first did.
+  const bool present = backdrop_count > count / 8;
+  if (present && !backdrop_present_) {
+    backdrop_since_ = std::chrono::steady_clock::now();
+  }
+  backdrop_present_ = present;
+  raw_visible_ = visible || present;
+  return raw_visible_;
 }
 
 void XamOverlayDrawer::Draw(ui::UIDrawContext& context) {
@@ -287,6 +301,44 @@ void XamOverlayDrawer::Draw(ui::UIDrawContext& context) {
   const uint16_t indices[6] = {0, 1, 2, 1, 3, 2};
 
   immediate_drawer_->Begin(context, target_width, target_height);
+  // The dim behind xam's windows (the console's: near-black, 0.62, coming in
+  // over 200 ms as a window opens; gone at once when the last one has
+  // closed), then xam's surface over it.
+  if (backdrop_present_) {
+    double dim = std::clamp(cvars::b360_xam_overlay_backdrop, 0.0, 1.0);
+    if (dim == 0.6) {
+      dim = 0.62;  // (the old default, kept in configs)
+    }
+    const double ms =
+        double(std::chrono::duration_cast<std::chrono::milliseconds>(
+                   std::chrono::steady_clock::now() - backdrop_since_)
+                   .count());
+    if (cvars::b360_xam_overlay_backdrop_ms) {
+      const double t = std::clamp(
+          ms / double(cvars::b360_xam_overlay_backdrop_ms), 0.0, 1.0);
+      dim *= 1.0 - (1.0 - t) * (1.0 - t);  // eased, quick then settling
+    }
+    const uint32_t color = (uint32_t(dim * 255.0 + 0.5) << 24) | 0x00101010u;
+    ui::ImmediateVertex dim_vertices[4] = {
+        {left, top, 0.0f, 0.0f, color},
+        {left + width, top, 1.0f, 0.0f, color},
+        {left, top + height, 0.0f, 1.0f, color},
+        {left + width, top + height, 1.0f, 1.0f, color},
+    };
+    const uint16_t dim_indices[6] = {0, 1, 2, 1, 3, 2};
+    ui::ImmediateDrawBatch dim_batch;
+    dim_batch.vertices = dim_vertices;
+    dim_batch.vertex_count = 4;
+    dim_batch.indices = dim_indices;
+    dim_batch.index_count = 6;
+    immediate_drawer_->BeginDrawBatch(dim_batch);
+    ui::ImmediateDraw dim_draw;
+    dim_draw.primitive_type = ui::ImmediatePrimitiveType::kTriangles;
+    dim_draw.count = 6;
+    dim_draw.texture = nullptr;
+    immediate_drawer_->Draw(dim_draw);
+    immediate_drawer_->EndDrawBatch();
+  }
   ui::ImmediateDrawBatch batch;
   batch.vertices = vertices;
   batch.vertex_count = 4;

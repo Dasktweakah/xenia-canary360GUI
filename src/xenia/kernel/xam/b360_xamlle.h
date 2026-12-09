@@ -93,6 +93,10 @@ uint32_t XamLleEnumerateFallback();
 // XMsgInProcessCall, for its own code's messages Xenia leaves to it (all but
 // the Xbox Live logon state, with b360_local_live); 0 if not there.
 uint32_t XamLleXMsgFallback();
+
+// Whether the caller is one of the console's system apps (hud.xex...), not
+// xam.xex itself - by its return address.
+bool XamLleCallerIsSysApp();
 bool XamLleTestKeystroke(uint16_t* virtual_key, uint16_t* flags);
 uint16_t XamLleTestButtons();
 

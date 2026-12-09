@@ -33,8 +33,12 @@ dword_result_t XMsgInProcessCall_entry(dword_t app, dword_t message,
   // logon is done", so its Guide is online as the dashboard is); its other
   // messages go to its own XMsgInProcessCall.
   if (const uint32_t own = b360::XamLleXMsgFallback()) {
-    const bool logon_state =
-        cvars::b360_local_live && app == 0xFC && message == 0x00058003;
+    // (Only for its system apps - the HUD asks this for the Guide. Told
+    // "connected", xam's own start-up stopped, waiting for a network it
+    // doesn't have.)
+    const bool logon_state = cvars::b360_local_live && app == 0xFC &&
+                             message == 0x00058003 &&
+                             b360::XamLleCallerIsSysApp();
     if (!logon_state && b360::XamLleCallerIsSystem()) {
       if (auto thread = XThread::GetCurrentThread()) {
         uint64_t args[] = {app.value(), message.value(), arg1.value(),

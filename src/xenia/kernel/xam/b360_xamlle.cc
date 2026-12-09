@@ -643,6 +643,18 @@ bool XamLleCallerIsSystem() {
          (lr >= 0x90000000u && lr < 0x92000000u);
 }
 
+bool XamLleCallerIsSysApp() {
+  if (!loaded_.load()) {
+    return false;
+  }
+  XThread* thread = XThread::GetCurrentThread();
+  if (!thread) {
+    return false;
+  }
+  const uint32_t lr = uint32_t(thread->thread_state()->context()->lr);
+  return lr >= 0x90000000u && lr < 0x92000000u;
+}
+
 uint32_t XamLleExport(uint16_t ordinal) {
   if (!loaded_.load() || !module_) {
     return 0;

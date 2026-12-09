@@ -208,11 +208,34 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
       alpha = 0;
       ++backdrop_count;
     } else if (near_[i] && alpha == 255) {
-      // Drawn over the black: as much of it shows as the pixel is bright,
-      // the rest is backdrop (the dim under it). (Kept opaque, these were the
-      // black outlines round text and the dark lines beside the Guide.)
+      // Drawn over the black: as much of it shows as the pixel is bright next
+      // to what it's the edge of (the brightest of the drawn pixels round
+      // it), the rest is backdrop (the dim under it). (Kept opaque, these
+      // were the black outlines round text and the dark lines beside the
+      // Guide; measured against full white instead, the edges of grey blades
+      // and the green button came out as white rings - Chris, 9 Dec.)
       const uint32_t m = std::max({red, green, blue});
-      alpha = m;
+      uint32_t edge_of = m;
+      const int x = int(i % width), y = int(i / width);
+      for (int dy = -kReach; dy <= kReach; ++dy) {
+        const int yy = y + dy;
+        if (yy < 0 || yy >= int(height)) {
+          continue;
+        }
+        for (int dx = -kReach; dx <= kReach; ++dx) {
+          const int xx = x + dx;
+          if (xx < 0 || xx >= int(width)) {
+            continue;
+          }
+          const size_t j = size_t(yy) * width + size_t(xx);
+          if (backdrop_[j]) {
+            continue;
+          }
+          const uint8_t* q = source + offsets_[j];
+          edge_of = std::max<uint32_t>(edge_of, std::max({q[r], q[g], q[b]}));
+        }
+      }
+      alpha = edge_of ? std::min(255u, m * 255u / edge_of) : 0;
       if (alpha) {
         red = std::min(255u, red * 255u / alpha);
         green = std::min(255u, green * 255u / alpha);

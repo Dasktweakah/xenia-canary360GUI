@@ -30,6 +30,8 @@ struct XamOverlaySurface {
   uint32_t height;
   // How many of xam's frames have run in a title frame so far.
   uint32_t frames_run;
+  // Milliseconds since xam last handed over a frame.
+  int64_t ms_since_set;
 };
 // False when xam hasn't handed over a surface.
 bool GetXamOverlaySurface(XamOverlaySurface& out);

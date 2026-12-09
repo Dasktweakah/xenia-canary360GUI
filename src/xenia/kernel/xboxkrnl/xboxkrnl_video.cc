@@ -413,6 +413,12 @@ bool system_cb_set_ = false;
 std::atomic<bool> system_cb_pending_{false};
 std::atomic<uint32_t> system_cb_count_{0};
 std::atomic<uint32_t> system_cb_run_{0};
+std::atomic<int64_t> system_cb_set_ms_{0};
+int64_t NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
 }  // namespace
 
 bool GetXamOverlaySurface(XamOverlaySurface& out) {
@@ -439,6 +445,7 @@ bool GetXamOverlaySurface(XamOverlaySurface& out) {
   out.width = width;
   out.height = height;
   out.frames_run = system_cb_run_.load();
+  out.ms_since_set = NowMs() - system_cb_set_ms_.load();
   return true;
 }
 
@@ -468,6 +475,7 @@ void VdSetSystemCommandBuffer_entry(lpvoid_t block_ptr) {
     system_cb_set_ = true;
   }
   system_cb_pending_.store(true);
+  system_cb_set_ms_.store(NowMs());
   const uint32_t n = system_cb_count_.fetch_add(1);
   if (n < 8 || (n % 600) == 0) {
     auto w = [&](uint32_t o) {
@@ -723,6 +731,19 @@ void VdSwap_entry(
   // after them for the swap.
   if (unk3 && system_cb_pending_.load() && cvars::b360_xam_fetch0) {
     write_fetch();
+    // ...and in fetch constant 15, the one xam's commands leave alone (they
+    // set 0-14 and 16-31) and its first draw - the title behind its windows,
+    // dimmed - samples (its pixel shader's texture fetch, const_index 15):
+    // without it that draw was solid black, and the windows had nothing see-
+    // through to go by.
+    dwords[offset++] = xenos::MakePacketType0(
+        gpu::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + 15 * 6, 6);
+    dwords[offset++] = gpu_fetch.dword_0;
+    dwords[offset++] = gpu_fetch.dword_1;
+    dwords[offset++] = gpu_fetch.dword_2;
+    dwords[offset++] = gpu_fetch.dword_3;
+    dwords[offset++] = gpu_fetch.dword_4;
+    dwords[offset++] = gpu_fetch.dword_5;
   }
   if (unk3 && system_cb_pending_.load()) {
     const uint32_t commands = xe::load_and_swap<uint32_t>(unk3.as<uint8_t*>());

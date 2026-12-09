@@ -506,6 +506,13 @@ void XamOverlayDrawer::Draw(ui::UIDrawContext& context) {
   if (!kernel::xboxkrnl::GetXamOverlaySurface(surface) || !surface.frames_run) {
     return;
   }
+  // (With the title drawn behind its windows - fetch constant 15 - xam's
+  // surface is a whole picture: once it's stopped drawing - its windows
+  // closed - it isn't laid over the title any more, or a still of the title
+  // would stay on top.)
+  if (surface.ms_since_set > 500 && !kernel::xam::b360::XamLleUiActive()) {
+    return;
+  }
   if (!logged_) {
     logged_ = true;
     XELOGI(

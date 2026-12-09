@@ -539,6 +539,16 @@ constexpr char kConsoleWindowsPatches[] = "816b7fb0=ret:0";
 constexpr char kConsoleWindowsHleExports[] =
     "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250";
 constexpr char kOldHleExports[] = "190,191,198,2AD";
+// The title's system screens that go to the console's own xam with its
+// windows - the defaults (Sign In, the keyboard, message boxes, the device
+// selector, creating a profile, a gamer card by XUID) and (Chris, 9 Dec: "the
+// profile window still opens basically360's window") the dashboard's own
+// gamer card (2C4), achievements (2C5), games (2D0), passcode checks (2D8,
+// 46D), options (4ED) and creating a profile (5D9). Never the payment,
+// Marketplace or Gold ones.
+constexpr char kConsoleWindowsForward[] =
+    "2BC,2BD,2BE,2BF,2C1,2C4,2C5,2CA,2CB,2CF,2D0,2D5,2D8,2DC,46D,4ED,5D9";
+constexpr char kOldForward[] = "2BC,2BD,2BE,2BF,2C1,2CA,2CB,2CF,2D5,2DC";
 
 void ApplyConsoleWindowsPreset() {
   if (!cvars::b360_console_windows) {
@@ -557,6 +567,10 @@ void ApplyConsoleWindowsPreset() {
   if (cvars::b360_xam_lle_hle_exports.empty() ||
       cvars::b360_xam_lle_hle_exports == kOldHleExports) {
     OVERRIDE_string(b360_xam_lle_hle_exports, kConsoleWindowsHleExports);
+  }
+  if (cvars::b360_xam_lle_forward_ordinals.empty() ||
+      cvars::b360_xam_lle_forward_ordinals == kOldForward) {
+    OVERRIDE_string(b360_xam_lle_forward_ordinals, kConsoleWindowsForward);
   }
   XELOGI("Basically360: the console's own system windows are on");
 }

@@ -58,6 +58,9 @@ class XamOverlayDrawer final : public ui::UIDrawer {
   uint32_t offsets_pitch_ = 0;
   std::vector<uint8_t> backdrop_;
   std::vector<uint8_t> near_;
+  // Dark pixels joined to the backdrop through dark pixels (fading bars).
+  std::vector<uint8_t> dark_;
+  std::vector<uint32_t> dark_queue_;
   std::vector<uint8_t> near_across_;
   // Each pixel's colour in the last frame, and what it was before it started
   // going darker (a fade-out), for b360_xam_overlay_fades.

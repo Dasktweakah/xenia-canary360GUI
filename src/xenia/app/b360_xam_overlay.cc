@@ -64,6 +64,14 @@ DEFINE_bool(b360_xam_overlay_fades, false,
             "default: it took text drawn as a highlight moved for fades, and "
             "the frame stayed once xam stopped drawing (Chris, 9 Dec).",
             "Kernel");
+DEFINE_uint32(b360_xam_overlay_dark, 48,
+              "Basically360: how bright (0-255) a dark part of xam's screens "
+              "joined to its black backdrop can be and still be drawn partly "
+              "see-through, as bright as it is - a bar fading in or out over "
+              "the backdrop (here black; on the console the dimmed title): "
+              "Chris's recording, 9 Dec, the message box's header turning into "
+              "the Guide's. 0: off.",
+              "Kernel");
 DEFINE_path(b360_xam_overlay_dump_frames, "",
             "Basically360 (diagnostics): a folder each new frame of xam's "
             "overlay surface is written into, raw, as frame_NNNN.bin (the "
@@ -229,6 +237,64 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
     }
   }
 
+  // Dark parts joined to the backdrop through dark parts (no brighter than
+  // b360_xam_overlay_dark): a bar fading in or out over the black, a shadow -
+  // drawn partly see-through below (a dark band, kept opaque, was the "black
+  // trail" behind the message box's header, frames from Chris's PC, 9 Dec).
+  const uint32_t dark_limit =
+      std::min<uint32_t>(cvars::b360_xam_overlay_dark, 200);
+  dark_.assign(count, 0);
+  if (dark_limit) {
+    auto bright = [&](size_t j) {
+      const uint8_t* q = source + offsets_[j];
+      return std::max({q[r], q[g], q[b]});
+    };
+    dark_queue_.clear();
+    for (size_t i = 0; i < count; ++i) {
+      if (backdrop_[i]) {
+        dark_queue_.push_back(uint32_t(i));
+      }
+    }
+    for (size_t k = 0; k < dark_queue_.size(); ++k) {
+      const uint32_t i = dark_queue_[k];
+      const uint32_t x = i % width, y = i / width;
+      const uint32_t next[4] = {x > 0 ? i - 1 : UINT32_MAX,
+                                x + 1 < width ? i + 1 : UINT32_MAX,
+                                y > 0 ? i - width : UINT32_MAX,
+                                y + 1 < height ? i + width : UINT32_MAX};
+      for (uint32_t j : next) {
+        if (j == UINT32_MAX || backdrop_[j] || dark_[j]) {
+          continue;
+        }
+        if (bright(j) <= dark_limit) {
+          dark_[j] = 1;
+          dark_queue_.push_back(j);
+        }
+      }
+    }
+    // (not the dark edges of something bright - text, a panel's rim: those
+    // are measured against it below)
+    for (size_t i = 0; i < count; ++i) {
+      if (!dark_[i]) {
+        continue;
+      }
+      const int x = int(i % width), y = int(i / width);
+      for (int dy = -2; dy <= 2 && dark_[i]; ++dy) {
+        for (int dx = -2; dx <= 2; ++dx) {
+          const int xx = x + dx, yy = y + dy;
+          if (xx < 0 || yy < 0 || xx >= int(width) || yy >= int(height)) {
+            continue;
+          }
+          const size_t j = size_t(yy) * width + size_t(xx);
+          if (!backdrop_[j] && bright(j) > dark_limit) {
+            dark_[i] = 2;  // (marked: not a dark part after all)
+            break;
+          }
+        }
+      }
+    }
+  }
+
   pixels_.resize(count * 4);
   const bool fades = cvars::b360_xam_overlay_fades;
   if (previous_.size() != count * 3) {
@@ -288,6 +354,15 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
       red = green = blue = 0;
       alpha = 0;
       ++backdrop_count;
+    } else if (dark_[i] == 1 && alpha == 255) {
+      // A dark part over the backdrop: as see-through as it's dark.
+      const uint32_t m = std::max({red, green, blue});
+      alpha = std::min(255u, m * 255u / dark_limit);
+      if (alpha) {
+        red = std::min(255u, red * 255u / alpha);
+        green = std::min(255u, green * 255u / alpha);
+        blue = std::min(255u, blue * 255u / alpha);
+      }
     } else if (near_[i] && alpha == 255) {
       // Drawn over the black: as much of it shows as the pixel is bright next
       // to what it's the edge of (the brightest of the drawn pixels round

@@ -95,6 +95,18 @@ DEFINE_string(b360_xam_lle_forward_ordinals,
               "XamShowGamerCardUIForXUID.",
               "Kernel");
 DEFINE_string(
+    b360_xam_lle_forward_dash_ordinals,
+    "2C0,2CC,2CE,2D6,2E4,2E9,301,305,306,624,6A4,7D6,B38,B39",
+    "Basically360: with b360_xam_lle_forward, more xam ordinals (hex, "
+    "comma-separated) that go to the real xam.xex when the title is the 360 "
+    "dashboard (FFFE07D1) - by default the rest of its system screens "
+    "(messages, composing a message, friend requests, the party and party "
+    "invites, video chat, joining a session, friends of friends, beacons, "
+    "posting to social sites, the avatar creator...), so none of its windows "
+    "are Basically360's. Never the payment, Marketplace, Gold, Live sign-up, "
+    "terms of use or two-factor ones (2D1, 2E8, 3BE, 543, 59C, 6A5, 6A8).",
+    "Kernel");
+DEFINE_string(
     b360_xam_lle_hle_exports, "190,191,198,2AD",
     "Basically360: xam ordinals (hex, comma-separated) whose code in the real "
     "xam.xex is replaced by Xenia's own - by default the controller reads "
@@ -136,9 +148,10 @@ DEFINE_string(b360_xam_lle_later, "",
               "Kernel");
 DEFINE_bool(b360_xam_lle_guide, false,
             "Basically360: with b360_xam_lle, also call xam.xex's "
-            "XamShowGuideUI when the Guide button goes down. Off: xam's HUD "
-            "reads the Guide button itself (seen on Chris's PC, 8 Dec), and "
-            "both together could open and close it at once.",
+            "XamShowGuideUI when the Guide button goes down (always on with "
+            "b360_console_windows: the HUD doesn't open it by itself in "
+            "Xenia - Chris, 9 Dec; it's skipped if one of xam's screens is "
+            "already up, or comes up by itself within 300 ms).",
             "Kernel");
 DEFINE_string(b360_dump_threads, "",
               "Basically360 (diagnostics): times (ms after the console's xam "
@@ -790,23 +803,42 @@ std::vector<uint16_t> ParseOrdinals(const std::string& text) {
 }
 }  // namespace
 
-uint32_t XamLleTitleImport(uint16_t ordinal) {
+uint32_t XamLleTitleImport(uint16_t ordinal, uint32_t title_id) {
   if (!cvars::b360_xam_lle_forward || !loaded_.load() || !module_) {
     return 0;
   }
-  static const std::vector<uint16_t> forward =
-      ParseOrdinals(cvars::b360_xam_lle_forward_ordinals);
-  for (auto f : forward) {
-    if (f == ordinal) {
-      const uint32_t address = module_->GetProcAddressByOrdinal(ordinal);
-      XELOGI(
-          "Basically360 xam: the title's xam import {:03X} goes to the "
-          "real xam ({:08X})",
-          ordinal, address);
-      return address;
+  // Never these, whatever the lists say: payment, Marketplace, Gold, Live
+  // sign-up, terms of use, two-factor.
+  static const uint16_t kNever[] = {0x2D1, 0x2DA, 0x2E7, 0x2E8, 0x2C7,
+                                    0x3BE, 0x543, 0x59C, 0x6A5, 0x6A7,
+                                    0x6A8, 0x6A9, 0xB3A, 0xB3B};
+  for (auto n : kNever) {
+    if (n == ordinal) {
+      return 0;
     }
   }
-  return 0;
+  static const std::vector<uint16_t> forward =
+      ParseOrdinals(cvars::b360_xam_lle_forward_ordinals);
+  static const std::vector<uint16_t> forward_dash =
+      ParseOrdinals(cvars::b360_xam_lle_forward_dash_ordinals);
+  bool listed = false;
+  for (auto f : forward) {
+    listed |= f == ordinal;
+  }
+  if (title_id == 0xFFFE07D1) {
+    for (auto f : forward_dash) {
+      listed |= f == ordinal;
+    }
+  }
+  if (!listed) {
+    return 0;
+  }
+  const uint32_t address = module_->GetProcAddressByOrdinal(ordinal);
+  XELOGI(
+      "Basically360 xam: the title's xam import {:03X} goes to the real xam "
+      "({:08X})",
+      ordinal, address);
+  return address;
 }
 
 bool LoadXamLle() {
@@ -874,8 +906,19 @@ void RunGuestAsync(const char* name, std::function<void()> work) {
 }
 }  // namespace
 
+namespace {
+bool GuideWatchOn() {
+  return cvars::b360_xam_lle_guide || cvars::b360_console_windows;
+}
+}  // namespace
+
 void XamLleGuideButton(uint32_t user_index) {
-  if (!cvars::b360_xam_lle_guide || !loaded_.load() || !module_) {
+  if (!GuideWatchOn() || !loaded_.load() || !module_) {
+    return;
+  }
+  // One of xam's screens already up (the Guide itself among them): xam reads
+  // the buttons then, as on the console.
+  if (XamLleUiActive()) {
     return;
   }
   // Not while one is still opening.
@@ -894,6 +937,12 @@ void XamLleGuideButton(uint32_t user_index) {
   XELOGI("Basically360 xam: Guide button (player {}) - XamShowGuideUI",
          user_index + 1);
   RunGuestAsync("Basically360 Guide", [show_guide, user_index] {
+    // (If the HUD saw the button and opened it itself, leave it at that.)
+    xe::threading::Sleep(std::chrono::milliseconds(300));
+    if (XamLleUiActive()) {
+      XELOGI("Basically360 xam: the HUD opened the Guide itself");
+      return;
+    }
     uint64_t args[1] = {user_index};
     uint64_t r = kernel_state()->processor()->Execute(
         XThread::GetCurrentThread()->thread_state(), show_guide, args, 1);
@@ -905,7 +954,7 @@ namespace {
 // The Guide button, watched on the host (the dashboard and xam read keystrokes,
 // which have no Guide key): each press opens the console's own Guide.
 void StartGuideWatch() {
-  if (!cvars::b360_xam_lle_guide) {
+  if (!GuideWatchOn()) {
     return;
   }
   std::thread([]() {

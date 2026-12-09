@@ -42,8 +42,10 @@ bool LoadXamLle();
 
 // With --b360_xam_lle_forward: the real xam.xex's export for an ordinal the
 // title imports, when it's in b360_xam_lle_forward_ordinals (its system
-// screens); 0 otherwise.
-uint32_t XamLleTitleImport(uint16_t ordinal);
+// screens) or, for the dashboard (title_id FFFE07D1),
+// b360_xam_lle_forward_dash_ordinals; 0 otherwise (and always for payment,
+// Marketplace and Gold screens).
+uint32_t XamLleTitleImport(uint16_t ordinal, uint32_t title_id);
 
 // Whether the real xam.xex is loaded (StartXamLle succeeded).
 bool XamLleLoaded();

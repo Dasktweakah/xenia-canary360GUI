@@ -1327,7 +1327,9 @@ bool XexModule::SetupLibraryImports(const std::string_view name,
       }
     }
     if (!user_export_addr && title_xam_imports) {
-      user_export_addr = kernel::xam::b360::XamLleTitleImport(ordinal);
+      const auto* exec_info = opt_execution_info();
+      user_export_addr = kernel::xam::b360::XamLleTitleImport(
+          ordinal, exec_info ? uint32_t(exec_info->title_id) : 0);
     }
     if (user_export_addr) {
       // Resolved against the real xam above.

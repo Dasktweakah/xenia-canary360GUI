@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 
 #include "xenia/base/cvar.h"
@@ -53,6 +54,13 @@ DEFINE_uint32(b360_xam_overlay_backdrop_ms, 200,
 DEFINE_path(b360_xam_overlay_dump, "",
             "Basically360: a file xam's overlay surface is written to, raw (as "
             "in guest memory), for checking - the fullest frame so far.",
+            "Kernel");
+DEFINE_bool(b360_xam_overlay_fades, true,
+            "Basically360: parts of xam's screens fading out (going darker, "
+            "frame by frame, keeping their colour - drawn over its black "
+            "backdrop) fade to see-through instead, as on the console, where "
+            "they fade over the dimmed title (Chris, 9 Dec: the message box's "
+            "header left a black trail as it turned into the Guide's).",
             "Kernel");
 DEFINE_path(b360_xam_overlay_dump_frames, "",
             "Basically360 (diagnostics): a folder each new frame of xam's "
@@ -220,6 +228,11 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
   }
 
   pixels_.resize(count * 4);
+  const bool fades = cvars::b360_xam_overlay_fades;
+  if (previous_.size() != count * 3) {
+    previous_.assign(count * 3, 0);
+    before_fade_.assign(count * 3, 0);
+  }
   bool visible = false;
   size_t backdrop_count = 0;
   for (size_t i = 0; i < count; ++i) {
@@ -227,6 +240,46 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
     uint8_t* out = pixels_.data() + i * 4;
     uint32_t alpha = p[a];
     uint32_t red = p[r], green = p[g], blue = p[b];
+    // Fading out? Changed since the last frame, darker than before it began
+    // to change, the same colour: as see-through as it's dark, in the colour
+    // it had (the console fades it over the dimmed title; here xam fades it
+    // into its black backdrop).
+    uint32_t fade = 255;
+    if (fades) {
+      uint8_t* last = previous_.data() + i * 3;
+      uint8_t* before = before_fade_.data() + i * 3;
+      const bool changed =
+          last[0] != red || last[1] != green || last[2] != blue;
+      last[0] = uint8_t(red);
+      last[1] = uint8_t(green);
+      last[2] = uint8_t(blue);
+      const uint32_t m = std::max({red, green, blue});
+      const uint32_t mb = std::max({before[0], before[1], before[2]});
+      bool fading = false;
+      if (changed && !backdrop_[i] && mb >= 24 && m * 100 < mb * 94) {
+        // (the same colour, scaled: each channel within 8% of where it
+        // would be)
+        const uint32_t tolerance = mb * 255 * 8 / 100;
+        fading = uint32_t(std::abs(int(red * mb) - int(before[0] * m))) <=
+                     tolerance &&
+                 uint32_t(std::abs(int(green * mb) - int(before[1] * m))) <=
+                     tolerance &&
+                 uint32_t(std::abs(int(blue * mb) - int(before[2] * m))) <=
+                     tolerance;
+      }
+      if (fading) {
+        fade = m * 255 / mb;
+        red = before[0];
+        green = before[1];
+        blue = before[2];
+      } else if (backdrop_[i]) {
+        before[0] = before[1] = before[2] = 0;
+      } else {
+        before[0] = uint8_t(red);
+        before[1] = uint8_t(green);
+        before[2] = uint8_t(blue);
+      }
+    }
     if (backdrop_[i]) {
       // the backdrop itself: see-through here - the dim is drawn on its own,
       // under the surface (Draw), so it can come in as the console's does
@@ -305,6 +358,9 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
       red = std::min(255u, red * 255u / alpha);
       green = std::min(255u, green * 255u / alpha);
       blue = std::min(255u, blue * 255u / alpha);
+    }
+    if (fade != 255) {
+      alpha = alpha * fade / 255;
     }
     if (alpha) {
       visible = true;

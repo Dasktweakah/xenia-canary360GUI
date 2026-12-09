@@ -59,6 +59,10 @@ class XamOverlayDrawer final : public ui::UIDrawer {
   std::vector<uint8_t> backdrop_;
   std::vector<uint8_t> near_;
   std::vector<uint8_t> near_across_;
+  // Each pixel's colour in the last frame, and what it was before it started
+  // going darker (a fade-out), for b360_xam_overlay_fades.
+  std::vector<uint8_t> previous_;
+  std::vector<uint8_t> before_fade_;
   uint32_t texture_width_ = 0;
   uint32_t texture_height_ = 0;
   uint32_t dumped_nonzero_ = 0;

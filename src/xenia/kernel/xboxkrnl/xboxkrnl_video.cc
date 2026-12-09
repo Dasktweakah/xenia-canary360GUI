@@ -13,6 +13,7 @@
 #include <thread>
 
 #include <atomic>
+#include <cstdlib>
 #include <cstring>
 #include <mutex>
 
@@ -41,6 +42,14 @@ DEFINE_bool(b360_xam_clear, true,
             "them here before it draws the next, its see-through backdrop "
             "and fades built up to solid black over the frames; cleared, its "
             "surface keeps real transparency, and the console's own dim.",
+            "Video");
+DEFINE_string(b360_xam_clear_color, "",
+              "Basically360 (diagnostics): RB_COLOR_CLEAR (hex ARGB) for "
+              "b360_xam_clear, in place of xam's own.",
+              "Video");
+DEFINE_bool(b360_xam_skip_backdrop, false,
+            "Basically360 (diagnostics): xam's first draw of a frame (its "
+            "backdrop) left out.",
             "Video");
 DEFINE_path(b360_xam_dump_commands, "",
             "Basically360 (diagnostics): a folder xam's command buffers (the "
@@ -730,6 +739,7 @@ void VdSwap_entry(
         if (auto p =
                 memory->TranslatePhysical<uint8_t*>(commands & 0x1FFFFFFF)) {
           static std::atomic<uint32_t> patched{0};
+          bool skipped_backdrop = false;
           for (uint32_t i = 0; i < length;) {
             const uint32_t h = xe::load_and_swap<uint32_t>(p + i * 4);
             const uint32_t type = h >> 30;
@@ -753,9 +763,25 @@ void VdSwap_entry(
                   }
                 }
               }
+              if (!cvars::b360_xam_clear_color.empty() && !one &&
+                  base <= 0x231E && base + n > 0x231E && i + n < length) {
+                xe::store_and_swap<uint32_t>(
+                    p + (i + 1 + (0x231E - base)) * 4,
+                    uint32_t(std::strtoul(cvars::b360_xam_clear_color.c_str(),
+                                          nullptr, 16)));
+              }
               i += 1 + n;
             } else if (type == 3) {
-              i += 1 + (((h >> 16) & 0x3FFF) + 1);
+              const uint32_t n3 = ((h >> 16) & 0x3FFF) + 1;
+              if (cvars::b360_xam_skip_backdrop && ((h >> 8) & 0x7F) == 0x22 &&
+                  !skipped_backdrop && i + 2 < length) {
+                // the first DRAW_INDX: its index count to 0
+                uint8_t* init = p + (i + 2) * 4;
+                xe::store_and_swap<uint32_t>(
+                    init, xe::load_and_swap<uint32_t>(init) & 0xFFFF);
+                skipped_backdrop = true;
+              }
+              i += 1 + n3;
             } else if (type == 2) {
               i += 1;
             } else {
@@ -796,6 +822,15 @@ void VdSwap_entry(
                 if (type == 3) {
                   const uint32_t op = (h >> 8) & 0x7F;
                   const uint32_t n = ((h >> 16) & 0x3FFF) + 1;
+                  if (op == 0x27 && i + 2 < length) {  // IM_LOAD: the shader
+                    const uint32_t a =
+                        xe::load_and_swap<uint32_t>(p + i * 4 + 4);
+                    const uint32_t c =
+                        xe::load_and_swap<uint32_t>(p + i * 4 + 8) & 0xFFFF;
+                    if (c && c < 0x10000) {
+                      write_buffer(a & ~3u, c);
+                    }
+                  }
                   if ((op == 0x3F || op == 0x37) && i + 2 < length) {
                     const uint32_t a =
                         xe::load_and_swap<uint32_t>(p + i * 4 + 4);

@@ -1533,6 +1533,18 @@ dword_result_t NetDll_XHttpSetOption_entry(dword_t caller, dword_t handle,
 }
 DECLARE_XAM_EXPORT1(NetDll_XHttpSetOption, kNetworking, kStub);
 
+dword_result_t NetDll_XHttpQueryOption_entry(dword_t caller, dword_t handle,
+                                             dword_t option, lpvoid_t buffer,
+                                             lpdword_t length) {
+  uint32_t web = 0;
+  if (b360web::QueryOption(handle, option, &web)) {
+    return web;
+  }
+  XThread::SetLastError(X_ERROR_INVALID_PARAMETER);
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XHttpQueryOption, kNetworking, kStub);
+
 // Basically360: XHttpCrackUrl(W) - WinHttpCrackUrl: splits a URL into its
 // parts (URL_COMPONENTS: a pointer and a length for each part; a NULL pointer
 // with a non-zero length gets a pointer into the URL, a buffer gets a copy).

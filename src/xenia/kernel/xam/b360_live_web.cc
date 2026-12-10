@@ -430,6 +430,12 @@ bool QueryHeaders(uint32_t request, uint32_t info_level, uint32_t name,
     case 20:  // STATUS_TEXT
       value = r->status == 200 ? "OK" : "Not Found";
       break;
+    case 0xFFFE:  // XHttp: the status code (the dashboard checks < 400)
+      value = std::to_string(r->status);
+      number = r->status;
+      numeric = true;
+      break;
+    case 9:  // XHttp: the content length (the dashboard asks for 8 bytes)
     case 5:  // CONTENT_LENGTH
       value = std::to_string(r->body.size());
       number = uint32_t(r->body.size());
@@ -480,8 +486,13 @@ bool QueryHeaders(uint32_t request, uint32_t info_level, uint32_t name,
       XThread::SetLastError(kErrorInsufficientBuffer);
       return true;
     }
-    *memory->TranslateVirtual<xe::be<uint32_t>*>(buffer) = number;
-    *length = 4;
+    if (*length >= 8) {
+      *memory->TranslateVirtual<xe::be<uint64_t>*>(buffer) = number;
+      *length = 8;
+    } else {
+      *memory->TranslateVirtual<xe::be<uint32_t>*>(buffer) = number;
+      *length = 4;
+    }
   } else {
     const uint32_t need = uint32_t(value.size()) + 1;
     if (!buffer || *length < need) {
@@ -538,6 +549,19 @@ bool SetOption(uint32_t handle, uint32_t option, uint32_t buffer,
   }
   XThread::SetLastError(0);
   *result = 1;
+  return true;
+}
+
+bool QueryOption(uint32_t handle, uint32_t option, uint32_t* result) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  if (!Find(handle)) {
+    return false;
+  }
+  // None answered (the dashboard then checks the status code itself).
+  XELOGI("Basically360 web: XHttpQueryOption({:08X}, {}) not answered", handle,
+         option);
+  XThread::SetLastError(12018);  // ERROR_WINHTTP_INCORRECT_HANDLE_TYPE
+  *result = 0;
   return true;
 }
 

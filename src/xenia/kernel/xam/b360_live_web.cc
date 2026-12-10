@@ -552,12 +552,23 @@ bool SetOption(uint32_t handle, uint32_t option, uint32_t buffer,
   return true;
 }
 
-bool QueryOption(uint32_t handle, uint32_t option, uint32_t* result) {
+bool QueryOption(uint32_t handle, uint32_t option, uint32_t buffer,
+                 uint32_t length_ptr, uint32_t* result) {
   std::lock_guard<std::mutex> lock(mutex_);
   if (!Find(handle)) {
     return false;
   }
-  // None answered (the dashboard then checks the status code itself).
+  auto memory = kernel_state()->memory();
+  // 23: the dashboard's web client asks it after the headers and keeps bit 0
+  // as a flag; it gives up if the query fails. Answered 0.
+  if (option == 23 && buffer && length_ptr &&
+      *memory->TranslateVirtual<xe::be<uint32_t>*>(length_ptr) >= 4) {
+    *memory->TranslateVirtual<xe::be<uint32_t>*>(buffer) = 0;
+    *memory->TranslateVirtual<xe::be<uint32_t>*>(length_ptr) = 4;
+    XThread::SetLastError(0);
+    *result = 1;
+    return true;
+  }
   XELOGI("Basically360 web: XHttpQueryOption({:08X}, {}) not answered", handle,
          option);
   XThread::SetLastError(12018);  // ERROR_WINHTTP_INCORRECT_HANDLE_TYPE

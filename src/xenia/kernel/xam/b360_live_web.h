@@ -49,7 +49,8 @@ bool ReadData(uint32_t request, uint32_t buffer, uint32_t size,
               uint32_t read_ptr, uint32_t* result);
 bool SetOption(uint32_t handle, uint32_t option, uint32_t buffer,
                uint32_t length, uint32_t* result);
-bool QueryOption(uint32_t handle, uint32_t option, uint32_t* result);
+bool QueryOption(uint32_t handle, uint32_t option, uint32_t buffer,
+                 uint32_t length_ptr, uint32_t* result);
 bool CloseHandle(uint32_t handle, uint32_t* result);
 // Delivers queued status callbacks for a session (on the calling thread).
 bool DoWork(uint32_t session, uint32_t* result);

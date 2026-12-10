@@ -1537,7 +1537,8 @@ dword_result_t NetDll_XHttpQueryOption_entry(dword_t caller, dword_t handle,
                                              dword_t option, lpvoid_t buffer,
                                              lpdword_t length) {
   uint32_t web = 0;
-  if (b360web::QueryOption(handle, option, &web)) {
+  if (b360web::QueryOption(handle, option, buffer.guest_address(),
+                           length.guest_address(), &web)) {
     return web;
   }
   XThread::SetLastError(X_ERROR_INVALID_PARAMETER);

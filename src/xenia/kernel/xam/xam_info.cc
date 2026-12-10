@@ -154,8 +154,8 @@ std::optional<std::string> B360LiveHive(const std::string& name) {
       {"DisplayCurrencyBalanceOnDash", "false"},  // no account balance
       {"IncludeBeaconsOpps", "0"},                // its Lua checks == "1"
       {"SearchUnavailableLocales", ""},           // search everywhere
-      // "<root>/t.<title id>/..." box art: the public picture server.
-      {"GameImageAssetUriRoot", "http://image.xboxlive.com/global"},
+      // "<root>/t.<title id>/..." box art: the pretend web host.
+      {"GameImageAssetUriRoot", "http://b360.live/global"},
   };
   auto it = values.find(name);
   if (it == values.end()) {

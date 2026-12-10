@@ -1428,6 +1428,31 @@ dword_result_t NetDll_XHttpOpenRequest_entry(
 }
 DECLARE_XAM_EXPORT1(NetDll_XHttpOpenRequest, kNetworking, kStub);
 
+// Basically360: XHttpOpenRequest with a caller-given buffer for the request
+// (the dashboard's Epix uses it). The buffer isn't needed here.
+dword_result_t NetDll_XHttpOpenRequestUsingMemory_entry(
+    dword_t caller, dword_t connect, lpstring_t verb, lpstring_t object_name,
+    lpstring_t version, lpstring_t referrer, lpdword_t reserved, dword_t flags,
+    lpvoid_t buffer, dword_t buffer_size) {
+  uint32_t web = 0;
+  if (b360web::OpenRequest(
+          connect, verb ? std::string(verb.value()) : std::string(),
+          object_name ? std::string(object_name.value()) : std::string(), flags,
+          &web)) {
+    return web;
+  }
+  XELOGI("XHttpOpenRequestUsingMemory({} {})",
+         verb ? std::string(verb.value()) : std::string("GET"),
+         object_name ? std::string(object_name.value()) : std::string());
+  if (!cvars::xnet_online || !connect) {
+    XThread::SetLastError(kWinHttpCannotConnect);
+    return 0;
+  }
+  XThread::SetLastError(X_ERROR_SUCCESS);
+  return kFakeXHttpHandle + 2;
+}
+DECLARE_XAM_EXPORT1(NetDll_XHttpOpenRequestUsingMemory, kNetworking, kStub);
+
 dword_result_t NetDll_XHttpSendRequest_entry(
     dword_t caller, dword_t request, dword_t headers, dword_t headers_length,
     dword_t optional, dword_t optional_length, dword_t total_length,

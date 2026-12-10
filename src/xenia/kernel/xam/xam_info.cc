@@ -7,6 +7,9 @@
  ******************************************************************************
  */
 
+#include <map>
+#include <optional>
+
 #include "xenia/base/clock.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
@@ -54,6 +57,7 @@ DEFINE_bool(staging_mode, 0,
             "Kernel");
 
 DECLARE_bool(xnet_online);
+DECLARE_bool(b360_local_live);
 DECLARE_string(b360_return_to);
 DECLARE_bool(b360_dash_resident);
 
@@ -131,6 +135,30 @@ dword_result_t XamGetOnlineSchema_entry() {
 }
 DECLARE_XAM_EXPORT1(XamGetOnlineSchema, kNone, kImplemented);
 
+// Basically360 (b360_local_live): the Xbox LIVE settings ("LiveHive") the
+// dashboard asks for, answered here - nothing goes to Microsoft. Seen asked by
+// 17502's dashboard (9 Dec). Not answered (as before): the Epix ones (where
+// its online pages' manifest is) and anything else.
+std::optional<std::string> B360LiveHive(const std::string& name) {
+  if (!cvars::b360_local_live) {
+    return std::nullopt;
+  }
+  static const std::map<std::string, std::string> values = {
+      {"TFAEnabled", "false"},                    // no two-factor sign-in
+      {"NielsenSoundEnabled", "false"},           // no Nielsen audio tracking
+      {"DisplayCurrencyBalanceOnDash", "false"},  // no account balance
+      {"IncludeBeaconsOpps", "0"},                // its Lua checks == "1"
+      {"SearchUnavailableLocales", ""},           // search everywhere
+      // "<root>/t.<title id>/..." box art: the public picture server.
+      {"GameImageAssetUriRoot", "http://image.xboxlive.com/global"},
+  };
+  auto it = values.find(name);
+  if (it == values.end()) {
+    return std::nullopt;
+  }
+  return it->second;
+}
+
 dword_result_t XamQueryLiveHiveA_entry(
     lpstring_t feature_name, lpstring_t value_ptr, dword_t value_buffer_size,
     pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
@@ -139,6 +167,13 @@ dword_result_t XamQueryLiveHiveA_entry(
   X_RESULT extended_error = 0x80151802;  // X_ONLINE_E_LOGON_NOT_LOGGED_ON
   if (!feature_name || !value_ptr || !value_buffer_size) {
     extended_error = X_E_INVALIDARG;
+  } else if (auto v = B360LiveHive(feature_name.value());
+             v && !cvars::xnet_online) {
+    string_util::copy_truncating(static_cast<char*>(value_ptr), *v,
+                                 value_buffer_size);
+    extended_error = X_E_SUCCESS;
+    XELOGI("XamQueryLiveHiveA({}) -> \"{}\" (Basically360)",
+           feature_name.value(), *v);
   } else if (cvars::xnet_online) {
     // Basically360: a Live service's base URL ("LiveServiceUrl.<service>").
     // Minecraft: Xbox 360 Edition signed in to Live stops with "Failed to
@@ -147,6 +182,11 @@ dword_result_t XamQueryLiveHiveA_entry(
     // (the title's requests then fail as when Live is down).
     std::string name = feature_name.value();
     const std::string prefix = "LiveServiceUrl.";
+    if (auto v = B360LiveHive(name)) {
+      string_util::copy_truncating(static_cast<char*>(value_ptr), *v,
+                                   value_buffer_size);
+      extended_error = X_E_SUCCESS;
+    }
     if (name.compare(0, prefix.size(), prefix) == 0) {
       std::string url = "http://127.0.0.1:1/" + name.substr(prefix.size());
       string_util::copy_truncating(static_cast<char*>(value_ptr), url,
@@ -154,7 +194,7 @@ dword_result_t XamQueryLiveHiveA_entry(
       extended_error = X_E_SUCCESS;
     }
     XELOGI("XamQueryLiveHiveA({}) -> {}", name,
-           extended_error == X_E_SUCCESS ? "a local address" : "not found");
+           extended_error == X_E_SUCCESS ? "answered" : "not found");
   }
 
   if (overlapped_ptr) {
@@ -202,6 +242,22 @@ dword_result_t XamQueryLiveHiveW_entry(
   X_RESULT extended_error = 0x80151802;  // X_ONLINE_E_LOGON_NOT_LOGGED_ON
   if (!feature_name || !value_ptr || !value_buffer_size) {
     extended_error = X_E_INVALIDARG;
+  } else {
+    const std::string name = xe::to_utf8(feature_name.value());
+    if (auto v = B360LiveHive(name)) {
+      const std::u16string w = xe::to_utf16(*v);
+      const uint32_t count =
+          std::min<uint32_t>(uint32_t(w.size()), value_buffer_size - 1);
+      auto out = reinterpret_cast<xe::be<uint16_t>*>(
+          static_cast<char16_t*>(value_ptr));
+      for (uint32_t i = 0; i < count; ++i) {
+        out[i] = uint16_t(w[i]);
+      }
+      out[count] = 0;
+      extended_error = X_E_SUCCESS;
+    }
+    XELOGI("XamQueryLiveHiveW({}) -> {}", name,
+           extended_error == X_E_SUCCESS ? "answered" : "not found");
   }
 
   if (overlapped_ptr) {

@@ -12,6 +12,7 @@
 #include <deque>
 #include <filesystem>
 #include <fstream>
+#include <map>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -22,6 +23,7 @@
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/title_id_utils.h"
+#include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/memory.h"
@@ -155,6 +157,135 @@ std::string ContentType(const std::filesystem::path& p) {
   return "application/octet-stream";
 }
 
+// A file from the running dashboard's "epix" section (an XUIZ archive of its
+// page layouts and built-in pages), read from its memory.
+bool DashEpixFile(const std::string& name, std::string* out) {
+  auto module = kernel_state()->GetExecutableModule();
+  if (!module) {
+    return false;
+  }
+  uint32_t address = 0, size = 0;
+  if (XFAILED(module->GetSection("epix", &address, &size)) || size < 22) {
+    return false;
+  }
+  const uint8_t* d =
+      kernel_state()->memory()->TranslateVirtual<uint8_t*>(address);
+  auto u32 = [&](size_t o) { return xe::load_and_swap<uint32_t>(d + o); };
+  auto u16 = [&](size_t o) { return xe::load_and_swap<uint16_t>(d + o); };
+  if (std::memcmp(d, "XUIZ", 4) != 0) {
+    return false;
+  }
+  const uint32_t dir_size = u32(16);
+  const uint32_t count = u16(20);
+  size_t p = 22;
+  const size_t data = 22 + size_t(dir_size);
+  for (uint32_t i = 0; i < count && p + 9 <= data; ++i) {
+    const uint32_t file_size = u32(p), offset = u32(p + 4);
+    const uint8_t length = d[p + 8];
+    std::string entry(reinterpret_cast<const char*>(d + p + 9), length);
+    p += 9 + length;
+    if (Lower(entry) == Lower(name)) {
+      if (data + offset + file_size > size) {
+        return false;
+      }
+      out->assign(reinterpret_cast<const char*>(d + data + offset), file_size);
+      if (out->compare(0, 3, "\xEF\xBB\xBF") == 0) {
+        out->erase(0, 3);
+      }
+      return true;
+    }
+  }
+  return false;
+}
+
+// The <channel> blocks of a manifest, with their ids.
+struct ChannelBlock {
+  size_t start, end;
+  std::string id;
+};
+std::vector<ChannelBlock> Channels(const std::string& xml) {
+  std::vector<ChannelBlock> out;
+  size_t p = 0;
+  while ((p = xml.find("<channel>", p)) != std::string::npos) {
+    size_t e = xml.find("</channel>", p);
+    if (e == std::string::npos) {
+      break;
+    }
+    e += 10;
+    ChannelBlock c{p, e};
+    size_t a = xml.find("<id>", p);
+    size_t b = a == std::string::npos ? a : xml.find("</id>", a);
+    if (a != std::string::npos && b != std::string::npos && b < e) {
+      c.id = xml.substr(a + 4, b - a - 4);
+    }
+    out.push_back(c);
+    p = e;
+  }
+  return out;
+}
+
+// dashhome.xml when the folder has none: the dashboard's own built-in page
+// (dashhome-offline.xml from its epix section, read from Chris's dash.xex as
+// it runs - never stored), with each channel that has a file in channels//
+// (<ID>.xml, a whole <channel> block) replaced by that file; channel files with
+// new ids are added at the end.
+bool ComposeDashHome(const std::filesystem::path& folder,
+                     std::vector<uint8_t>* body) {
+  std::error_code ec;
+  const auto channels = folder / "channels";
+  if (!std::filesystem::is_directory(channels, ec)) {
+    return false;
+  }
+  std::string xml;
+  if (!DashEpixFile("dashhome-offline.xml", &xml)) {
+    XELOGW("Basically360 web: the dashboard's built-in page isn't readable");
+    return false;
+  }
+  std::map<std::string, std::string> mine;
+  for (auto& entry : std::filesystem::directory_iterator(channels, ec)) {
+    if (Lower(entry.path().extension().string()) != ".xml") {
+      continue;
+    }
+    std::ifstream in(entry.path(), std::ios::binary);
+    std::string text((std::istreambuf_iterator<char>(in)),
+                     std::istreambuf_iterator<char>());
+    if (text.compare(0, 3, "\xEF\xBB\xBF") == 0) {
+      text.erase(0, 3);
+    }
+    mine[Lower(entry.path().stem().string())] = text;
+  }
+  auto blocks = Channels(xml);
+  std::string out;
+  size_t at = 0;
+  for (const auto& c : blocks) {
+    out += xml.substr(at, c.start - at);
+    auto it = mine.find(Lower(c.id));
+    if (it != mine.end()) {
+      out += it->second;
+      mine.erase(it);
+    } else {
+      out += xml.substr(c.start, c.end - c.start);
+    }
+    at = c.end;
+  }
+  std::string tail = xml.substr(at);
+  std::string added;
+  for (auto& [id, text] : mine) {
+    added += text + "\n";
+  }
+  size_t close = tail.rfind("</manifest>");
+  if (close != std::string::npos) {
+    tail.insert(close, added);
+  }
+  out += tail;
+  body->assign(out.begin(), out.end());
+  XELOGI(
+      "Basically360 web: dashhome.xml made from the dashboard's own page "
+      "and {}",
+      xe::path_to_utf8(channels));
+  return true;
+}
+
 // Fills in a request's response from the web folder.
 void Serve(Handle& r) {
   std::string path = r.object;
@@ -195,6 +326,10 @@ void Serve(Handle& r) {
                   std::istreambuf_iterator<char>());
     r.status = 200;
     r.content_type = ContentType(file);
+  } else if (!bad && Lower(file.filename().string()) == "dashhome.xml" &&
+             ComposeDashHome(file.parent_path(), &r.body)) {
+    r.status = 200;
+    r.content_type = "text/xml";
   } else {
     r.status = 404;
     r.content_type = "text/plain";

@@ -1,0 +1,61 @@
+/**
+ ******************************************************************************
+ * Basically360: a pretend Xbox LIVE web host for the 360 dashboard.          *
+ ******************************************************************************
+ * XHttp requests to http://b360.live/... are answered from a local folder    *
+ * (b360_live_web_root), so the dashboard's online pages (Epix manifests and  *
+ * their pictures) can come from files on this PC. Nothing here reaches the   *
+ * network. Requests to any other host keep failing as before.                *
+ ******************************************************************************
+ */
+
+#ifndef XENIA_KERNEL_XAM_B360_LIVE_WEB_H_
+#define XENIA_KERNEL_XAM_B360_LIVE_WEB_H_
+
+#include <cstdint>
+#include <optional>
+#include <string>
+
+namespace xe {
+namespace kernel {
+namespace xam {
+namespace b360web {
+
+// The pretend host name.
+constexpr char kHost[] = "b360.live";
+
+// True if the pretend web host is on (b360_local_live).
+bool Enabled();
+
+// A LiveHive value from <web root>\livehive.txt (lines of name=value), if
+// the file names it.
+std::optional<std::string> HiveOverride(const std::string& name);
+
+// XHttp. Each returns true when it handled the call (result in *result, last
+// error already set); false lets the caller do its usual thing.
+bool Open(uint32_t flags, uint32_t* result);
+bool Connect(uint32_t session, const std::string& server, uint32_t port,
+             uint32_t* result);
+bool SetStatusCallback(uint32_t handle, uint32_t callback, uint32_t flags,
+                       uint32_t* result);
+bool OpenRequest(uint32_t connect, const std::string& verb,
+                 const std::string& object, uint32_t flags, uint32_t* result);
+bool SendRequest(uint32_t request, uint32_t context, uint32_t* result);
+bool ReceiveResponse(uint32_t request, uint32_t* result);
+bool QueryHeaders(uint32_t request, uint32_t info_level, uint32_t name,
+                  uint32_t buffer, uint32_t buffer_length_ptr,
+                  uint32_t index_ptr, uint32_t* result);
+bool ReadData(uint32_t request, uint32_t buffer, uint32_t size,
+              uint32_t read_ptr, uint32_t* result);
+bool SetOption(uint32_t handle, uint32_t option, uint32_t buffer,
+               uint32_t length, uint32_t* result);
+bool CloseHandle(uint32_t handle, uint32_t* result);
+// Delivers queued status callbacks for a session (on the calling thread).
+bool DoWork(uint32_t session, uint32_t* result);
+
+}  // namespace b360web
+}  // namespace xam
+}  // namespace kernel
+}  // namespace xe
+
+#endif  // XENIA_KERNEL_XAM_B360_LIVE_WEB_H_

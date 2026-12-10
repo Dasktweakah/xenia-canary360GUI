@@ -19,6 +19,7 @@
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_live_web.h"
 #include "xenia/kernel/xam/b360_relaunch.h"
 #include "xenia/kernel/xam/b360_xamres.h"
 #include "xenia/kernel/xam/xam.h"
@@ -142,6 +143,10 @@ DECLARE_XAM_EXPORT1(XamGetOnlineSchema, kNone, kImplemented);
 std::optional<std::string> B360LiveHive(const std::string& name) {
   if (!cvars::b360_local_live) {
     return std::nullopt;
+  }
+  // The pretend web host's livehive.txt first (the dashboard only).
+  if (auto v = b360web::HiveOverride(name)) {
+    return v;
   }
   static const std::map<std::string, std::string> values = {
       {"TFAEnabled", "false"},                    // no two-factor sign-in

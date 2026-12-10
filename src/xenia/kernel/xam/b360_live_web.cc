@@ -1,0 +1,630 @@
+/**
+ ******************************************************************************
+ * Basically360: a pretend Xbox LIVE web host for the 360 dashboard.          *
+ * See b360_live_web.h.                                                       *
+ ******************************************************************************
+ */
+
+#include "xenia/kernel/xam/b360_live_web.h"
+
+#include <algorithm>
+#include <cctype>
+#include <deque>
+#include <filesystem>
+#include <fstream>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
+
+#include "xenia/base/cvar.h"
+#include "xenia/base/logging.h"
+#include "xenia/base/string_util.h"
+#include "xenia/emulator.h"
+#include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/title_id_utils.h"
+#include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xthread.h"
+#include "xenia/memory.h"
+
+DECLARE_bool(b360_local_live);
+DEFINE_path(b360_live_web_root, "",
+            "Basically360: the folder the dashboard's pretend Xbox LIVE web "
+            "host (http://b360.live/...) is served from, with b360_local_live. "
+            "Empty: \"Xbox LIVE web\" in the storage root. A livehive.txt "
+            "there (name=value lines) answers LiveHive settings.",
+            "Live");
+
+namespace xe {
+namespace kernel {
+namespace xam {
+namespace b360web {
+
+namespace {
+
+// WinHTTP's values (XHttp is WinHTTP).
+constexpr uint32_t kFlagAsync = 0x10000000;
+constexpr uint32_t kStatusHandleClosing = 0x00000800;
+constexpr uint32_t kStatusHeadersAvailable = 0x00020000;
+constexpr uint32_t kStatusReadComplete = 0x00080000;
+constexpr uint32_t kStatusSendRequestComplete = 0x00400000;
+constexpr uint32_t kErrorInsufficientBuffer = 122;
+constexpr uint32_t kErrorInvalidHandle = 6;
+constexpr uint32_t kErrorIncorrectHandleState = 12019;
+constexpr uint32_t kErrorHeaderNotFound = 12150;
+constexpr uint32_t kQueryCustom = 65535;
+constexpr uint32_t kQueryFlagNumber = 0x20000000;
+constexpr uint32_t kOptionContextValue = 45;
+
+enum class Kind { kSession, kConnect, kRequest };
+
+struct Handle {
+  Kind kind;
+  uint32_t session = 0;  // the session it belongs to (itself for a session)
+  uint32_t parent = 0;
+  bool async = false;
+  uint32_t callback = 0;
+  uint32_t notify_flags = 0;
+  uint32_t context = 0;
+  std::string host;
+  std::string verb;
+  std::string object;
+  bool sent = false;
+  bool received = false;
+  uint32_t status = 0;
+  std::string content_type;
+  std::vector<uint8_t> body;
+  size_t read_pos = 0;
+};
+
+struct Pending {
+  uint32_t handle;
+  uint32_t session;
+  uint32_t status;
+  uint32_t info;  // guest address, or 0
+  uint32_t info_length;
+  bool info_is_handle;  // info: a pointer to the handle (allocated on delivery)
+};
+
+std::mutex mutex_;
+std::unordered_map<uint32_t, Handle> handles_;
+std::deque<Pending> pending_;
+uint32_t next_handle_ = 0x4E570010;  // 'NW'
+
+uint32_t NewHandle(Handle h) {
+  uint32_t id = next_handle_;
+  next_handle_ += 4;
+  if (h.kind == Kind::kSession) {
+    h.session = id;
+  }
+  handles_.emplace(id, std::move(h));
+  return id;
+}
+
+Handle* Find(uint32_t id) {
+  auto it = handles_.find(id);
+  return it == handles_.end() ? nullptr : &it->second;
+}
+
+std::filesystem::path Root() {
+  if (!cvars::b360_live_web_root.empty()) {
+    return cvars::b360_live_web_root;
+  }
+  return kernel_state()->emulator()->storage_root() / "Xbox LIVE web";
+}
+
+std::string Lower(std::string s) {
+  std::transform(s.begin(), s.end(), s.begin(),
+                 [](unsigned char c) { return char(std::tolower(c)); });
+  return s;
+}
+
+std::string UrlDecode(const std::string& s) {
+  std::string out;
+  for (size_t i = 0; i < s.size(); ++i) {
+    if (s[i] == '%' && i + 2 < s.size() && std::isxdigit(uint8_t(s[i + 1])) &&
+        std::isxdigit(uint8_t(s[i + 2]))) {
+      out.push_back(char(std::stoi(s.substr(i + 1, 2), nullptr, 16)));
+      i += 2;
+    } else {
+      out.push_back(s[i]);
+    }
+  }
+  return out;
+}
+
+std::string ContentType(const std::filesystem::path& p) {
+  std::string ext = Lower(p.extension().string());
+  if (ext == ".xml" || ext == ".manifest") {
+    return "text/xml";
+  }
+  if (ext == ".png") {
+    return "image/png";
+  }
+  if (ext == ".jpg" || ext == ".jpeg") {
+    return "image/jpeg";
+  }
+  if (ext == ".gif") {
+    return "image/gif";
+  }
+  if (ext == ".json") {
+    return "application/json";
+  }
+  if (ext == ".txt") {
+    return "text/plain";
+  }
+  return "application/octet-stream";
+}
+
+// Fills in a request's response from the web folder.
+void Serve(Handle& r) {
+  std::string path = r.object;
+  size_t q = path.find_first_of("?#");
+  std::string query;
+  if (q != std::string::npos) {
+    query = path.substr(q);
+    path.resize(q);
+  }
+  path = UrlDecode(path);
+  std::filesystem::path rel;
+  bool bad = false;
+  size_t start = 0;
+  while (start <= path.size()) {
+    size_t end = path.find('/', start);
+    if (end == std::string::npos) {
+      end = path.size();
+    }
+    std::string part = path.substr(start, end - start);
+    if (part == "..") {
+      bad = true;
+    }
+    if (!part.empty() && part != ".") {
+      rel /= xe::to_path(part);
+    }
+    start = end + 1;
+  }
+  std::filesystem::path file = Root() / rel;
+  std::error_code ec;
+  if (!bad && std::filesystem::is_directory(file, ec)) {
+    file /= "index.xml";
+  }
+  r.body.clear();
+  r.read_pos = 0;
+  if (!bad && std::filesystem::is_regular_file(file, ec)) {
+    std::ifstream in(file, std::ios::binary);
+    r.body.assign(std::istreambuf_iterator<char>(in),
+                  std::istreambuf_iterator<char>());
+    r.status = 200;
+    r.content_type = ContentType(file);
+  } else {
+    r.status = 404;
+    r.content_type = "text/plain";
+  }
+  if (r.verb == "HEAD") {
+    r.body.clear();
+  }
+  XELOGI("Basically360 web: {} http://{}{} -> {} ({} bytes){}", r.verb, r.host,
+         r.object, r.status, r.body.size(),
+         r.status == 404
+             ? fmt::format(" [looked for {}]", xe::path_to_utf8(file))
+             : std::string());
+}
+
+void Queue(const Handle& h, uint32_t id, uint32_t status, uint32_t info,
+           uint32_t info_length, bool info_is_handle = false) {
+  if (!h.async || !h.callback || !(h.notify_flags & status)) {
+    return;
+  }
+  pending_.push_back(
+      {id, h.session, status, info, info_length, info_is_handle});
+}
+
+// The callback a handle reports to: its own, else its parent's (WinHTTP
+// handles inherit the callback of the handle they were made from).
+void Inherit(Handle& h) {
+  if (h.callback || !h.parent) {
+    return;
+  }
+  if (Handle* p = Find(h.parent)) {
+    if (!p->callback) {
+      Inherit(*p);
+    }
+    h.callback = p->callback;
+    h.notify_flags = p->notify_flags;
+  }
+}
+
+std::string RawHeaders(const Handle& r) {
+  return fmt::format(
+      "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nContent-Type: {}\r\n"
+      "Cache-Control: no-cache\r\n\r\n",
+      r.status, r.status == 200 ? "OK" : "Not Found", r.body.size(),
+      r.content_type);
+}
+
+}  // namespace
+
+// Only the dashboard: games keep the old behaviour (see xam_net.cc).
+bool Enabled() {
+  return cvars::b360_local_live && kernel_state()->title_id() == kDashboardID;
+}
+
+std::optional<std::string> HiveOverride(const std::string& name) {
+  if (!Enabled()) {
+    return std::nullopt;
+  }
+  std::ifstream in(Root() / "livehive.txt");
+  std::string line;
+  while (std::getline(in, line)) {
+    if (!line.empty() && line.back() == '\r') {
+      line.pop_back();
+    }
+    if (line.empty() || line[0] == '#' || line[0] == ';') {
+      continue;
+    }
+    size_t eq = line.find('=');
+    if (eq == std::string::npos) {
+      continue;
+    }
+    std::string key = line.substr(0, eq);
+    while (!key.empty() && key.back() == ' ') {
+      key.pop_back();
+    }
+    if (key != name) {
+      continue;
+    }
+    std::string value = line.substr(eq + 1);
+    while (!value.empty() && value.front() == ' ') {
+      value.erase(0, 1);
+    }
+    return value;
+  }
+  return std::nullopt;
+}
+
+bool Open(uint32_t flags, uint32_t* result) {
+  if (!Enabled()) {
+    return false;
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  Handle h{Kind::kSession};
+  h.async = (flags & kFlagAsync) != 0;
+  *result = NewHandle(std::move(h));
+  XELOGI("Basically360 web: XHttpOpen(flags {:08X}) -> {:08X}{}", flags,
+         *result, (flags & kFlagAsync) ? " (async)" : "");
+  XThread::SetLastError(0);
+  return true;
+}
+
+bool Connect(uint32_t session, const std::string& server, uint32_t port,
+             uint32_t* result) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Handle* s = Find(session);
+  if (!s) {
+    return false;
+  }
+  if (Lower(server) != kHost) {
+    // Some other host: nothing to reach (as before).
+    XELOGI("Basically360 web: XHttpConnect({}:{}) -> not here", server, port);
+    XThread::SetLastError(12029);  // ERROR_WINHTTP_CANNOT_CONNECT
+    *result = 0;
+    return true;
+  }
+  Handle h{Kind::kConnect};
+  h.session = s->session;
+  h.parent = session;
+  h.async = s->async;
+  h.host = Lower(server);
+  *result = NewHandle(std::move(h));
+  XThread::SetLastError(0);
+  return true;
+}
+
+bool SetStatusCallback(uint32_t handle, uint32_t callback, uint32_t flags,
+                       uint32_t* result) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Handle* h = Find(handle);
+  if (!h) {
+    return false;
+  }
+  *result = h->callback;
+  h->callback = callback;
+  h->notify_flags = flags;
+  XELOGI("Basically360 web: XHttpSetStatusCallback({:08X}, {:08X}, {:08X})",
+         handle, callback, flags);
+  XThread::SetLastError(0);
+  return true;
+}
+
+bool OpenRequest(uint32_t connect, const std::string& verb,
+                 const std::string& object, uint32_t flags, uint32_t* result) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Handle* c = Find(connect);
+  if (!c) {
+    return false;
+  }
+  Handle h{Kind::kRequest};
+  h.session = c->session;
+  h.parent = connect;
+  h.async = c->async;
+  h.host = c->host;
+  h.verb = verb.empty() ? "GET" : verb;
+  h.object = object.empty() ? "/" : object;
+  if (h.object[0] != '/') {
+    h.object.insert(h.object.begin(), '/');
+  }
+  *result = NewHandle(std::move(h));
+  XThread::SetLastError(0);
+  return true;
+}
+
+bool SendRequest(uint32_t request, uint32_t context, uint32_t* result) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Handle* r = Find(request);
+  if (!r) {
+    return false;
+  }
+  if (r->kind != Kind::kRequest) {
+    XThread::SetLastError(kErrorIncorrectHandleState);
+    *result = 0;
+    return true;
+  }
+  if (context) {
+    r->context = context;
+  }
+  Inherit(*r);
+  Serve(*r);
+  r->sent = true;
+  Queue(*r, request, kStatusSendRequestComplete, 0, 0);
+  XThread::SetLastError(0);
+  *result = 1;
+  return true;
+}
+
+bool ReceiveResponse(uint32_t request, uint32_t* result) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Handle* r = Find(request);
+  if (!r) {
+    return false;
+  }
+  if (!r->sent) {
+    XThread::SetLastError(kErrorIncorrectHandleState);
+    *result = 0;
+    return true;
+  }
+  r->received = true;
+  Queue(*r, request, kStatusHeadersAvailable, 0, 0);
+  XThread::SetLastError(0);
+  *result = 1;
+  return true;
+}
+
+bool QueryHeaders(uint32_t request, uint32_t info_level, uint32_t name,
+                  uint32_t buffer, uint32_t buffer_length_ptr,
+                  uint32_t index_ptr, uint32_t* result) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Handle* r = Find(request);
+  if (!r) {
+    return false;
+  }
+  auto memory = kernel_state()->memory();
+  *result = 0;
+  if (!r->received || !buffer_length_ptr) {
+    XThread::SetLastError(kErrorIncorrectHandleState);
+    return true;
+  }
+  auto length = memory->TranslateVirtual<xe::be<uint32_t>*>(buffer_length_ptr);
+  if (index_ptr && *memory->TranslateVirtual<xe::be<uint32_t>*>(index_ptr)) {
+    XThread::SetLastError(kErrorHeaderNotFound);
+    return true;
+  }
+  const uint32_t level = info_level & 0xFFFF;
+  std::string value;
+  bool numeric = false;
+  uint32_t number = 0;
+  switch (level) {
+    case 19:  // STATUS_CODE
+      value = std::to_string(r->status);
+      number = r->status;
+      numeric = true;
+      break;
+    case 20:  // STATUS_TEXT
+      value = r->status == 200 ? "OK" : "Not Found";
+      break;
+    case 5:  // CONTENT_LENGTH
+      value = std::to_string(r->body.size());
+      number = uint32_t(r->body.size());
+      numeric = true;
+      break;
+    case 1:  // CONTENT_TYPE
+      value = r->content_type;
+      break;
+    case 18:  // VERSION
+      value = "HTTP/1.1";
+      break;
+    case 21:  // RAW_HEADERS (NUL separated)
+      value = RawHeaders(*r);
+      std::replace(value.begin(), value.end(), '\r', '\0');
+      value.erase(std::remove(value.begin(), value.end(), '\n'), value.end());
+      break;
+    case 22:  // RAW_HEADERS_CRLF
+      value = RawHeaders(*r);
+      break;
+    case kQueryCustom: {
+      std::string n = name ? Lower(memory->TranslateVirtual<const char*>(name))
+                           : std::string();
+      if (n == "content-length") {
+        value = std::to_string(r->body.size());
+        number = uint32_t(r->body.size());
+        numeric = true;
+      } else if (n == "content-type") {
+        value = r->content_type;
+      } else {
+        XThread::SetLastError(kErrorHeaderNotFound);
+        return true;
+      }
+      break;
+    }
+    default:
+      XELOGI("Basically360 web: XHttpQueryHeaders({:08X}) not answered",
+             info_level);
+      XThread::SetLastError(kErrorHeaderNotFound);
+      return true;
+  }
+  if (info_level & kQueryFlagNumber) {
+    if (!numeric) {
+      XThread::SetLastError(kErrorHeaderNotFound);
+      return true;
+    }
+    if (!buffer || *length < 4) {
+      *length = 4;
+      XThread::SetLastError(kErrorInsufficientBuffer);
+      return true;
+    }
+    *memory->TranslateVirtual<xe::be<uint32_t>*>(buffer) = number;
+    *length = 4;
+  } else {
+    const uint32_t need = uint32_t(value.size()) + 1;
+    if (!buffer || *length < need) {
+      *length = need;
+      XThread::SetLastError(kErrorInsufficientBuffer);
+      return true;
+    }
+    std::memcpy(memory->TranslateVirtual(buffer), value.data(), value.size());
+    memory->TranslateVirtual<uint8_t*>(buffer)[value.size()] = 0;
+    *length = uint32_t(value.size());
+  }
+  if (index_ptr) {
+    *memory->TranslateVirtual<xe::be<uint32_t>*>(index_ptr) = 1;
+  }
+  XThread::SetLastError(0);
+  *result = 1;
+  return true;
+}
+
+bool ReadData(uint32_t request, uint32_t buffer, uint32_t size,
+              uint32_t read_ptr, uint32_t* result) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Handle* r = Find(request);
+  if (!r) {
+    return false;
+  }
+  auto memory = kernel_state()->memory();
+  const size_t left = r->body.size() - std::min(r->read_pos, r->body.size());
+  const uint32_t n = uint32_t(std::min<size_t>(left, size));
+  if (n && buffer) {
+    std::memcpy(memory->TranslateVirtual(buffer), r->body.data() + r->read_pos,
+                n);
+  }
+  r->read_pos += n;
+  if (read_ptr) {
+    *memory->TranslateVirtual<xe::be<uint32_t>*>(read_ptr) = n;
+  }
+  Queue(*r, request, kStatusReadComplete, buffer, n);
+  XThread::SetLastError(0);
+  *result = 1;
+  return true;
+}
+
+bool SetOption(uint32_t handle, uint32_t option, uint32_t buffer,
+               uint32_t length, uint32_t* result) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Handle* h = Find(handle);
+  if (!h) {
+    return false;
+  }
+  if (option == kOptionContextValue && buffer && length >= 4) {
+    h->context =
+        *kernel_state()->memory()->TranslateVirtual<xe::be<uint32_t>*>(buffer);
+  }
+  XThread::SetLastError(0);
+  *result = 1;
+  return true;
+}
+
+bool CloseHandle(uint32_t handle, uint32_t* result) {
+  std::lock_guard<std::mutex> lock(mutex_);
+  Handle* h = Find(handle);
+  if (!h) {
+    return false;
+  }
+  Inherit(*h);
+  Handle copy = *h;
+  handles_.erase(handle);
+  // Its queued callbacks are dropped, then it says it's closing.
+  pending_.erase(
+      std::remove_if(pending_.begin(), pending_.end(),
+                     [&](const Pending& p) { return p.handle == handle; }),
+      pending_.end());
+  if (copy.async && copy.callback &&
+      (copy.notify_flags & kStatusHandleClosing)) {
+    pending_.push_back(
+        {handle, copy.session, kStatusHandleClosing, 0, 4, true});
+    // Keep what delivery needs.
+    Handle ghost{copy.kind};
+    ghost.session = copy.session;
+    ghost.callback = copy.callback;
+    ghost.context = copy.context;
+    ghost.async = true;
+    handles_.emplace(handle | 0x80000000u, ghost);
+  }
+  XThread::SetLastError(0);
+  *result = 1;
+  return true;
+}
+
+bool DoWork(uint32_t session, uint32_t* result) {
+  std::vector<Pending> work;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (!Find(session)) {
+      return false;
+    }
+    for (auto it = pending_.begin(); it != pending_.end();) {
+      if (it->session == session) {
+        work.push_back(*it);
+        it = pending_.erase(it);
+      } else {
+        ++it;
+      }
+    }
+  }
+  auto thread = XThread::GetCurrentThread();
+  auto memory = kernel_state()->memory();
+  for (const Pending& p : work) {
+    uint32_t callback = 0, context = 0;
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      Handle* h = Find(p.info_is_handle ? (p.handle | 0x80000000u) : p.handle);
+      if (!h) {
+        continue;
+      }
+      callback = h->callback;
+      context = h->context;
+      if (p.info_is_handle) {
+        handles_.erase(p.handle | 0x80000000u);
+      }
+    }
+    if (!callback || !thread) {
+      continue;
+    }
+    uint32_t info = p.info;
+    if (p.info_is_handle) {
+      info = memory->SystemHeapAlloc(4);
+      *memory->TranslateVirtual<xe::be<uint32_t>*>(info) = p.handle;
+    }
+    uint64_t args[] = {p.handle, context, p.status, info, p.info_length};
+    kernel_state()->processor()->Execute(thread->thread_state(), callback, args,
+                                         xe::countof(args));
+    if (p.info_is_handle) {
+      memory->SystemHeapFree(info);
+    }
+  }
+  XThread::SetLastError(0);
+  *result = 1;
+  return true;
+}
+
+}  // namespace b360web
+}  // namespace xam
+}  // namespace kernel
+}  // namespace xe

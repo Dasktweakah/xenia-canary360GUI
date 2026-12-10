@@ -20,6 +20,7 @@
 #include "xenia/base/string_util.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_live_web.h"
 #include "xenia/kernel/xam/lan_live.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
@@ -1330,6 +1331,10 @@ dword_result_t NetDll_XHttpOpen_entry(dword_t caller, lpstring_t user_agent,
     XThread::SetLastError(X_ERROR_INVALID_PARAMETER);
   }
 
+  uint32_t web = 0;
+  if (b360web::Open(flags, &web)) {
+    return web;
+  }
   if (cvars::xnet_online) {
     // Basically360: a session handle; every request made with it then fails
     // to connect, as when Live's web services are down (no Live services
@@ -1355,6 +1360,10 @@ dword_result_t NetDll_XHttpShutdown_entry(dword_t caller) {
 DECLARE_XAM_EXPORT1(NetDll_XHttpShutdown, kNetworking, kStub);
 
 dword_result_t NetDll_XHttpCloseHandle_entry(dword_t caller, dword_t handle) {
+  uint32_t web = 0;
+  if (b360web::CloseHandle(handle, &web)) {
+    return web;
+  }
   XThread::SetLastError(X_ERROR_SUCCESS);
   return 1;
 }
@@ -1363,6 +1372,13 @@ DECLARE_XAM_EXPORT1(NetDll_XHttpCloseHandle, kNetworking, kStub);
 dword_result_t NetDll_XHttpConnect_entry(dword_t caller, dword_t session,
                                          lpstring_t server_name, dword_t port,
                                          dword_t flags) {
+  uint32_t web = 0;
+  if (b360web::Connect(
+          session,
+          server_name ? std::string(server_name.value()) : std::string(), port,
+          &web)) {
+    return web;
+  }
   XELOGI("XHttpConnect({}, port {}) -> no web services here",
          server_name ? std::string(server_name.value()) : std::string(),
          static_cast<uint32_t>(port));
@@ -1380,6 +1396,10 @@ dword_result_t NetDll_XHttpSetStatusCallback_entry(dword_t caller,
                                                    dword_t callback,
                                                    dword_t flags,
                                                    dword_t reserved) {
+  uint32_t web = 0;
+  if (b360web::SetStatusCallback(handle, callback, flags, &web)) {
+    return web;
+  }
   XThread::SetLastError(X_ERROR_SUCCESS);
   return 0;  // (the previous callback: none)
 }
@@ -1389,6 +1409,13 @@ dword_result_t NetDll_XHttpOpenRequest_entry(
     dword_t caller, dword_t connect, lpstring_t verb, lpstring_t object_name,
     lpstring_t version, lpstring_t referrer, lpdword_t accept_types,
     dword_t flags) {
+  uint32_t web = 0;
+  if (b360web::OpenRequest(
+          connect, verb ? std::string(verb.value()) : std::string(),
+          object_name ? std::string(object_name.value()) : std::string(), flags,
+          &web)) {
+    return web;
+  }
   XELOGI("XHttpOpenRequest({} {})",
          verb ? std::string(verb.value()) : std::string("GET"),
          object_name ? std::string(object_name.value()) : std::string());
@@ -1405,6 +1432,10 @@ dword_result_t NetDll_XHttpSendRequest_entry(
     dword_t caller, dword_t request, dword_t headers, dword_t headers_length,
     dword_t optional, dword_t optional_length, dword_t total_length,
     dword_t context) {
+  uint32_t web = 0;
+  if (b360web::SendRequest(request, context, &web)) {
+    return web;
+  }
   XThread::SetLastError(kWinHttpCannotConnect);
   return 0;
 }
@@ -1413,6 +1444,10 @@ DECLARE_XAM_EXPORT1(NetDll_XHttpSendRequest, kNetworking, kStub);
 dword_result_t NetDll_XHttpReceiveResponse_entry(dword_t caller,
                                                  dword_t request,
                                                  dword_t reserved) {
+  uint32_t web = 0;
+  if (b360web::ReceiveResponse(request, &web)) {
+    return web;
+  }
   XThread::SetLastError(kWinHttpCannotConnect);
   return 0;
 }
@@ -1423,6 +1458,12 @@ dword_result_t NetDll_XHttpQueryHeaders_entry(dword_t caller, dword_t request,
                                               dword_t buffer,
                                               lpdword_t buffer_length,
                                               lpdword_t index) {
+  uint32_t web = 0;
+  if (b360web::QueryHeaders(request, info_level, name, buffer,
+                            buffer_length.guest_address(),
+                            index.guest_address(), &web)) {
+    return web;
+  }
   XThread::SetLastError(kWinHttpCannotConnect);
   return 0;
 }
@@ -1431,6 +1472,10 @@ DECLARE_XAM_EXPORT1(NetDll_XHttpQueryHeaders, kNetworking, kStub);
 dword_result_t NetDll_XHttpReadData_entry(dword_t caller, dword_t request,
                                           dword_t buffer, dword_t size,
                                           lpdword_t read) {
+  uint32_t web = 0;
+  if (b360web::ReadData(request, buffer, size, read.guest_address(), &web)) {
+    return web;
+  }
   if (read) {
     *read = 0;
   }
@@ -1441,10 +1486,141 @@ DECLARE_XAM_EXPORT1(NetDll_XHttpReadData, kNetworking, kStub);
 
 dword_result_t NetDll_XHttpDoWork_entry(dword_t caller, dword_t session,
                                         dword_t timeout) {
+  uint32_t web = 0;
+  if (b360web::DoWork(session, &web)) {
+    return web;
+  }
   XThread::SetLastError(X_ERROR_SUCCESS);
   return 1;
 }
 DECLARE_XAM_EXPORT1(NetDll_XHttpDoWork, kNetworking, kStub);
+
+dword_result_t NetDll_XHttpSetOption_entry(dword_t caller, dword_t handle,
+                                           dword_t option, lpvoid_t buffer,
+                                           dword_t length) {
+  uint32_t web = 0;
+  if (b360web::SetOption(handle, option, buffer.guest_address(), length,
+                         &web)) {
+    return web;
+  }
+  XThread::SetLastError(X_ERROR_SUCCESS);
+  return 1;
+}
+DECLARE_XAM_EXPORT1(NetDll_XHttpSetOption, kNetworking, kStub);
+
+// Basically360: XHttpCrackUrl(W) - WinHttpCrackUrl: splits a URL into its
+// parts (URL_COMPONENTS: a pointer and a length for each part; a NULL pointer
+// with a non-zero length gets a pointer into the URL, a buffer gets a copy).
+template <typename C>
+static uint32_t CrackUrl(uint32_t url_ptr, uint32_t url_length,
+                         uint32_t components_ptr) {
+  auto memory = kernel_state()->memory();
+  if (!url_ptr || !components_ptr) {
+    XThread::SetLastError(X_ERROR_INVALID_PARAMETER);
+    return 0;
+  }
+  const xe::be<C>* url = memory->TranslateVirtual<const xe::be<C>*>(url_ptr);
+  std::u16string u;
+  for (uint32_t i = 0; url_length ? i < url_length : url[i] != 0; ++i) {
+    u.push_back(char16_t(C(url[i])));
+  }
+  const size_t scheme_end = u.find(u"://");
+  if (scheme_end == std::u16string::npos) {
+    XThread::SetLastError(12006);  // ERROR_WINHTTP_UNRECOGNIZED_SCHEME
+    return 0;
+  }
+  std::string scheme;
+  for (size_t i = 0; i < scheme_end; ++i) {
+    scheme.push_back(char(std::tolower(int(u[i]))));
+  }
+  uint32_t n_scheme, port;
+  if (scheme == "http") {
+    n_scheme = 1;
+    port = 80;
+  } else if (scheme == "https") {
+    n_scheme = 2;
+    port = 443;
+  } else {
+    XThread::SetLastError(12006);
+    return 0;
+  }
+  const size_t host_start = scheme_end + 3;
+  size_t host_end = u.find_first_of(u"/?#", host_start);
+  if (host_end == std::u16string::npos) {
+    host_end = u.size();
+  }
+  size_t user_end = u.find(u'@', host_start);
+  size_t h0 = host_start;
+  if (user_end != std::u16string::npos && user_end < host_end) {
+    h0 = user_end + 1;
+  }
+  size_t h1 = host_end;
+  size_t colon = u.find(u':', h0);
+  if (colon != std::u16string::npos && colon < host_end) {
+    port = 0;
+    for (size_t i = colon + 1; i < host_end; ++i) {
+      port = port * 10 + uint32_t(u[i] - u'0');
+    }
+    h1 = colon;
+  }
+  size_t path_end = u.find_first_of(u"?#", host_end);
+  if (path_end == std::u16string::npos) {
+    path_end = u.size();
+  }
+  struct Part {
+    uint32_t ptr_offset, len_offset;
+    size_t start, length;
+  } parts[] = {
+      {0x04, 0x08, 0, scheme_end},
+      {0x10, 0x14, h0, h1 - h0},
+      {0x1C, 0x20, host_start, 0},
+      {0x24, 0x28, host_start, 0},
+      {0x2C, 0x30, host_end, path_end - host_end},
+      {0x34, 0x38, path_end, u.size() - path_end},
+  };
+  uint8_t* c = memory->TranslateVirtual<uint8_t*>(components_ptr);
+  for (const Part& p : parts) {
+    auto ptr = reinterpret_cast<xe::be<uint32_t>*>(c + p.ptr_offset);
+    auto len = reinterpret_cast<xe::be<uint32_t>*>(c + p.len_offset);
+    if (!*len) {
+      continue;
+    }
+    if (!*ptr) {
+      *ptr = url_ptr + uint32_t(p.start * sizeof(C));
+      *len = uint32_t(p.length);
+    } else {
+      if (*len <= p.length) {
+        *len = uint32_t(p.length + 1);
+        XThread::SetLastError(122);  // ERROR_INSUFFICIENT_BUFFER
+        return 0;
+      }
+      auto out = memory->TranslateVirtual<xe::be<C>*>(*ptr);
+      for (size_t i = 0; i < p.length; ++i) {
+        out[i] = C(u[p.start + i]);
+      }
+      out[p.length] = C(0);
+      *len = uint32_t(p.length);
+    }
+  }
+  *reinterpret_cast<xe::be<uint32_t>*>(c + 0x0C) = n_scheme;
+  *reinterpret_cast<xe::be<uint16_t>*>(c + 0x18) = uint16_t(port);
+  XThread::SetLastError(X_ERROR_SUCCESS);
+  return 1;
+}
+
+dword_result_t NetDll_XHttpCrackUrl_entry(dword_t caller, dword_t url,
+                                          dword_t url_length, dword_t flags,
+                                          dword_t components) {
+  return CrackUrl<uint8_t>(url, url_length, components);
+}
+DECLARE_XAM_EXPORT1(NetDll_XHttpCrackUrl, kNetworking, kImplemented);
+
+dword_result_t NetDll_XHttpCrackUrlW_entry(dword_t caller, dword_t url,
+                                           dword_t url_length, dword_t flags,
+                                           dword_t components) {
+  return CrackUrl<uint16_t>(url, url_length, components);
+}
+DECLARE_XAM_EXPORT1(NetDll_XHttpCrackUrlW, kNetworking, kImplemented);
 
 dword_result_t NetDll_socket_entry(dword_t caller, dword_t af, dword_t type,
                                    dword_t protocol) {

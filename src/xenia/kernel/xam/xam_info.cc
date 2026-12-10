@@ -20,6 +20,7 @@
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_live_web.h"
+#include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xam/b360_relaunch.h"
 #include "xenia/kernel/xam/b360_xamres.h"
 #include "xenia/kernel/xam/xam.h"
@@ -1291,7 +1292,34 @@ constexpr DashUriScheme kDashUriSchemes[] = {
     {"networkhelp", "dash:networktroubleshooter"},
 };
 
+// With Live (b360_local_live) and the console's Marketplace module there
+// (online\\20449700\\dash.mp.contentexplorer.lex), xam's table also has the
+// Store's pages and the pins list, which it sends to that module (17559's
+// xam, next to the ones above). The library and details pages keep the
+// built-in ones above.
+constexpr DashUriScheme kDashUriSchemesOnline[] = {
+    {"gamesmp", "hub:root:Dash.MP.ContentExplorer.lex:gamesmp:%s"},
+    {"appsmp", "hub:root:Dash.MP.ContentExplorer.lex:appsmp:%s"},
+    {"videosmp", "hub:root:Dash.MP.ContentExplorer.lex:videosmp:%s"},
+    {"userpins", "hub:root:Dash.MP.ContentExplorer.lex:userpins:%s"},
+    {"contentlist", "hub:root:Dash.MP.ContentExplorer.lex:contentlist:%s"},
+    {"activityfeed", "hub:root:Dash.MP.ContentExplorer.lex:ActivityFeed:%s"},
+    {"activitydetails",
+     "hub:root:Dash.MP.ContentExplorer.lex:ActivityDetails:%s"},
+    {"activityalerts",
+     "hub:root:Dash.MP.ContentExplorer.lex:ActivityAlerts:%s"},
+    {"mediaoverlay",
+     "dash:pamoverlay:BuiltIn.Hub.xzp:overlay:Dash.MP.ContentExplorer.lex:"
+     "overlay:%s"},
+};
+
+bool DashUriOnline() {
+  return cvars::b360_local_live &&
+         !b360::OnlineModulePath("dash.mp.contentexplorer.lex").empty();
+}
+
 std::string DashUri(std::string uri) {
+  const bool online = DashUriOnline();
   for (int step = 0; step < 6; step++) {
     const size_t colon = uri.find(':');
     if (colon == std::string::npos) {
@@ -1304,7 +1332,18 @@ std::string DashUri(std::string uri) {
       }
     }
     const DashUriScheme* hit = nullptr;
+    if (online) {
+      for (const auto& s : kDashUriSchemesOnline) {
+        if (scheme == s.scheme) {
+          hit = &s;
+          break;
+        }
+      }
+    }
     for (const auto& s : kDashUriSchemes) {
+      if (hit) {
+        break;
+      }
       if (scheme == s.scheme) {
         hit = &s;
         break;

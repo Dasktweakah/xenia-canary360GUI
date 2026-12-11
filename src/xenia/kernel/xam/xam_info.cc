@@ -54,6 +54,12 @@ DEFINE_int32(avpack, 8,
              " 7 = TV PAL-60\n"
              " 8 = HDMI (default)",
              "Video");
+DEFINE_bool(b360_legacy_shrdres, true,
+            "Basically360: old dashboards' legacy shared resources (button "
+            "sounds) come from the shrdres.xzp beside their dash.xex when there "
+            "is one, not from the running console xam's newer copy.",
+            "Kernel");
+
 DEFINE_bool(staging_mode, 0,
             "Enables preview mode in dashboards to render debug information.",
             "Kernel");
@@ -368,6 +374,33 @@ DECLARE_XAM_EXPORT1(XamBuildSharedSystemResourceLocator, kNone, kImplemented);
 dword_result_t XamBuildLegacySystemResourceLocator_entry(lpu16string_t filename,
                                                          lpvoid_t buffer_ptr,
                                                          dword_t buffer_count) {
+  // Basically360: the old dashboards (Blades, NXE) ask for "legacy" shared
+  // resources - the button sounds btn_Focus/btn_Select/btn_Back.xma and a few
+  // pictures - and get them from the running xam's "shrdres" section. Under a
+  // newer console xam (17559) that section's sounds are newer cuts: its
+  // btn_Focus.xma is one XMA packet (2 KB, 44.1 kHz mono), and in Blades 6770
+  // moving through a list played no sound at all with it. Each
+  // dashboard update ships its own shrdres.xzp beside dash.xex (the same
+  // package its own xam carried), so serve that one when it is there.
+  if (cvars::b360_legacy_shrdres && filename) {
+    auto file_system = kernel_state()->file_system();
+    if (file_system && file_system->ResolvePath("game:\\shrdres.xzp")) {
+      const std::u16string path =
+          u"file://game:/shrdres.xzp#" + filename.value();
+      const uint32_t char_count = buffer_count / sizeof(char16_t);
+      xe::string_util::copy_and_swap_truncating(buffer_ptr.as<char16_t*>(),
+                                                path, char_count);
+      static bool logged = false;
+      if (!logged) {
+        logged = true;
+        XELOGI(
+            "Basically360: legacy shared resources come from the dashboard's "
+            "own shrdres.xzp ({})",
+            xe::to_utf8(path));
+      }
+      return 0;
+    }
+  }
   return XamBuildSharedSystemResourceLocator_entry(filename, buffer_ptr,
                                                    buffer_count);
 }

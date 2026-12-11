@@ -14,6 +14,7 @@
 #include "xenia/app/emulator_window.h"
 #include "xenia/base/png_utils.h"
 #include "xenia/base/system.h"
+#include "xenia/cpu/processor.h"
 #include "xenia/hid/input_system.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/title_id_utils.h"
@@ -22,6 +23,7 @@
 #include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xam/xam_content_device.h"
 #include "xenia/kernel/xam/xam_private.h"
+#include "xenia/kernel/xthread.h"
 #include "xenia/ui/file_picker.h"
 #include "xenia/ui/imgui_dialog.h"
 #include "xenia/ui/imgui_drawer.h"
@@ -487,6 +489,24 @@ dword_result_t XamShowMessageBoxUI_entry(
     dword_t button_count, lpdword_t button_ptrs, dword_t active_button,
     dword_t flags, pointer_t<MESSAGEBOX_RESULT> result_ptr,
     pointer_t<XAM_OVERLAPPED> overlapped) {
+  // Basically360: a box with buttons goes to the console's own xam (with
+  // b360_xam_lle_forward); one with none stays here (see XamLleTitleImport).
+  if (const uint32_t real = b360::XamLleMessageBox(false)) {
+    auto thread = XThread::GetCurrentThread();
+    if (button_count && thread) {
+      uint64_t args[] = {user_index.value(),
+                         title_ptr.guest_address(),
+                         text_ptr.guest_address(),
+                         button_count.value(),
+                         button_ptrs.guest_address(),
+                         active_button.value(),
+                         flags.value(),
+                         result_ptr.guest_address(),
+                         overlapped.guest_address()};
+      return uint32_t(kernel_state()->processor()->Execute(
+          thread->thread_state(), real, args, xe::countof(args)));
+    }
+  }
   return XamShowMessageBoxUi(user_index, title_ptr, text_ptr, button_count,
                              button_ptrs, active_button, flags, result_ptr,
                              overlapped);
@@ -499,6 +519,23 @@ dword_result_t XamShowMessageBoxUIEx_entry(
     dword_t flags, dword_t unknown_unused,
     pointer_t<MESSAGEBOX_RESULT> result_ptr,
     pointer_t<XAM_OVERLAPPED> overlapped) {
+  if (const uint32_t real = b360::XamLleMessageBox(true)) {
+    auto thread = XThread::GetCurrentThread();
+    if (button_count && thread) {
+      uint64_t args[] = {user_index.value(),
+                         title_ptr.guest_address(),
+                         text_ptr.guest_address(),
+                         button_count.value(),
+                         button_ptrs.guest_address(),
+                         active_button.value(),
+                         flags.value(),
+                         unknown_unused.value(),
+                         result_ptr.guest_address(),
+                         overlapped.guest_address()};
+      return uint32_t(kernel_state()->processor()->Execute(
+          thread->thread_state(), real, args, xe::countof(args)));
+    }
+  }
   return XamShowMessageBoxUi(user_index, title_ptr, text_ptr, button_count,
                              button_ptrs, active_button, flags, result_ptr,
                              overlapped);

@@ -296,8 +296,36 @@ void VdQueryVideoMode(X_VIDEO_MODE* video_mode,
   video_mode->widescreen_flag = is_widescreen ? 0x01 : 0x03;
 }
 
+// Basically360: a mode the dashboard's Screen Resolution page is trying out
+// (VdSetDisplayModeOverride), until it's confirmed or taken back.
+struct DisplayModeOverride {
+  uint32_t width = 0;
+  uint32_t height = 0;
+  float refresh_rate = 0.0f;
+  bool interlaced = false;
+};
+static std::mutex display_override_mutex_;
+static DisplayModeOverride display_override_;
+
 void VdQueryRealVideoMode_entry(pointer_t<X_VIDEO_MODE> video_mode) {
   VdQueryVideoMode(video_mode, true);
+  // While a mode is being tried, the output is in that mode: the dashboard
+  // checks this before it asks "can you see a picture?".
+  std::lock_guard<std::mutex> lock(display_override_mutex_);
+  if (display_override_.width && display_override_.height) {
+    video_mode->display_width = display_override_.width;
+    video_mode->display_height = display_override_.height;
+    video_mode->is_interlaced = display_override_.interlaced;
+    video_mode->is_hi_def = display_override_.width >= 0x500;
+    video_mode->is_widescreen =
+        Resolution(static_cast<uint16_t>(display_override_.width),
+                   static_cast<uint16_t>(display_override_.height))
+            .is_widescreen();
+    video_mode->widescreen_flag = video_mode->is_widescreen ? 0x01 : 0x03;
+    if (display_override_.refresh_rate > 0.0f) {
+      video_mode->refresh_rate = display_override_.refresh_rate;
+    }
+  }
 }
 DECLARE_XBOXKRNL_EXPORT1(VdQueryRealVideoMode, kVideo, kStub);
 
@@ -338,13 +366,28 @@ dword_result_t VdSetDisplayMode_entry(dword_t flags) {
 }
 DECLARE_XBOXKRNL_EXPORT1(VdSetDisplayMode, kVideo, kStub);
 
+// Basically360: the dashboards' Screen Resolution page tries a mode with
+// this (width, height, refresh rate, 1 = interlaced / 2 = progressive), reads
+// it back with VdQueryRealVideoMode, asks "can you see a picture?" and, if
+// kept, saves it to the console settings (XCONFIG_USER_AV_*_SCREENSZ), which
+// Xenia's output resolution follows. 0 x 0 takes the tried mode back. It
+// returns TRUE when the mode was set: 0 (the old answer) made every dashboard
+// give up and keep its old mode.
 dword_result_t VdSetDisplayModeOverride_entry(dword_t width, dword_t height,
                                               double_t refresh_rate,
-                                              unknown_t unk3, unknown_t unk4) {
-  // refresh_rate = 0, 50, 59.9, etc.
-  return 0;
+                                              dword_t scan, lpvoid_t unk4) {
+  std::lock_guard<std::mutex> lock(display_override_mutex_);
+  if (!width || !height) {
+    display_override_ = DisplayModeOverride();
+  } else {
+    display_override_.width = width;
+    display_override_.height = height;
+    display_override_.refresh_rate = static_cast<float>(refresh_rate);
+    display_override_.interlaced = scan == 1;
+  }
+  return 1;
 }
-DECLARE_XBOXKRNL_EXPORT1(VdSetDisplayModeOverride, kVideo, kStub);
+DECLARE_XBOXKRNL_EXPORT1(VdSetDisplayModeOverride, kVideo, kSketchy);
 
 // Basically360: the 360's dashboard reads the TV's EDID (which modes the TV
 // takes) and sets the studio RGB range. There is no TV behind Xenia: no EDID

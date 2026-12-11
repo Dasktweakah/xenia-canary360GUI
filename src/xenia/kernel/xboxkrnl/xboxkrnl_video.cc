@@ -12,6 +12,7 @@
 #include <chrono>
 #include <thread>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
@@ -20,6 +21,7 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
+#include "xenia/cpu/processor.h"
 #include "xenia/emulator.h"
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/kernel/kernel_state.h"
@@ -56,6 +58,13 @@ DEFINE_path(b360_xam_dump_commands, "",
             "system windows' drawing, run in VdSwap) are written into - every "
             "60th one, 40 at most, with the buffers they call, raw.",
             "Video");
+DEFINE_uint32(b360_tv_width_cm, 89,
+              "Basically360: the TV's width in cm, as the dashboards read it "
+              "(Kinect's Display > TV Size). 89 x 50 is a 40\" 16:9 TV.",
+              "Video");
+DEFINE_uint32(b360_tv_height_cm, 50,
+              "Basically360: the TV's height in cm (see b360_tv_width_cm).",
+              "Video");
 // BT.709 on modern monitors and TVs looks the closest to the Xbox 360 connected
 // to an HDTV.
 DEFINE_uint32(kernel_display_gamma_type, 2,
@@ -335,6 +344,107 @@ dword_result_t VdReadEEDIDBlock_entry(dword_t block, lpvoid_t buffer) {
   return X_STATUS_UNSUCCESSFUL;
 }
 DECLARE_XBOXKRNL_EXPORT1(VdReadEEDIDBlock, kVideo, kStub);
+
+// Basically360: what the console found out about the TV on its video cable.
+// Every dashboard (Blades 6770, NXE 9199, Kinect 13604, Metro 17502) calls it
+// before building Display > Screen Resolution, and its answer picks the list:
+//   +0x00 dword  size of the block (0x23), set by the caller
+//   +0x04 dword  flags; a set bit 7 (bit 8 in 13604 and later) means "no
+//                usable mode list from the TV": the dashboard then offers its
+//                fixed 480p/720p/1080i/1080p list instead of asking
+//                VdEnumerateVideoModes
+//   +0x15 byte   screen width in cm  (as in EDID; Kinect's Display > TV Size)
+//   +0x16 byte   screen height in cm
+//   +0x1D dword  (unaligned) connection: 1 = VGA, 2 = component, 3 = HDMI
+// Missing, Xenia left the dashboard's own pointer in r3 ("success") and the
+// block unfilled, so no list was picked and Screen Resolution stayed empty.
+// Reported here: HDMI, a TV of b360_tv_width_cm x b360_tv_height_cm whose
+// modes are listed.
+dword_result_t VdGetDisplayDiscoveryData_entry(lpvoid_t data) {
+  if (!data) {
+    return 0;
+  }
+  auto p = data.as<uint8_t*>();
+  // Leave the caller's size at +0; clear the rest of the 0x23 bytes.
+  std::memset(p + 4, 0, 0x23 - 4);
+  p[0x15] =
+      static_cast<uint8_t>(std::min<uint32_t>(cvars::b360_tv_width_cm, 255));
+  p[0x16] =
+      static_cast<uint8_t>(std::min<uint32_t>(cvars::b360_tv_height_cm, 255));
+  // Connection type, big-endian at an odd offset.
+  p[0x1D] = 0;
+  p[0x1E] = 0;
+  p[0x1F] = 0;
+  p[0x20] = 3;  // HDMI
+  return 1;
+}
+DECLARE_XBOXKRNL_EXPORT1(VdGetDisplayDiscoveryData, kVideo, kImplemented);
+
+// Basically360: the modes the TV takes, handed one at a time to the caller's
+// callback(mode, context); the callback returns 0 to stop. The dashboards
+// read the mode block as:
+//   +0x02 word   width
+//   +0x04 word   height
+//   +0x07 byte   3 = the TV's own (native) mode, put first in the list
+//   +0x08 float  refresh rate (only ~60 Hz is kept)
+//   +0x0C dword  flags: 2 = 4:3 picture, 4 = interlaced
+// Over HDMI they keep only the modes in their own list (640x480 up to
+// 1920x1080), so these are those modes, progressive, at 60 Hz.
+struct X_VD_ENUM_MODE {
+  xe::be<uint16_t> unknown_0;  // 0x00
+  xe::be<uint16_t> width;      // 0x02
+  xe::be<uint16_t> height;     // 0x04
+  uint8_t unknown_6;           // 0x06
+  uint8_t type;                // 0x07
+  xe::be<float> refresh_rate;  // 0x08
+  xe::be<uint32_t> flags;      // 0x0C
+  xe::be<uint32_t> unknown_10[4];
+};
+static_assert_size(X_VD_ENUM_MODE, 0x20);
+
+dword_result_t VdEnumerateVideoModes_entry(lpvoid_t callback,
+                                           lpvoid_t context) {
+  if (!callback) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  struct Mode {
+    uint16_t width, height;
+    bool four_three;
+  };
+  static const Mode kModes[] = {
+      {640, 480, true},    {848, 480, false},  {1024, 768, true},
+      {1280, 720, false},  {1280, 768, false}, {1280, 1024, true},
+      {1360, 768, false},  {1440, 900, false}, {1680, 1050, false},
+      {1920, 1080, false},
+  };
+  auto thread = XThread::GetCurrentThread();
+  if (!thread) {
+    return X_STATUS_UNSUCCESSFUL;
+  }
+  auto memory = kernel_state()->memory();
+  const uint32_t mode_ptr = memory->SystemHeapAlloc(sizeof(X_VD_ENUM_MODE));
+  if (!mode_ptr) {
+    return X_STATUS_NO_MEMORY;
+  }
+  auto mode = memory->TranslateVirtual<X_VD_ENUM_MODE*>(mode_ptr);
+  for (const Mode& m : kModes) {
+    std::memset(mode, 0, sizeof(X_VD_ENUM_MODE));
+    mode->width = m.width;
+    mode->height = m.height;
+    mode->refresh_rate = 60.0f;
+    mode->flags = m.four_three ? 2u : 0u;
+    uint64_t args[] = {mode_ptr, context.guest_address()};
+    const uint64_t keep_going = kernel_state()->processor()->Execute(
+        thread->thread_state(), callback.guest_address(), args,
+        xe::countof(args));
+    if (!static_cast<uint32_t>(keep_going)) {
+      break;
+    }
+  }
+  memory->SystemHeapFree(mode_ptr);
+  return X_STATUS_SUCCESS;
+}
+DECLARE_XBOXKRNL_EXPORT1(VdEnumerateVideoModes, kVideo, kImplemented);
 
 void VdSetStudioRGBMode_entry(dword_t mode) {}
 DECLARE_XBOXKRNL_EXPORT1(VdSetStudioRGBMode, kVideo, kStub);

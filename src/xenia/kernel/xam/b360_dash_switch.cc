@@ -298,12 +298,18 @@ struct DashCode {
   uint16_t list_offset;  // the scene's list: lwz r3, list_offset(r31)
   uint16_t system_rows;  // System Settings' rows with the Dashboard row
   uint32_t cave;         // free words, in .reloc
+  // The scene's press handler: it picks what a row does by its position
+  // (row index_old ran Initial Setup), for any of the scene's lists.
+  uint32_t press_at;    // li r4, 0 before bl GetCurSel (its list's row)
+  uint32_t get_cursel;  // XuiListGetCurSel
+  uint8_t this_reg;     // the scene, in the handler
+  uint32_t press_none;  // li r3, 0 - "not handled" (the list's own NavPath)
 };
 constexpr DashCode kDashCode[] = {
     {13604, 0x92263B70, 6, 0x92263B78, 0x92263A60, 0x922E1D60, 0x8, 8,
-     0x92A36E00},
+     0x92A36E00, 0x92263D10, 0x92261150, 27, 0x92263EF8},
     {17502, 0x92285558, 7, 0x92285560, 0x922E7EF8, 0x923094D0, 0xC, 9,
-     0x92AE1B00},
+     0x92AE1B00, 0x922856C8, 0x92337E68, 28, 0x922857CC},
 };
 
 uint32_t Branch(uint32_t from, uint32_t to, bool link) {
@@ -336,7 +342,9 @@ void PatchDashCode(UserModule* module) {
       return xe::load_and_swap<uint32_t>(memory->TranslateVirtual(address));
     };
     if (word(c.index_at) != (0x38800000u | c.index_old) ||
-        word(c.call_at) != Branch(c.call_at, c.set_enable, true)) {
+        word(c.call_at) != Branch(c.call_at, c.set_enable, true) ||
+        word(c.press_at) != 0x38800000u ||
+        word(c.press_at + 4) != Branch(c.press_at + 4, c.get_cursel, true)) {
       XELOGW(
           "Basically360: dashboard {}'s code isn't the one expected; "
           "Initial Setup and the Dashboard screens left as they are",
@@ -375,9 +383,40 @@ void PatchDashCode(UserModule* module) {
       write(c.cave + i * 4, cave[i]);
     }
     write(c.call_at, Branch(c.call_at, c.cave, false));
+    // Pressing a row: in System Settings, the Dashboard row (index_old, where
+    // Initial Setup was) is left to its NavPath and Initial Setup (one lower)
+    // runs as index_old did; in any other list of the scene (the Dashboard
+    // screens) the handler's own rows don't apply - every row goes to its
+    // NavPath.
+    const uint32_t p = c.cave + 0x40;
+    const uint32_t list_of_this =
+        0x80600000u | (uint32_t(c.this_reg) << 16) | c.list_offset;
+    const uint32_t press[] = {
+        list_of_this,                             // 00 lwz r3, list(this)
+        Branch(p + 0x04, c.get_count, true),      // 04 bl XuiListGetItemCount
+        0x2C030000u | c.system_rows,              // 08 cmpwi r3, system_rows
+        0x41820010u,                              // 0C beq 1C
+        0x39600000u,                              // 10 li r11, 0
+        0x917E0000u,                              // 14 stw r11, 0(r30)
+        Branch(p + 0x18, c.press_none, false),    // 18 b "not handled"
+        list_of_this,                             // 1C lwz r3, list(this)
+        0x38800000u,                              // 20 li r4, 0
+        Branch(p + 0x24, c.get_cursel, true),     // 24 bl XuiListGetCurSel
+        0x2C030000u | c.index_old,                // 28 cmpwi r3, Dashboard
+        0x4182FFE4u,                              // 2C beq 10
+        0x2C030000u | (c.index_old + 1),          // 30 cmpwi r3, Initial Setup
+        0x40820008u,                              // 34 bne 3C
+        0x38600000u | c.index_old,                // 38 li r3, index_old
+        Branch(p + 0x3C, c.press_at + 8, false),  // 3C b back
+        0x4E800020u,                              // 40 blr (end for the scan)
+    };
+    for (uint32_t i = 0; i < xe::countof(press); ++i) {
+      write(p + i * 4, press[i]);
+    }
+    write(c.press_at, Branch(c.press_at, p, false));
     XELOGI(
-        "Basically360: dashboard {}: Initial Setup's greying moved to row {} "
-        "of System Settings ({} rows) only",
+        "Basically360: dashboard {}: Initial Setup's greying and press moved "
+        "to row {} of System Settings ({} rows) only",
         build, c.index_old + 2, c.system_rows);
     return;
   }

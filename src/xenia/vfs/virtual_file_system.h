@@ -64,6 +64,14 @@ class VirtualFileSystem {
   std::unordered_map<std::string, std::string> symlinks_;
 
   bool ResolveSymbolicLink(const std::string_view path, std::string& result);
+
+  // Basically360: a dashboard kept elsewhere (D:) has only dash.xex beside
+  // it; its other files (xam.xex, fonts, online\...) come from
+  // --b360_dash_support_dir. For a path (canonical, symbolic links resolved)
+  // on the title's own partition that isn't there, its entry in that folder,
+  // or null.
+  Entry* ResolveSupportPath(const std::string_view normalized_path,
+                            std::string* support_path = nullptr);
 };
 
 }  // namespace vfs

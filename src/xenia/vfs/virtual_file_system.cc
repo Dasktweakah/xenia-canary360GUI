@@ -12,15 +12,29 @@
 #include "xenia/vfs/devices/xcontent_container_device.h"
 
 #include "devices/host_path_entry.h"
+#include "xenia/base/cvar.h"
 #include "xenia/base/literals.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
 #include "xenia/kernel/xfile.h"
 
+DEFINE_path(b360_dash_support_dir, "",
+            "Basically360: a folder whose files stand in for ones missing "
+            "beside the title's own xex - the console's xam.xex, fonts and "
+            "online\\ for a 360 dashboard kept elsewhere (D:) with only its "
+            "dash.xex. Read only.",
+            "Storage");
+
 namespace xe {
 namespace vfs {
 
 using namespace xe::literals;
+
+// Basically360: where --b360_dash_support_dir is mounted, and the title's own
+// partition (the folder of its xex).
+static constexpr std::string_view kSupportMount = "\\Device\\B360Support";
+static constexpr std::string_view kTitlePartition =
+    "\\Device\\Harddisk0\\Partition1";
 
 VirtualFileSystem::VirtualFileSystem() {}
 
@@ -152,7 +166,33 @@ Entry* VirtualFileSystem::ResolvePath(const std::string_view path) {
 
   const auto& device = *it;
   auto relative_path = normalized_path.substr(device->mount_path().size());
-  return device->ResolvePath(relative_path);
+  Entry* entry = device->ResolvePath(relative_path);
+  if (!entry) {
+    entry = ResolveSupportPath(normalized_path);
+  }
+  return entry;
+}
+
+Entry* VirtualFileSystem::ResolveSupportPath(
+    const std::string_view normalized_path, std::string* support_path) {
+  if (cvars::b360_dash_support_dir.empty() ||
+      normalized_path.size() <= kTitlePartition.size() ||
+      !xe::utf8::starts_with_case(normalized_path, kTitlePartition) ||
+      normalized_path[kTitlePartition.size()] != '\\') {
+    return nullptr;
+  }
+  auto it = std::ranges::find_if(std::as_const(devices_), [](const auto& d) {
+    return d->mount_path() == kSupportMount;
+  });
+  if (it == devices_.cend()) {
+    return nullptr;
+  }
+  const auto relative_path = normalized_path.substr(kTitlePartition.size());
+  Entry* entry = (*it)->ResolvePath(relative_path);
+  if (entry && support_path) {
+    *support_path = std::string(kSupportMount) + std::string(relative_path);
+  }
+  return entry;
 }
 
 Entry* VirtualFileSystem::CreatePath(const std::string_view path,
@@ -215,6 +255,33 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
   }
   if (desired_access & FileAccess::kGenericAll) {
     desired_access |= FileAccess::kFileReadData | FileAccess::kFileWriteData;
+  }
+
+  // Basically360: a file to read that isn't beside the title's own xex but is
+  // in --b360_dash_support_dir is opened there (see ResolveSupportPath).
+  std::string support_path;
+  if (!root_entry && !cvars::b360_dash_support_dir.empty() &&
+      !(desired_access &
+        (FileAccess::kFileWriteData | FileAccess::kFileAppendData)) &&
+      (creation_disposition == FileDisposition::kOpen ||
+       creation_disposition == FileDisposition::kOpenIf)) {
+    auto global_lock = global_critical_region_.Acquire();
+    auto normalized_path(xe::utf8::canonicalize_guest_path(path));
+    std::string resolved_path;
+    if (ResolveSymbolicLink(normalized_path, resolved_path)) {
+      normalized_path = resolved_path;
+    }
+    auto it = std::ranges::find_if(std::as_const(devices_), [&](const auto& d) {
+      return xe::utf8::starts_with(normalized_path, d->mount_path());
+    });
+    if (it != devices_.cend() && (*it)->mount_path() == kTitlePartition &&
+        !(*it)->ResolvePath(
+            normalized_path.substr((*it)->mount_path().size())) &&
+        ResolveSupportPath(normalized_path, &support_path)) {
+      return OpenFile(nullptr, support_path, creation_disposition,
+                      desired_access, is_directory, is_non_directory, out_file,
+                      out_action);
+    }
   }
 
   // Lookup host device/parent path.

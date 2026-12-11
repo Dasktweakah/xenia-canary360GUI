@@ -471,11 +471,28 @@ object_ref<XThread> KernelState::LaunchModule(object_ref<UserModule> module) {
   // the title runs) - only with --b360_xam_lle.
   xam::b360::StartXamLle();
 
+  uint32_t start_address = module->entry_point();
+  uint32_t start_context = 0;
+  // Basically360: the console's boot animation (\Device\Flash\bootanim.xex)
+  // is a DLL with no entry point - at power-on the kernel calls its export 1
+  // (its module handle, flags 0) on a thread, which draws the animation, plays
+  // its sound and returns when it's over.
+  if (!start_address && module->is_dll_module()) {
+    if (uint32_t play = module->GetProcAddressByOrdinal(1)) {
+      start_address = play;
+      start_context = module->hmodule_ptr();
+      XELOGI(
+          "KernelState: {} has no entry point - running its export 1 "
+          "({:08X}) as the console runs the boot animation",
+          module->name(), play);
+    }
+  }
+
   // Create a thread to run in.
   // We start suspended so we can run the debugger prep.
   auto thread = object_ref<XThread>(
-      new XThread(kernel_state(), module->stack_size(), 0,
-                  module->entry_point(), 0, X_CREATE_SUSPENDED, true, true));
+      new XThread(kernel_state(), module->stack_size(), 0, start_address,
+                  start_context, X_CREATE_SUSPENDED, true, true));
 
   // We know this is the 'main thread'.
   thread->set_name("Main XThread");

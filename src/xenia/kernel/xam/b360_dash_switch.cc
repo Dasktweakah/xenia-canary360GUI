@@ -99,6 +99,33 @@ std::map<uint32_t, std::string> Dashboards() {
   }
   return out;
 }
+
+// The version lists' rows: <b360_dash_patches>\versions.txt, one line each,
+// "<N>|<build>|<path of its dash.xex>", written by the tool that makes the
+// patched packages. N -> (build, path).
+std::map<uint32_t, std::pair<uint32_t, std::string>> Versions() {
+  std::map<uint32_t, std::pair<uint32_t, std::string>> out;
+  std::ifstream file(PatchesFolder() / "versions.txt");
+  std::string line;
+  while (std::getline(file, line)) {
+    while (!line.empty() && (line.back() == '\r' || line.back() == '\n')) {
+      line.pop_back();
+    }
+    const size_t a = line.find('|');
+    const size_t b = a == std::string::npos ? a : line.find('|', a + 1);
+    if (b == std::string::npos) {
+      continue;
+    }
+    const uint32_t number =
+        static_cast<uint32_t>(std::strtoul(line.c_str(), nullptr, 10));
+    const uint32_t build =
+        static_cast<uint32_t>(std::strtoul(line.c_str() + a + 1, nullptr, 10));
+    if (build) {
+      out[number] = {build, line.substr(b + 1)};
+    }
+  }
+  return out;
+}
 }  // namespace
 
 uint32_t DashBuild() {
@@ -167,33 +194,61 @@ bool CheckDashSwitch(std::string_view guest_path) {
   if (at >= path.size() || (path[at] != '\\' && path[at] != '/')) {
     return false;
   }
-  const uint32_t build =
-      static_cast<uint32_t>(std::strtoul(path.c_str() + at + 1, nullptr, 10));
-  XELOGI("Basically360: the Dashboard screen picked dashboard {} ({})", build,
-         guest_path);
+  const char* key = path.c_str() + at + 1;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (switching_) {
       return true;
     }
   }
-  if (!build || build == DashBuild()) {
-    // The one running now: nothing to do.
-    return true;
+  uint32_t build = 0;
+  std::string target;
+  if (*key == 'v') {
+    // A row of the version lists: v<N>, looked up in versions.txt.
+    const uint32_t number =
+        static_cast<uint32_t>(std::strtoul(key + 1, nullptr, 10));
+    const auto versions = Versions();
+    const auto it = versions.find(number);
+    if (it == versions.end()) {
+      XELOGE("Basically360: version v{} isn't in {}", number,
+             xe::path_to_utf8(PatchesFolder() / "versions.txt"));
+      return true;
+    }
+    build = it->second.first;
+    target = it->second.second;
+    XELOGI("Basically360: the Dashboard screen picked v{}: {} ({})", number,
+           build, target);
+    if (xe::path_to_utf8(xe::to_path(target)) ==
+        xe::path_to_utf8(xe::to_path(CommandLineTarget()))) {
+      // The one running now: nothing to do.
+      return true;
+    }
+  } else {
+    build = static_cast<uint32_t>(std::strtoul(key, nullptr, 10));
+    XELOGI("Basically360: the Dashboard screen picked dashboard {} ({})", build,
+           guest_path);
+    if (!build || build == DashBuild()) {
+      // The one running now: nothing to do.
+      return true;
+    }
+    const auto dashboards = Dashboards();
+    const auto it = dashboards.find(build);
+    if (it == dashboards.end()) {
+      XELOGE(
+          "Basically360: no dash.xex for dashboard {} - add it to "
+          "b360_dashboards ({}=path of its dash.xex)",
+          build, build);
+      return true;
+    }
+    target = it->second;
   }
-  const auto dashboards = Dashboards();
-  const auto it = dashboards.find(build);
-  if (it == dashboards.end()) {
-    XELOGE(
-        "Basically360: no dash.xex for dashboard {} - add it to "
-        "b360_dashboards ({}=path of its dash.xex)",
-        build, build);
+  if (!build) {
     return true;
   }
   std::error_code error;
-  if (!std::filesystem::is_regular_file(xe::to_path(it->second), error)) {
+  if (!std::filesystem::is_regular_file(xe::to_path(target), error)) {
     XELOGE("Basically360: dashboard {}'s dash.xex isn't there: {}", build,
-           it->second);
+           target);
     return true;
   }
   {
@@ -205,7 +260,7 @@ bool CheckDashSwitch(std::string_view guest_path) {
     const auto folder = PatchesFolder().parent_path();
     std::filesystem::create_directories(folder, error);
     std::ofstream file(folder / "dashboard.txt", std::ios::trunc);
-    file << build << "\r\n" << it->second << "\r\n";
+    file << build << "\r\n" << target << "\r\n";
   }
   std::vector<std::string> options;
   // Metro dashboards run on 17559's kernel, as on an up-to-date console; the
@@ -222,8 +277,8 @@ bool CheckDashSwitch(std::string_view guest_path) {
       options.push_back("--b360_dash_support_dir=" + xe::path_to_utf8(current));
     }
   }
-  XELOGI("Basically360: switching to dashboard {} ({})", build, it->second);
-  if (!RelaunchXenia(it->second, "", options)) {
+  XELOGI("Basically360: switching to dashboard {} ({})", build, target);
+  if (!RelaunchXenia(target, "", options)) {
     std::lock_guard<std::mutex> lock(mutex_);
     switching_ = false;
   }
@@ -241,17 +296,15 @@ struct DashCode {
   uint32_t set_enable;   // XuiListSetItemEnable
   uint32_t get_count;    // XuiListGetItemCount
   uint16_t list_offset;  // the scene's list: lwz r3, list_offset(r31)
-  uint16_t current_row;  // this dashboard's row on the Dashboard screen
+  uint16_t system_rows;  // System Settings' rows with the Dashboard row
   uint32_t cave;         // free words, in .reloc
 };
 constexpr DashCode kDashCode[] = {
-    {13604, 0x92263B70, 6, 0x92263B78, 0x92263A60, 0x922E1D60, 0x8, 2,
+    {13604, 0x92263B70, 6, 0x92263B78, 0x92263A60, 0x922E1D60, 0x8, 8,
      0x92A36E00},
-    {17502, 0x92285558, 7, 0x92285560, 0x922E7EF8, 0x923094D0, 0xC, 3,
+    {17502, 0x92285558, 7, 0x92285560, 0x922E7EF8, 0x923094D0, 0xC, 9,
      0x92AE1B00},
 };
-// Rows on the Dashboard screen: Blades, NXE, Kinect, Metro.
-constexpr uint32_t kDashboardRows = 4;
 
 uint32_t Branch(uint32_t from, uint32_t to, bool link) {
   return 0x48000000 | ((to - from) & 0x03FFFFFC) | (link ? 1 : 0);
@@ -286,21 +339,25 @@ void PatchDashCode(UserModule* module) {
         word(c.call_at) != Branch(c.call_at, c.set_enable, true)) {
       XELOGW(
           "Basically360: dashboard {}'s code isn't the one expected; "
-          "Initial Setup and the Dashboard screen left as they are",
+          "Initial Setup and the Dashboard screens left as they are",
           build);
       return;
     }
+    // The scene class (System Settings') also runs the Dashboard screens,
+    // whose lists have other rows: only System Settings' list (its row count
+    // tells it apart) gets its Initial Setup row greyed. r5 (enabled or not)
+    // waits in the caller's frame across the count call.
     const uint32_t list = 0x807F0000u | c.list_offset;  // lwz r3, off(r31)
     const uint32_t back = c.call_at + 4;
     const uint32_t cave[] = {
-        Branch(c.cave + 0x00, c.set_enable, true),  // the call it replaces
+        0x90A10058u,                                // stw r5, 0x58(r1)
         list,                                       // lwz r3, list(r31)
         Branch(c.cave + 0x08, c.get_count, true),   // bl XuiListGetItemCount
-        0x2C030000u | kDashboardRows,               // cmpwi r3, 4
+        0x2C030000u | c.system_rows,                // cmpwi r3, system_rows
         0x40820014u,                                // bne +0x14 (to the b)
         list,                                       // lwz r3, list(r31)
-        0x38800000u | c.current_row,                // li r4, current_row
-        0x38A00000u,                                // li r5, 0
+        0x38800000u | (c.index_old + 1),            // li r4, Initial Setup
+        0x80A10058u,                                // lwz r5, 0x58(r1)
         Branch(c.cave + 0x20, c.set_enable, true),  // bl XuiListSetItemEnable
         Branch(c.cave + 0x24, back, false),         // b back
         0x4E800020u,  // blr (never reached; ends the code for Xenia's scan)
@@ -317,12 +374,11 @@ void PatchDashCode(UserModule* module) {
     for (uint32_t i = 0; i < xe::countof(cave); ++i) {
       write(c.cave + i * 4, cave[i]);
     }
-    write(c.index_at, 0x38800000u | (c.index_old + 1));
     write(c.call_at, Branch(c.call_at, c.cave, false));
     XELOGI(
-        "Basically360: dashboard {}: Initial Setup greyed out at row {}, "
-        "and this dashboard's row on the Dashboard screen",
-        build, c.index_old + 2);
+        "Basically360: dashboard {}: Initial Setup's greying moved to row {} "
+        "of System Settings ({} rows) only",
+        build, c.index_old + 2, c.system_rows);
     return;
   }
 }

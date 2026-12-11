@@ -54,11 +54,12 @@ DEFINE_int32(avpack, 8,
              " 7 = TV PAL-60\n"
              " 8 = HDMI (default)",
              "Video");
-DEFINE_bool(b360_legacy_shrdres, true,
-            "Basically360: old dashboards' legacy shared resources (button "
-            "sounds) come from the shrdres.xzp beside their dash.xex when there "
-            "is one, not from the running console xam's newer copy.",
-            "Kernel");
+DEFINE_bool(
+    b360_legacy_shrdres, true,
+    "Basically360: old dashboards' legacy shared resources (button "
+    "sounds) come from the shrdres.xzp beside their dash.xex when there "
+    "is one, not from the running console xam's newer copy.",
+    "Kernel");
 
 DEFINE_bool(staging_mode, 0,
             "Enables preview mode in dashboards to render debug information.",

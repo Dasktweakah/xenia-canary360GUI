@@ -13,6 +13,7 @@
 #include <array>
 #include <concepts>
 #include <cstdint>
+#include <cstdlib>
 #include <numeric>
 
 #include "xenia/base/byte_order.h"
@@ -392,7 +393,12 @@ struct Resolution {
     name_ = fmt::format("{}x{}", width, height);
   };
 
-  Resolution(uint32_t value) : width_(value >> 16), height_(value) {
+  // The dashboards store 1080p as a negative height (1920 x -1080, 0x0780FBC8)
+  // and 1080i as a positive one; the picture is 1080 lines either way.
+  Resolution(uint32_t value)
+      : width_(value >> 16),
+        height_(static_cast<uint16_t>(
+            std::abs(static_cast<int32_t>(static_cast<int16_t>(value))))) {
     name_ = fmt::format("{}x{}", width_.get(), height_.get());
   };
 

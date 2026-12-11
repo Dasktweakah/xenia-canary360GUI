@@ -40,7 +40,11 @@ bool SetStatusCallback(uint32_t handle, uint32_t callback, uint32_t flags,
                        uint32_t* result);
 bool OpenRequest(uint32_t connect, const std::string& verb,
                  const std::string& object, uint32_t flags, uint32_t* result);
-bool SendRequest(uint32_t request, uint32_t context, uint32_t* result);
+// headers: wide text (length in characters, or -1 for zero-terminated);
+// optional: the request body. Both are kept for the log.
+bool SendRequest(uint32_t request, uint32_t context, uint32_t headers,
+                 uint32_t headers_length, uint32_t optional,
+                 uint32_t optional_length, uint32_t* result);
 bool ReceiveResponse(uint32_t request, uint32_t* result);
 bool QueryHeaders(uint32_t request, uint32_t info_level, uint32_t name,
                   uint32_t buffer, uint32_t buffer_length_ptr,

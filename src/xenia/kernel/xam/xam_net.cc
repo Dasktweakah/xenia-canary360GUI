@@ -1458,7 +1458,8 @@ dword_result_t NetDll_XHttpSendRequest_entry(
     dword_t optional, dword_t optional_length, dword_t total_length,
     dword_t context) {
   uint32_t web = 0;
-  if (b360web::SendRequest(request, context, &web)) {
+  if (b360web::SendRequest(request, context, headers, headers_length, optional,
+                           optional_length, &web)) {
     return web;
   }
   XThread::SetLastError(kWinHttpCannotConnect);
@@ -1603,6 +1604,13 @@ static uint32_t CrackUrl(uint32_t url_ptr, uint32_t url_length,
   }
   size_t path_end = u.find_first_of(u"?#", host_end);
   if (path_end == std::u16string::npos) {
+    path_end = u.size();
+  }
+  // WinHttpCrackUrl: a caller that doesn't ask for the extra info (?query,
+  // #fragment) gets it as part of the URL path (the dashboard's Store asks
+  // only for the path and sends it as the request's object name).
+  uint8_t* cc = memory->TranslateVirtual<uint8_t*>(components_ptr);
+  if (!*reinterpret_cast<xe::be<uint32_t>*>(cc + 0x38)) {
     path_end = u.size();
   }
   struct Part {

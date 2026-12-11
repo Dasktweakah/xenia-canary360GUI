@@ -70,6 +70,8 @@ struct Handle {
   std::string host;
   std::string verb;
   std::string object;
+  std::string request_headers;
+  std::string request_body;
   bool sent = false;
   bool received = false;
   uint32_t status = 0;
@@ -286,6 +288,76 @@ bool ComposeDashHome(const std::filesystem::path& folder,
   return true;
 }
 
+// The ?query's name=value pairs (names lower-case, values decoded).
+std::map<std::string, std::string> QueryParams(const std::string& query) {
+  std::map<std::string, std::string> out;
+  size_t start = query.empty() || query[0] != '?' ? 0 : 1;
+  while (start < query.size()) {
+    size_t end = query.find('&', start);
+    if (end == std::string::npos) {
+      end = query.size();
+    }
+    std::string pair = query.substr(start, end - start);
+    size_t eq = pair.find('=');
+    std::string name = Lower(UrlDecode(pair.substr(0, eq)));
+    if (!name.empty()) {
+      out[name] = eq == std::string::npos ? "" : UrlDecode(pair.substr(eq + 1));
+    }
+    start = end + 1;
+  }
+  return out;
+}
+
+// A folder can hold answers picked by the request's query: files named
+// "q name=value name=value.xml" (a "." in a value stays, e.g.
+// "q pagenum=1 producttypes=1.5.18.xml"). Every pair in the name must match
+// the query (names and values case-insensitive); the file with the most
+// pairs wins. A plain "q.xml" matches any query.
+std::filesystem::path PickQueryFile(const std::filesystem::path& dir,
+                                    const std::string& query) {
+  auto params = QueryParams(query);
+  std::filesystem::path best;
+  int best_count = -1;
+  std::error_code ec;
+  for (auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+    if (!entry.is_regular_file(ec)) {
+      continue;
+    }
+    std::string name = xe::path_to_utf8(entry.path().filename());
+    std::string lower = Lower(name);
+    if (lower.size() < 5 || lower.compare(lower.size() - 4, 4, ".xml") != 0 ||
+        lower[0] != 'q' || (lower[1] != ' ' && lower[1] != '.')) {
+      continue;
+    }
+    std::string spec = lower.substr(1, lower.size() - 5);
+    int count = 0;
+    bool ok = true;
+    size_t start = 0;
+    while (ok && start < spec.size()) {
+      size_t end = spec.find(' ', start);
+      if (end == std::string::npos) {
+        end = spec.size();
+      }
+      std::string pair = spec.substr(start, end - start);
+      start = end + 1;
+      if (pair.empty()) {
+        continue;
+      }
+      size_t eq = pair.find('=');
+      std::string key = pair.substr(0, eq);
+      std::string want = eq == std::string::npos ? "" : pair.substr(eq + 1);
+      auto it = params.find(key);
+      ok = it != params.end() && Lower(it->second) == want;
+      ++count;
+    }
+    if (ok && count > best_count) {
+      best = entry.path();
+      best_count = count;
+    }
+  }
+  return best;
+}
+
 // Fills in a request's response from the web folder.
 void Serve(Handle& r) {
   std::string path = r.object;
@@ -316,7 +388,11 @@ void Serve(Handle& r) {
   std::filesystem::path file = Root() / rel;
   std::error_code ec;
   if (!bad && std::filesystem::is_directory(file, ec)) {
-    file /= "index.xml";
+    std::filesystem::path picked;
+    if (!query.empty()) {
+      picked = PickQueryFile(file, query);
+    }
+    file = picked.empty() ? file / "index.xml" : picked;
   }
   r.body.clear();
   r.read_pos = 0;
@@ -341,7 +417,14 @@ void Serve(Handle& r) {
          r.object, r.status, r.body.size(),
          r.status == 404
              ? fmt::format(" [looked for {}]", xe::path_to_utf8(file))
-             : std::string());
+             : fmt::format(" [{}]", xe::path_to_utf8(file)));
+  if (!r.request_headers.empty() || !r.request_body.empty()) {
+    std::string h = r.request_headers;
+    std::replace(h.begin(), h.end(), '\r', ' ');
+    std::replace(h.begin(), h.end(), '\n', '|');
+    XELOGI("Basically360 web:   headers: {}  body ({} bytes): {}", h,
+           r.request_body.size(), r.request_body.substr(0, 2000));
+  }
 }
 
 void Queue(const Handle& h, uint32_t id, uint32_t status, uint32_t info,
@@ -492,11 +575,33 @@ bool OpenRequest(uint32_t connect, const std::string& verb,
   return true;
 }
 
-bool SendRequest(uint32_t request, uint32_t context, uint32_t* result) {
+bool SendRequest(uint32_t request, uint32_t context, uint32_t headers,
+                 uint32_t headers_length, uint32_t optional,
+                 uint32_t optional_length, uint32_t* result) {
   std::lock_guard<std::mutex> lock(mutex_);
   Handle* r = Find(request);
   if (!r) {
     return false;
+  }
+  auto memory = kernel_state()->memory();
+  r->request_headers.clear();
+  r->request_body.clear();
+  if (headers) {
+    // XHttp headers are narrow text; read wide if it looks like UTF-16.
+    auto p = memory->TranslateVirtual<const uint8_t*>(headers);
+    bool wide = headers_length != 1 && p[0] == 0;
+    uint32_t limit = headers_length == 0xFFFFFFFF ? 16384 : headers_length;
+    for (uint32_t i = 0; i < limit && i < 16384; ++i) {
+      char ch = wide ? char(p[i * 2 + 1]) : char(p[i]);
+      if (!ch && headers_length == 0xFFFFFFFF) {
+        break;
+      }
+      r->request_headers.push_back(ch);
+    }
+  }
+  if (optional && optional_length) {
+    auto p = memory->TranslateVirtual<const char*>(optional);
+    r->request_body.assign(p, p + std::min<uint32_t>(optional_length, 65536));
   }
   if (r->kind != Kind::kRequest) {
     XThread::SetLastError(kErrorIncorrectHandleState);

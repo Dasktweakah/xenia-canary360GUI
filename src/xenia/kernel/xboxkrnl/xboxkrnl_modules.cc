@@ -13,6 +13,7 @@
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_dash_switch.h"
 #include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 #include "xenia/xbox.h"
@@ -85,6 +86,12 @@ dword_result_t XexGetModuleSection_entry(lpvoid_t hmodule, lpstring_t name,
       if (name.value() == "epix" &&
           kernel_state()->title_id() == kDashboardID) {
         section_data = xam::b360::PatchDashHome(section_data, section_size);
+      }
+      // Basically360: a patched package of the dashboard's own (System
+      // Settings with its Dashboard row), from b360_dash_patches.
+      if (module.get() == kernel_state()->GetExecutableModule().get()) {
+        section_data = xam::b360::PatchDashSection(name.value(), section_data,
+                                                   &section_size);
       }
       *data_ptr = section_data;
       *size_ptr = section_size;

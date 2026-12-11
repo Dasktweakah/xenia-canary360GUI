@@ -110,9 +110,17 @@ std::string CommandLineTarget() {
 // go back, and the target. A game started beside the resident dashboard
 // (for_game_beside) doesn't get the dashboard's own options (resident, off
 // the taskbar).
-static std::wstring NextCommandLine(const std::string& target,
-                                    const std::string& return_to,
-                                    bool for_game_beside) {
+static std::wstring NextCommandLine(
+    const std::string& target, const std::string& return_to,
+    bool for_game_beside, const std::vector<std::string>& options = {}) {
+  // The options given here, and their names ("--name=").
+  std::vector<std::wstring> replaced, names;
+  for (const auto& option : options) {
+    replaced.push_back(Wide(option));
+    const size_t equals = replaced.back().find(L'=');
+    names.push_back(replaced.back().substr(
+        0, equals == std::wstring::npos ? replaced.back().size() : equals + 1));
+  }
   wchar_t exe[MAX_PATH] = {};
   GetModuleFileNameW(nullptr, exe, MAX_PATH);
   std::wstring command_line = Quote(exe);
@@ -122,6 +130,13 @@ static std::wstring NextCommandLine(const std::string& target,
     if (!IsOption(a) || StartsWith(a, L"--logged_profile_slot_") ||
         StartsWith(a, L"--b360_return_to") ||
         StartsWith(a, L"--b360_prior_title")) {
+      continue;
+    }
+    bool given = false;
+    for (const auto& name : names) {
+      given = given || StartsWith(a, name.c_str());
+    }
+    if (given) {
       continue;
     }
     if (for_game_beside && (StartsWith(a, L"--b360_dash_resident") ||
@@ -163,6 +178,9 @@ static std::wstring NextCommandLine(const std::string& target,
     }
     command_line += L" " + Quote(a);
   }
+  for (const auto& option : replaced) {
+    command_line += L" " + Quote(option);
+  }
   // The profiles signed in now, on the controllers they're on.
   auto* xam = kernel_state()->xam_state();
   for (uint32_t i = 0; i < XUserMaxUserCount; i++) {
@@ -185,8 +203,10 @@ static std::wstring NextCommandLine(const std::string& target,
   return command_line;
 }
 
-bool RelaunchXenia(const std::string& target, const std::string& return_to) {
-  std::wstring command_line = NextCommandLine(target, return_to, false);
+bool RelaunchXenia(const std::string& target, const std::string& return_to,
+                   const std::vector<std::string>& options) {
+  std::wstring command_line =
+      NextCommandLine(target, return_to, false, options);
   XELOGI("Basically360: starting Xenia again: {}",
          xe::to_utf8(std::u16string(command_line.begin(), command_line.end())));
   config::SaveConfig();
@@ -270,9 +290,11 @@ bool RunGameBeside(const std::string& target) {
   return false;
 }
 
-bool RelaunchXenia(const std::string& target, const std::string& return_to) {
+bool RelaunchXenia(const std::string& target, const std::string& return_to,
+                   const std::vector<std::string>& options) {
   (void)target;
   (void)return_to;
+  (void)options;
   return false;
 }
 

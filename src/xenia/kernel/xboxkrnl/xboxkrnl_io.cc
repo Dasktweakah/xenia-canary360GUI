@@ -11,6 +11,7 @@
 #include "xenia/kernel/info/file.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_dash_switch.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 #include "xenia/kernel/xevent.h"
 #include "xenia/kernel/xfile.h"
@@ -66,6 +67,24 @@ dword_result_t NtCreateFile_entry(lpdword_t handle_out, dword_t desired_access,
   // Enforce that the path is ASCII.
   if (!IsValidPath(target_path, false)) {
     return X_STATUS_OBJECT_NAME_INVALID;
+  }
+
+  // Basically360: a row of the 360 dashboards' Dashboard screen (see
+  // NtCreateFile).
+  if (xam::b360::CheckDashSwitch(target_path)) {
+    return X_STATUS_OBJECT_NAME_NOT_FOUND;
+  }
+
+  // Basically360: a row of the 360 dashboards' Dashboard screen - Xenia starts
+  // again on that dashboard (the open itself fails: there's no such file).
+  if (xam::b360::CheckDashSwitch(target_path)) {
+    if (io_status_block) {
+      io_status_block->status = X_STATUS_OBJECT_NAME_NOT_FOUND;
+      io_status_block->information =
+          static_cast<uint32_t>(vfs::FileAction::kDoesNotExist);
+    }
+    *handle_out = X_INVALID_HANDLE_VALUE;
+    return X_STATUS_OBJECT_NAME_NOT_FOUND;
   }
 
   if (object_attrs->root_directory != 0xFFFFFFFD &&  // ObDosDevices
@@ -492,6 +511,12 @@ dword_result_t NtQueryFullAttributesFile_entry(
     return X_STATUS_OBJECT_NAME_INVALID;
   }
 
+  // Basically360: a row of the 360 dashboards' Dashboard screen (see
+  // NtCreateFile).
+  if (xam::b360::CheckDashSwitch(target_path)) {
+    return X_STATUS_OBJECT_NAME_NOT_FOUND;
+  }
+
   // Resolve the file using the virtual file system.
   auto entry = kernel_state()->file_system()->ResolvePath(target_path);
   if (entry) {
@@ -586,6 +611,12 @@ dword_result_t NtOpenSymbolicLinkObject_entry(
   // Enforce that the path is ASCII.
   if (!IsValidPath(target_path, false)) {
     return X_STATUS_OBJECT_NAME_INVALID;
+  }
+
+  // Basically360: a row of the 360 dashboards' Dashboard screen (see
+  // NtCreateFile).
+  if (xam::b360::CheckDashSwitch(target_path)) {
+    return X_STATUS_OBJECT_NAME_NOT_FOUND;
   }
 
   if (object_attrs->root_directory != 0) {

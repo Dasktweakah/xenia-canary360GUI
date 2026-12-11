@@ -12,6 +12,7 @@
 #define XENIA_KERNEL_XAM_B360_RELAUNCH_H_
 
 #include <string>
+#include <vector>
 
 namespace xe {
 namespace kernel {
@@ -25,9 +26,11 @@ std::string CommandLineTarget();
 // in now on their controllers (in place of any the command line gave) - on
 // target ("": none, so the title in the loader data runs), with
 // --b360_return_to=return_to when that isn't "" (where to go back when the
-// title asks for the dashboard). The config is saved and this one closes.
-// Returns only if the new one couldn't be started.
-bool RelaunchXenia(const std::string& target, const std::string& return_to);
+// title asks for the dashboard). options ("--name=value") replace this one's
+// options of the same name, or are added. The config is saved and this one
+// closes. Returns only if the new one couldn't be started.
+bool RelaunchXenia(const std::string& target, const std::string& return_to,
+                   const std::vector<std::string>& options = {});
 
 // (--b360_dash_resident) The 360's own dashboard starting a game: the game
 // runs in a second Xenia (target "": the title in the loader data) set to just

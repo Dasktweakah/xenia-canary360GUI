@@ -20,9 +20,11 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/math.h"
 #include "xenia/base/string.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/title_id_utils.h"
+#include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/util/xex2_info.h"
 #include "xenia/kernel/xam/b360_relaunch.h"
@@ -226,6 +228,103 @@ bool CheckDashSwitch(std::string_view guest_path) {
     switching_ = false;
   }
   return true;
+}
+
+namespace {
+// Where in each dashboard's code (all guest addresses; the words there are
+// checked first, so another build of dash.xex is left alone).
+struct DashCode {
+  uint32_t build;
+  uint32_t index_at;     // li r4, <Initial Setup's row>
+  uint16_t index_old;    // that row, 0-based
+  uint32_t call_at;      // bl SetItemEnable(list, row, enabled)
+  uint32_t set_enable;   // XuiListSetItemEnable
+  uint32_t get_count;    // XuiListGetItemCount
+  uint16_t list_offset;  // the scene's list: lwz r3, list_offset(r31)
+  uint16_t current_row;  // this dashboard's row on the Dashboard screen
+  uint32_t cave;         // free words, in .reloc
+};
+constexpr DashCode kDashCode[] = {
+    {13604, 0x92263B70, 6, 0x92263B78, 0x92263A60, 0x922E1D60, 0x8, 2,
+     0x92A36E00},
+    {17502, 0x92285558, 7, 0x92285560, 0x922E7EF8, 0x923094D0, 0xC, 3,
+     0x92AE1B00},
+};
+// Rows on the Dashboard screen: Blades, NXE, Kinect, Metro.
+constexpr uint32_t kDashboardRows = 4;
+
+uint32_t Branch(uint32_t from, uint32_t to, bool link) {
+  return 0x48000000 | ((to - from) & 0x03FFFFFC) | (link ? 1 : 0);
+}
+}  // namespace
+
+void PatchDashCode(UserModule* module) {
+  if (!module || module->title_id() != kDashboardID || !module->xex_module()) {
+    return;
+  }
+  const xex2_opt_execution_info* info =
+      module->xex_module()->opt_execution_info();
+  if (!info) {
+    return;
+  }
+  const uint32_t build = info->version().build;
+  // Only with the patched package (the one with the Dashboard row) in place.
+  std::error_code error;
+  if (!std::filesystem::is_regular_file(
+          PatchesFolder() / std::to_string(build) / "consoles.xzp", error)) {
+    return;
+  }
+  auto* memory = kernel_state()->memory();
+  for (const auto& c : kDashCode) {
+    if (c.build != build) {
+      continue;
+    }
+    auto word = [&](uint32_t address) {
+      return xe::load_and_swap<uint32_t>(memory->TranslateVirtual(address));
+    };
+    if (word(c.index_at) != (0x38800000u | c.index_old) ||
+        word(c.call_at) != Branch(c.call_at, c.set_enable, true)) {
+      XELOGW(
+          "Basically360: dashboard {}'s code isn't the one expected; "
+          "Initial Setup and the Dashboard screen left as they are",
+          build);
+      return;
+    }
+    const uint32_t list = 0x807F0000u | c.list_offset;  // lwz r3, off(r31)
+    const uint32_t back = c.call_at + 4;
+    const uint32_t cave[] = {
+        Branch(c.cave + 0x00, c.set_enable, true),  // the call it replaces
+        list,                                       // lwz r3, list(r31)
+        Branch(c.cave + 0x08, c.get_count, true),   // bl XuiListGetItemCount
+        0x2C030000u | kDashboardRows,               // cmpwi r3, 4
+        0x40820014u,                                // bne +0x14 (to the b)
+        list,                                       // lwz r3, list(r31)
+        0x38800000u | c.current_row,                // li r4, current_row
+        0x38A00000u,                                // li r5, 0
+        Branch(c.cave + 0x20, c.set_enable, true),  // bl XuiListSetItemEnable
+        Branch(c.cave + 0x24, back, false),         // b back
+        0x4E800020u,  // blr (never reached; ends the code for Xenia's scan)
+    };
+    auto write = [&](uint32_t address, uint32_t value) {
+      // Code (and .reloc) pages are read-only once loaded.
+      if (auto heap = memory->LookupHeap(address)) {
+        const uint32_t page = heap->page_size();
+        heap->Protect(address & ~(page - 1), page,
+                      kMemoryProtectRead | kMemoryProtectWrite);
+      }
+      xe::store_and_swap<uint32_t>(memory->TranslateVirtual(address), value);
+    };
+    for (uint32_t i = 0; i < xe::countof(cave); ++i) {
+      write(c.cave + i * 4, cave[i]);
+    }
+    write(c.index_at, 0x38800000u | (c.index_old + 1));
+    write(c.call_at, Branch(c.call_at, c.cave, false));
+    XELOGI(
+        "Basically360: dashboard {}: Initial Setup greyed out at row {}, "
+        "and this dashboard's row on the Dashboard screen",
+        build, c.index_old + 2);
+    return;
+  }
 }
 
 }  // namespace b360

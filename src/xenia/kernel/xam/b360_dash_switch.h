@@ -16,6 +16,12 @@
 
 namespace xe {
 namespace kernel {
+class UserModule;
+}  // namespace kernel
+}  // namespace xe
+
+namespace xe {
+namespace kernel {
 namespace xam {
 namespace b360 {
 
@@ -37,6 +43,17 @@ uint32_t PatchDashSection(const std::string& name, uint32_t address,
 // dash.xex is) and returns true - the open then fails as not found. Any other
 // path returns false.
 bool CheckDashSwitch(std::string_view guest_path);
+
+// Called as each module finishes loading. For a Kinect (13604) or Metro
+// (17502) dash.xex with a patched consoles package set up, changes two things
+// in its code in memory (its file is never changed):
+// - System Settings greys out Initial Setup by its place in the list (7th row
+//   on Kinect, 8th on Metro); the Dashboard row now sits above it, so that
+//   place moves one row down.
+// - On the Dashboard screen (the same scene class, its list 4 rows long), the
+//   row of the dashboard running now is greyed out too. That takes a few
+//   instructions, put in the image's .reloc section (which Xenia never reads).
+void PatchDashCode(UserModule* module);
 
 }  // namespace b360
 }  // namespace xam

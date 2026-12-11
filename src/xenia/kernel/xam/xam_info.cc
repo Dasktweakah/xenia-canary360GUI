@@ -1295,9 +1295,17 @@ constexpr DashUriScheme kDashUriSchemes[] = {
 // With Live (b360_local_live) and the console's Marketplace module there
 // (online\\20449700\\dash.mp.contentexplorer.lex), xam's table also has the
 // Store's pages and the pins list, which it sends to that module (17559's
-// xam, next to the ones above). The library and details pages keep the
-// built-in ones above.
+// xam, next to the ones above). The details pages go there too, as xam's
+// table has them with Live: the built-in ContentApp details page is the
+// offline one and closes at once for a Store game; the module's page asks
+// the catalog for the product and its add-ons (parentproducts=...). The
+// library pages (My Games, My Apps) keep the built-in ones above.
 constexpr DashUriScheme kDashUriSchemesOnline[] = {
+    {"gamedetails",
+     "hub:root:Dash.MP.ContentExplorer.lex:gamedetails:MediaId=%s"},
+    {"appdetails", "hub:root:Dash.MP.ContentExplorer.lex:appdetails:%s"},
+    {"contentdetails",
+     "hub:root:Dash.MP.ContentExplorer.lex:contentdetails:%s"},
     {"gamesmp", "hub:root:Dash.MP.ContentExplorer.lex:gamesmp:%s"},
     {"appsmp", "hub:root:Dash.MP.ContentExplorer.lex:appsmp:%s"},
     {"videosmp", "hub:root:Dash.MP.ContentExplorer.lex:videosmp:%s"},

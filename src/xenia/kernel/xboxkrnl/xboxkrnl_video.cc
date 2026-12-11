@@ -17,6 +17,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <mutex>
+#include <string>
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/filesystem.h"
@@ -31,6 +32,8 @@
 #include "xenia/kernel/xconfig.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/xbox.h"
+
+DECLARE_uint32(kernel_build_version);
 
 DEFINE_bool(interlaced, false, "Toggles interlaced mode.", "Video");
 DEFINE_bool(b360_xam_fetch0, true,
@@ -61,6 +64,13 @@ DEFINE_path(b360_xam_dump_commands, "",
 DEFINE_uint32(b360_tv_width_cm, 89,
               "Basically360: the TV's width in cm, as the dashboards read it "
               "(Kinect's Display > TV Size). 89 x 50 is a 40\" 16:9 TV.",
+              "Video");
+DEFINE_string(b360_tv_connection, "hdmi",
+              "Basically360: the cable the dashboards think the TV is on, "
+              "which picks their Screen Resolution list. hdmi: 480p, 720p, "
+              "1080i, 1080p (a TV). dvi: 640x480 up to 1920x1080 (a PC "
+              "monitor). component: 480p, 720p, 1080i, 1080p. vga: the "
+              "VGA list.",
               "Video");
 DEFINE_uint32(b360_tv_height_cm, 50,
               "Basically360: the TV's height in cm (see b360_tv_width_cm).",
@@ -349,17 +359,20 @@ DECLARE_XBOXKRNL_EXPORT1(VdReadEEDIDBlock, kVideo, kStub);
 // Every dashboard (Blades 6770, NXE 9199, Kinect 13604, Metro 17502) calls it
 // before building Display > Screen Resolution, and its answer picks the list:
 //   +0x00 dword  size of the block (0x23), set by the caller
-//   +0x04 dword  flags; a set bit 7 (bit 8 in 13604 and later) means "no
-//                usable mode list from the TV": the dashboard then offers its
-//                fixed 480p/720p/1080i/1080p list instead of asking
-//                VdEnumerateVideoModes
+//   +0x04 dword  flags; 0x80 (0x100 from the Kinect dashboards on) = the
+//                TV takes sound over its digital cable: "HDMI", with the
+//                fixed 480p/720p/1080i/1080p list (VdEnumerateVideoModes
+//                then only says which of those the TV takes); clear = "DVI",
+//                a PC monitor, with the PC modes VdEnumerateVideoModes lists
 //   +0x15 byte   screen width in cm  (as in EDID; Kinect's Display > TV Size)
 //   +0x16 byte   screen height in cm
 //   +0x1D dword  (unaligned) connection: 1 = VGA, 2 = component, 3 = HDMI
 // Missing, Xenia left the dashboard's own pointer in r3 ("success") and the
 // block unfilled, so no list was picked and Screen Resolution stayed empty.
-// Reported here: HDMI, a TV of b360_tv_width_cm x b360_tv_height_cm whose
-// modes are listed.
+// Reported here: the b360_tv_connection cable to a TV of b360_tv_width_cm x
+// b360_tv_height_cm. Where the HDMI bit moved isn't known exactly: NXE 9199
+// and older read 0x80, Kinect 13604 and Metro 17502 read 0x100, so the
+// kernel_build_version picks it (below 12000 = 0x80).
 dword_result_t VdGetDisplayDiscoveryData_entry(lpvoid_t data) {
   if (!data) {
     return 0;
@@ -371,11 +384,25 @@ dword_result_t VdGetDisplayDiscoveryData_entry(lpvoid_t data) {
       static_cast<uint8_t>(std::min<uint32_t>(cvars::b360_tv_width_cm, 255));
   p[0x16] =
       static_cast<uint8_t>(std::min<uint32_t>(cvars::b360_tv_height_cm, 255));
+  const std::string& connection = cvars::b360_tv_connection;
+  uint8_t type = 3;  // HDMI / DVI
+  bool digital_sound = true;
+  if (connection == "dvi") {
+    digital_sound = false;
+  } else if (connection == "component") {
+    type = 2;
+  } else if (connection == "vga") {
+    type = 1;
+  }
+  if (digital_sound) {
+    const uint32_t bit = cvars::kernel_build_version < 12000 ? 0x80 : 0x100;
+    xe::store_and_swap<uint32_t>(p + 4, bit);
+  }
   // Connection type, big-endian at an odd offset.
   p[0x1D] = 0;
   p[0x1E] = 0;
   p[0x1F] = 0;
-  p[0x20] = 3;  // HDMI
+  p[0x20] = type;
   return 1;
 }
 DECLARE_XBOXKRNL_EXPORT1(VdGetDisplayDiscoveryData, kVideo, kImplemented);
@@ -388,8 +415,9 @@ DECLARE_XBOXKRNL_EXPORT1(VdGetDisplayDiscoveryData, kVideo, kImplemented);
 //   +0x07 byte   3 = the TV's own (native) mode, put first in the list
 //   +0x08 float  refresh rate (only ~60 Hz is kept)
 //   +0x0C dword  flags: 2 = 4:3 picture, 4 = interlaced
-// Over HDMI they keep only the modes in their own list (640x480 up to
-// 1920x1080), so these are those modes, progressive, at 60 Hz.
+// Over DVI they keep only the modes in their own list (640x480 up to
+// 1920x1080, progressive); over HDMI and component they mark which of their
+// fixed 480p/720p/1080i/1080p the TV takes. All at 60 Hz.
 struct X_VD_ENUM_MODE {
   xe::be<uint16_t> unknown_0;  // 0x00
   xe::be<uint16_t> width;      // 0x02
@@ -410,6 +438,7 @@ dword_result_t VdEnumerateVideoModes_entry(lpvoid_t callback,
   struct Mode {
     uint16_t width, height;
     bool four_three;
+    bool interlaced;
   };
   static const Mode kModes[] = {
       {640, 480, true},    {848, 480, false},  {1024, 768, true},
@@ -432,7 +461,7 @@ dword_result_t VdEnumerateVideoModes_entry(lpvoid_t callback,
     mode->width = m.width;
     mode->height = m.height;
     mode->refresh_rate = 60.0f;
-    mode->flags = m.four_three ? 2u : 0u;
+    mode->flags = (m.four_three ? 2u : 0u) | (m.interlaced ? 4u : 0u);
     uint64_t args[] = {mode_ptr, context.guest_address()};
     const uint64_t keep_going = kernel_state()->processor()->Execute(
         thread->thread_state(), callback.guest_address(), args,

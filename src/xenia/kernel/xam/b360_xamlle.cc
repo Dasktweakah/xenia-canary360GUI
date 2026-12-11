@@ -262,6 +262,8 @@ void ApplyPatches() {
 // dead body (past its first 16 bytes) of another routine Xenia's code
 // replaces, so it's inside xam's image. Built before anything is replaced.
 uint32_t enumerate_fallback_ = 0;
+uint32_t message_box_ = 0;
+uint32_t message_box_ex_ = 0;
 uint32_t xmsg_fallback_ = 0;
 
 bool MoveInstruction(uint32_t word, uint32_t from, uint32_t to, uint32_t* out) {
@@ -865,11 +867,28 @@ uint32_t XamLleTitleImport(uint16_t ordinal, uint32_t title_id) {
     return 0;
   }
   const uint32_t address = module_->GetProcAddressByOrdinal(ordinal);
+  // XamShowMessageBoxUI(Ex): kept on Xenia's export, which passes each box
+  // with buttons on to the real xam (XamLleMessageBox) - a box with none
+  // (the dashboards' "keep the new display settings?") fails there at once,
+  // and the dashboard then takes the new resolution back and asks again,
+  // over and over.
+  if (ordinal == 0x2CA || ordinal == 0x2DC) {
+    (ordinal == 0x2CA ? message_box_ : message_box_ex_) = address;
+    XELOGI(
+        "Basically360 xam: the title's xam import {:03X} goes to the real "
+        "xam ({:08X}) for boxes with buttons",
+        ordinal, address);
+    return 0;
+  }
   XELOGI(
       "Basically360 xam: the title's xam import {:03X} goes to the real xam "
       "({:08X})",
       ordinal, address);
   return address;
+}
+
+uint32_t XamLleMessageBox(bool ex) {
+  return ex ? message_box_ex_ : message_box_;
 }
 
 bool LoadXamLle() {

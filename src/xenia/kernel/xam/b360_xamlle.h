@@ -88,6 +88,9 @@ bool XamLleTestInputActive();
 // XamEnumerate calls it for handles that aren't its own enumerators (xam's
 // own, made by its code). 0 when there's none.
 uint32_t XamLleEnumerateFallback();
+// The real xam's XamShowMessageBoxUI (or Ex) the title's message boxes with
+// buttons go to, 0 when they stay with Xenia (b360_xam_lle_forward).
+uint32_t XamLleMessageBox(bool ex);
 
 // With XMsgInProcessCall (1F4) in b360_xam_lle_hle_exports: the console's own
 // XMsgInProcessCall, for its own code's messages Xenia leaves to it (all but

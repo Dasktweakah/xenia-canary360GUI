@@ -2158,6 +2158,137 @@ dword_result_t NetDll_XNetReplaceKey_entry(dword_t caller, lpvoid_t old_key_id,
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetReplaceKey, kNetworking, kStub);
 
+// Basically360: the console's own network setup (Xnp*) and UPnP (Upnp*)
+// calls, used by the dashboards' Network Settings pages (NXE 9199, Kinect
+// 13604, Blades 6770...). Xenia's network is the PC's: there is no settings
+// block to load or save, no raw Ethernet to intercept and no UPnP media
+// server to find. Before these were here the calls were missing; a missing
+// call hands back its first argument (1, the caller type) without filling
+// anything, which the pages read as success and then used the empty
+// results.
+
+// The dashboard clears the block (0x1EC bytes in NXE) before loading it;
+// left cleared = automatic (DHCP) settings.
+dword_result_t NetDll_XnpLoadConfigParams_entry(dword_t caller,
+                                                lpvoid_t params) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XnpLoadConfigParams, kNetworking, kStub);
+
+dword_result_t NetDll_XnpSaveConfigParams_entry(dword_t caller,
+                                                lpvoid_t params) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XnpSaveConfigParams, kNetworking, kStub);
+
+dword_result_t NetDll_XnpConfig_entry(dword_t caller, lpvoid_t params,
+                                      dword_t flags) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XnpConfig, kNetworking, kStub);
+
+// The connection test's state machine reads the first word as flags: 1 =
+// finished, 4 = the network answered; 0x80000000 and 0x100-0x1000 are
+// failures. Answered "finished, network fine" (the PC's network is up).
+dword_result_t NetDll_XnpGetConfigStatus_entry(dword_t caller,
+                                               lpdword_t status) {
+  if (status) {
+    *status = 0x00000005;
+  }
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XnpGetConfigStatus, kNetworking, kStub);
+
+// Raw Ethernet frames the page builds itself: accepted and dropped (no
+// replies ever come back through its receive callback).
+dword_result_t NetDll_XnpEthernetInterceptSetCallbacks_entry(
+    dword_t caller, dword_t context, dword_t receive_callback,
+    dword_t transmit_callback) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XnpEthernetInterceptSetCallbacks, kNetworking,
+                    kStub);
+
+dword_result_t NetDll_XnpEthernetInterceptSetExtendedReceiveCallback_entry(
+    dword_t caller, dword_t callback, dword_t context) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XnpEthernetInterceptSetExtendedReceiveCallback,
+                    kNetworking, kStub);
+
+dword_result_t NetDll_XnpEthernetInterceptXmit_entry(dword_t caller,
+                                                     lpvoid_t frame,
+                                                     dword_t length) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XnpEthernetInterceptXmit, kNetworking, kStub);
+
+dword_result_t NetDll_XnpEthernetInterceptXmitAsIp_entry(dword_t caller,
+                                                         lpvoid_t frame,
+                                                         dword_t length) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XnpEthernetInterceptXmitAsIp, kNetworking, kStub);
+
+// UPnP (finding Windows Media Center PCs and media servers): started fine,
+// but every search or description fails straight away, so the pages show
+// "no computers" instead of waiting on results that never come.
+constexpr uint32_t kUpnpFail = 0x80004005;  // E_FAIL
+
+dword_result_t NetDll_UpnpStartup_entry(dword_t caller) { return 0; }
+DECLARE_XAM_EXPORT1(NetDll_UpnpStartup, kNetworking, kStub);
+
+dword_result_t NetDll_UpnpCleanup_entry(dword_t caller) { return 0; }
+DECLARE_XAM_EXPORT1(NetDll_UpnpCleanup, kNetworking, kStub);
+
+// NXE passes its handle's address last (the 8th argument).
+dword_result_t NetDll_UpnpSearchCreate_entry(dword_t caller, dword_t a1,
+                                             dword_t a2, dword_t a3, dword_t a4,
+                                             dword_t a5, dword_t a6,
+                                             lpdword_t handle_ptr) {
+  if (handle_ptr) {
+    *handle_ptr = 0;
+  }
+  return kUpnpFail;
+}
+DECLARE_XAM_EXPORT1(NetDll_UpnpSearchCreate, kNetworking, kStub);
+
+dword_result_t NetDll_UpnpSearchGetDevices_entry(dword_t caller, dword_t handle,
+                                                 lpvoid_t devices,
+                                                 lpdword_t count_ptr) {
+  if (count_ptr) {
+    *count_ptr = 0;
+  }
+  return kUpnpFail;
+}
+DECLARE_XAM_EXPORT1(NetDll_UpnpSearchGetDevices, kNetworking, kStub);
+
+dword_result_t NetDll_UpnpDescribeCreate_entry(dword_t caller, dword_t a1,
+                                               dword_t a2, dword_t a3,
+                                               dword_t a4, dword_t a5) {
+  return kUpnpFail;
+}
+DECLARE_XAM_EXPORT1(NetDll_UpnpDescribeCreate, kNetworking, kStub);
+
+dword_result_t NetDll_UpnpDescribeGetResults_entry(dword_t caller,
+                                                   dword_t handle, dword_t a2,
+                                                   dword_t a3, dword_t a4,
+                                                   dword_t a5) {
+  return kUpnpFail;
+}
+DECLARE_XAM_EXPORT1(NetDll_UpnpDescribeGetResults, kNetworking, kStub);
+
+dword_result_t NetDll_UpnpDoWork_entry(dword_t caller, dword_t handle,
+                                       dword_t a2) {
+  return kUpnpFail;
+}
+DECLARE_XAM_EXPORT1(NetDll_UpnpDoWork, kNetworking, kStub);
+
+dword_result_t NetDll_UpnpCloseHandle_entry(dword_t caller, dword_t handle) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_UpnpCloseHandle, kNetworking, kStub);
+
 }  // namespace xam
 }  // namespace kernel
 }  // namespace xe

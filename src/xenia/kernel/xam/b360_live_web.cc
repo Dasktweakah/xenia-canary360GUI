@@ -49,6 +49,9 @@ constexpr uint32_t kStatusHandleClosing = 0x00000800;
 constexpr uint32_t kStatusHeadersAvailable = 0x00020000;
 constexpr uint32_t kStatusReadComplete = 0x00080000;
 constexpr uint32_t kStatusSendRequestComplete = 0x00400000;
+constexpr uint32_t kStatusRequestError = 0x00200000;
+constexpr uint32_t kApiSendRequest = 5;  // WINHTTP_ASYNC_RESULT.dwResult
+constexpr uint32_t kErrorCannotConnect = 12029;
 constexpr uint32_t kErrorInsufficientBuffer = 122;
 constexpr uint32_t kErrorInvalidHandle = 6;
 constexpr uint32_t kErrorIncorrectHandleState = 12019;
@@ -68,6 +71,10 @@ struct Handle {
   uint32_t notify_flags = 0;
   uint32_t context = 0;
   std::string host;
+  // Another host with no folder of its own: nothing answers it. Like a real
+  // console with no route there, connecting works and the request fails
+  // when it's sent (the old dashboards break if XHttpConnect itself fails).
+  bool unreachable = false;
   std::string verb;
   std::string object;
   std::string request_headers;
@@ -87,6 +94,8 @@ struct Pending {
   uint32_t info;  // guest address, or 0
   uint32_t info_length;
   bool info_is_handle;  // info: a pointer to the handle (allocated on delivery)
+  uint32_t error = 0;   // kStatusRequestError: info = a WINHTTP_ASYNC_RESULT
+                        // {kApiSendRequest, error} (allocated on delivery)
 };
 
 std::mutex mutex_;
@@ -385,7 +394,9 @@ void Serve(Handle& r) {
     }
     start = end + 1;
   }
-  std::filesystem::path file = Root() / rel;
+  // b360.live is the folder itself; another host its own folder in it.
+  std::filesystem::path file =
+      (r.host == kHost ? Root() : Root() / xe::to_path(r.host)) / rel;
   std::error_code ec;
   if (!bad && std::filesystem::is_directory(file, ec)) {
     std::filesystem::path picked;
@@ -520,18 +531,26 @@ bool Connect(uint32_t session, const std::string& server, uint32_t port,
   if (!s) {
     return false;
   }
-  if (Lower(server) != kHost) {
-    // Some other host: nothing to reach (as before).
-    XELOGI("Basically360 web: XHttpConnect({}:{}) -> not here", server, port);
-    XThread::SetLastError(12029);  // ERROR_WINHTTP_CANNOT_CONNECT
-    *result = 0;
-    return true;
-  }
   Handle h{Kind::kConnect};
   h.session = s->session;
   h.parent = session;
   h.async = s->async;
   h.host = Lower(server);
+  if (h.host != kHost) {
+    // Another host (notice.xbox.com...): served from its own folder in the
+    // web folder when there is one, else nothing answers it - but the
+    // connection is still made, as on a console (WinHTTP connects only when
+    // a request is sent). NXE's Network Settings page crashes when
+    // XHttpConnect fails straight away.
+    std::error_code ec;
+    h.unreachable =
+        h.host.empty() || h.host.find_first_of("/\\:") != std::string::npos ||
+        h.host.find("..") != std::string::npos ||
+        !std::filesystem::is_directory(Root() / xe::to_path(h.host), ec);
+    XELOGI("Basically360 web: XHttpConnect({}:{}) -> {}", server, port,
+           h.unreachable ? "not here (requests will fail)"
+                         : "its folder in the web folder");
+  }
   *result = NewHandle(std::move(h));
   XThread::SetLastError(0);
   return true;
@@ -565,6 +584,7 @@ bool OpenRequest(uint32_t connect, const std::string& verb,
   h.parent = connect;
   h.async = c->async;
   h.host = c->host;
+  h.unreachable = c->unreachable;
   h.verb = verb.empty() ? "GET" : verb;
   h.object = object.empty() ? "/" : object;
   if (h.object[0] != '/') {
@@ -612,6 +632,25 @@ bool SendRequest(uint32_t request, uint32_t context, uint32_t headers,
     r->context = context;
   }
   Inherit(*r);
+  if (r->unreachable) {
+    XELOGI("Basically360 web: {} http://{}{} -> can't connect", r->verb,
+           r->host, r->object);
+    if (r->async) {
+      // Accepted; the failure comes through the callback (when it asks
+      // for errors).
+      if (r->callback && (r->notify_flags & kStatusRequestError)) {
+        Pending p{request, r->session, kStatusRequestError, 0, 8, false};
+        p.error = kErrorCannotConnect;
+        pending_.push_back(p);
+      }
+      XThread::SetLastError(0);
+      *result = 1;
+    } else {
+      XThread::SetLastError(kErrorCannotConnect);
+      *result = 0;
+    }
+    return true;
+  }
   Serve(*r);
   r->sent = true;
   Queue(*r, request, kStatusSendRequestComplete, 0, 0);
@@ -886,11 +925,16 @@ bool DoWork(uint32_t session, uint32_t* result) {
     if (p.info_is_handle) {
       info = memory->SystemHeapAlloc(4);
       *memory->TranslateVirtual<xe::be<uint32_t>*>(info) = p.handle;
+    } else if (p.error) {
+      info = memory->SystemHeapAlloc(8);
+      auto async_result = memory->TranslateVirtual<xe::be<uint32_t>*>(info);
+      async_result[0] = kApiSendRequest;
+      async_result[1] = p.error;
     }
     uint64_t args[] = {p.handle, context, p.status, info, p.info_length};
     kernel_state()->processor()->Execute(thread->thread_state(), callback, args,
                                          xe::countof(args));
-    if (p.info_is_handle) {
+    if (p.info_is_handle || p.error) {
       memory->SystemHeapFree(info);
     }
   }

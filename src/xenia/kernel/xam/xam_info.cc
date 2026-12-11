@@ -1316,6 +1316,26 @@ constexpr DashUriScheme kDashUriSchemesOnline[] = {
      "hub:root:Dash.MP.ContentExplorer.lex:ActivityDetails:%s"},
     {"activityalerts",
      "hub:root:Dash.MP.ContentExplorer.lex:ActivityAlerts:%s"},
+    // Search: xam's table has "pam:Dash.Search.xex:scene=..." (a dashboard
+    // app by that name), but the console's search is the online module
+    // Dash.Search.lex (its XEX bounding path: \SAP\online\20449700\
+    // Dash.Search.lex), a Lua module like the Store's with no pam app entry
+    // points (CreateDashAppInstance); opened through the hub as the Store
+    // module is, it shows the Bing search page. Same arguments as xam's.
+    {"search", "hub:root:Dash.Search.lex:scene=results|%s"},
+    {"moviedetails",
+     "hub:root:Dash.Search.lex:scene=details|itemtype=Movie|id=%s"},
+    {"tvepisodedetails",
+     "hub:root:Dash.Search.lex:scene=details|itemtype=TVEpisode|id=%s"},
+    {"tvseasondetails",
+     "hub:root:Dash.Search.lex:scene=details|itemtype=TVSeason|id=%s"},
+    {"tvseriesdetails",
+     "hub:root:Dash.Search.lex:scene=details|itemtype=TVSeries|id=%s"},
+    {"tvshowdetails",
+     "hub:root:Dash.Search.lex:scene=details|itemtype=TVShow|id=%s"},
+    {"webvideocollection",
+     "hub:root:Dash.Search.lex:scene=details|itemtype=WebVideoCollection|"
+     "id=%s"},
     {"mediaoverlay",
      "dash:pamoverlay:BuiltIn.Hub.xzp:overlay:Dash.MP.ContentExplorer.lex:"
      "overlay:%s"},

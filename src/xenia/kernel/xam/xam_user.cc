@@ -7,6 +7,7 @@
  ******************************************************************************
  */
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <map>
@@ -1268,8 +1269,27 @@ dword_result_t XamUserLogon_entry(lpqword_t xuids_ptr, dword_t flags,
       }
     }
 
+    // Basically360: the old dashboards (Blades 6770) call this on boot with
+    // no profiles at all and OfflineOnly | ForceLiveLogOff | AddUser - their
+    // own auto sign-in, which names nobody here (Xenia signs in the config's
+    // profiles itself). Signing everyone out for it left Blades with nobody
+    // signed in and saved that to the config, so every dashboard after it
+    // started signed out. It only takes Xbox LIVE away (no LIVE here), so the
+    // profiles stay signed in.
+    const bool dash_names_nobody =
+        kernel_state()->title_id() == kDashboardID &&
+        std::all_of(xuids.begin(), xuids.end(),
+                    [](const auto& xuid) { return !xuid; });
+    if (dash_names_nobody &&
+        (flags & static_cast<uint32_t>(UserLogonFlags::ForceLiveLogOff))) {
+      XELOGI(
+          "Basically360: the dashboard's sign-in names nobody "
+          "(flags {:08X}) - the profiles signed in stay signed in",
+          static_cast<uint32_t>(flags));
+    }
     // Log everyone out
-    if (flags & static_cast<uint32_t>(UserLogonFlags::ForceLiveLogOff)) {
+    if (!dash_names_nobody &&
+        (flags & static_cast<uint32_t>(UserLogonFlags::ForceLiveLogOff))) {
       for (uint32_t user_index = 0; user_index < XUserMaxUserCount;
            user_index++) {
         if (kernel_state()->xam_state()->IsUserSignedIn(user_index)) {

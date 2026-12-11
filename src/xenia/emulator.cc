@@ -86,6 +86,7 @@ DEFINE_bool(allow_game_relative_writes, false,
             "generating test data to compare with original hardware. ",
             "General");
 
+DECLARE_path(b360_dash_support_dir);
 DECLARE_bool(allow_plugins);
 
 DEFINE_int32(priority_class, 0,
@@ -621,6 +622,22 @@ X_STATUS Emulator::LaunchXexFile(const std::filesystem::path& path) {
   // (XamContentGetLicenseMask fails while this is still kOther, and the game
   // then runs as a trial).
   kernel_state_->deployment_type_ = XDeploymentType::kInstalledToHDD;
+  // Basically360: the files a 360 dashboard kept elsewhere (D:, only its
+  // dash.xex there) needs beside it - xam.xex, fonts, online\ - from
+  // --b360_dash_support_dir (see VirtualFileSystem::ResolveSupportPath).
+  if (!cvars::b360_dash_support_dir.empty()) {
+    auto support = std::make_unique<vfs::HostPathDevice>(
+        "\\Device\\B360Support", cvars::b360_dash_support_dir, true);
+    if (support->Initialize() &&
+        file_system_->RegisterDevice(std::move(support))) {
+      XELOGI("Basically360: files missing beside {} come from {}",
+             xe::path_to_utf8(path),
+             xe::path_to_utf8(cvars::b360_dash_support_dir));
+    } else {
+      XELOGW("Basically360: can't use {} for the title's missing files",
+             xe::path_to_utf8(cvars::b360_dash_support_dir));
+    }
+  }
   X_STATUS result = CompleteLaunch(path, fs_path);
 
   if (XFAILED(result)) {

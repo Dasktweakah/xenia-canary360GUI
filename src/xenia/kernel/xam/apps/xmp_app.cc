@@ -584,10 +584,9 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       // buffer of about 1.4 GB, the allocation failed and Video, Music and
       // Picture Library dropped straight back to Play Game.
       if (!args->media_resources_ptr) {
-        xe::store_and_swap<uint32_t>(
-            kernel_state_->memory()->TranslateVirtual(
-                args->sources_returned_ptr.get()),
-            kMaxSourcesForMediaPlayer);
+        xe::store_and_swap<uint32_t>(kernel_state_->memory()->TranslateVirtual(
+                                         args->sources_returned_ptr.get()),
+                                     kMaxSourcesForMediaPlayer);
         return X_E_SUCCESS;
       }
 

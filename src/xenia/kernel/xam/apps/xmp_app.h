@@ -329,7 +329,8 @@ class XmpApp : public App {
 
  private:
   XStaticUntypedEnumerator* FindMediaObjectEnumerator(uint32_t block);
-  void FillTestMediaObjects(uint32_t block);
+  void FillTestMediaObjects(uint32_t block, const std::string& spec,
+                            uint32_t size);
 
   xe::global_critical_region global_critical_region_;
 

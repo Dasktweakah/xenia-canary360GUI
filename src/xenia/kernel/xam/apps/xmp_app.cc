@@ -32,6 +32,10 @@ DEFINE_string(
     "hard drive. Empty: no sources.",
     "Kernel");
 
+DEFINE_string(b360_xmp_test_songs, "",
+              "Basically360 (testing): like b360_xmp_test_items, for the song "
+              "enumerator XMP 0x70014 opens (items 0x3D8 bytes).",
+              "Kernel");
 DEFINE_string(
     b360_xmp_test_items, "",
     "Basically360 (testing): items XMP 0x7001C puts in a media object "
@@ -344,15 +348,16 @@ XStaticUntypedEnumerator* XmpApp::FindMediaObjectEnumerator(uint32_t block) {
       continue;
     }
     auto header = memory_->TranslateVirtual<X_KENUMERATOR*>(guest);
-    if (header->open_message == 0x7001D) {
+    if (header->open_message == 0x7001D || header->open_message == 0x70015) {
       target = static_cast<XStaticUntypedEnumerator*>(e.get());
     }
   }
   return target;
 }
 
-void XmpApp::FillTestMediaObjects(uint32_t block) {
-  if (cvars::b360_xmp_test_items.empty()) {
+void XmpApp::FillTestMediaObjects(uint32_t block, const std::string& spec,
+                                  uint32_t size) {
+  if (spec.empty()) {
     return;
   }
   XStaticUntypedEnumerator* target = FindMediaObjectEnumerator(block);
@@ -360,7 +365,7 @@ void XmpApp::FillTestMediaObjects(uint32_t block) {
     XELOGW("XMP 7001C: no media object enumerator at {:08X}", block);
     return;
   }
-  auto parts = xe::utf8::split(cvars::b360_xmp_test_items, "|");
+  auto parts = xe::utf8::split(spec, "|");
   if (parts.empty()) {
     return;
   }
@@ -368,7 +373,7 @@ void XmpApp::FillTestMediaObjects(uint32_t block) {
       uint32_t(std::strtoul(std::string(parts[0]).c_str(), nullptr, 0));
   for (uint32_t n = 0; n < count; ++n) {
     uint8_t* item = target->AppendItem();
-    std::memset(item, 0, 0x334);
+    std::memset(item, 0, size);
     for (size_t k = 1; k < parts.size(); ++k) {
       auto fields = xe::utf8::split(parts[k], ":");
       if (fields.size() < 3) {
@@ -384,12 +389,12 @@ void XmpApp::FillTestMediaObjects(uint32_t block) {
       if (at != std::string::npos) {
         value.replace(at, 3, std::to_string(n + 1));
       }
-      if (fields[1] == "d" && off + 4 <= 0x334) {
+      if (fields[1] == "d" && off + 4 <= size) {
         xe::store_and_swap<uint32_t>(
             item + off, uint32_t(std::strtoul(value.c_str(), nullptr, 0)));
       } else if (fields[1] == "w") {
         std::u16string text = xe::to_utf16(value);
-        for (size_t c = 0; c < text.size() && off + c * 2 + 2 <= 0x334; ++c) {
+        for (size_t c = 0; c < text.size() && off + c * 2 + 2 <= size; ++c) {
           xe::store_and_swap<uint16_t>(item + off + c * 2, text[c]);
         }
       }
@@ -854,7 +859,23 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
           }
           XELOGI("XMP 7001C arg1: {}", hex);
         }
-        FillTestMediaObjects(args[7]);
+        FillTestMediaObjects(args[7], cvars::b360_xmp_test_items, 0x334);
+      }
+      return X_E_SUCCESS;
+    }
+    case 0x00070014: {
+      // Basically360: opens a song enumerator the caller made with
+      // XamCreateEnumeratorHandle(open 0x70015, close 0x70016, items 0x3D8):
+      // {client, media source, ?, ?, ?, ?, private block}.
+      if (buffer) {
+        const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
+        XELOGI(
+            "XMP 70014 song enumerator({:08X}, {:08X}, {:08X}, {:08X}, "
+            "{:08X}, {:08X}, {:08X})",
+            uint32_t(args[0]), uint32_t(args[1]), uint32_t(args[2]),
+            uint32_t(args[3]), uint32_t(args[4]), uint32_t(args[5]),
+            uint32_t(args[6]));
+        FillTestMediaObjects(args[6], cvars::b360_xmp_test_songs, 0x3D8);
       }
       return X_E_SUCCESS;
     }
@@ -904,9 +925,10 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       "Unimplemented XMP message app={:08X}, msg={:08X}, arg1={:08X}, "
       "arg2={:08X}",
       app_id(), message, buffer_ptr, buffer_length);
-  if (buffer && buffer_length && buffer_length <= 0x40) {
+  if (buffer && buffer_length <= 0x40) {
     std::string words;
-    for (uint32_t i = 0; i + 4 <= buffer_length; i += 4) {
+    const uint32_t dump_length = buffer_length ? buffer_length : 0x20;
+    for (uint32_t i = 0; i + 4 <= dump_length; i += 4) {
       words += fmt::format(" {:08X}", xe::load_and_swap<uint32_t>(buffer + i));
     }
     XELOGE("  XMP {:08X} args:{}", message, words);

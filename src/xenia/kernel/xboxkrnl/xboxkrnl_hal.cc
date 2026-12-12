@@ -7,6 +7,9 @@
  ******************************************************************************
  */
 
+#include <cstdlib>
+
+#include "xenia/base/logging.h"
 #include "xenia/kernel/smc.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
@@ -41,6 +44,20 @@ void HalReturnToFirmware_entry(dword_t routine) {
   exit(0);
 }
 DECLARE_XBOXKRNL_EXPORT2(HalReturnToFirmware, kNone, kStub, kImportant);
+
+// Basically360: the Guide's Turn Off Console (Kinect 13604's hud.xex) powers
+// down to background mode (instant-on) rather than returning to the
+// firmware. The emulated console is off then, so Xenia closes the same way
+// HalReturnToFirmware does, after writing out the log.
+void HalPowerDownToBackgroundMode_entry() {
+  XELOGI(
+      "Basically360: the console turned off (HalPowerDownToBackgroundMode) - "
+      "closing Xenia");
+  xe::FlushLog();
+  std::_Exit(0);
+}
+DECLARE_XBOXKRNL_EXPORT2(HalPowerDownToBackgroundMode, kNone, kImplemented,
+                         kImportant);
 
 dword_result_t HalGetCurrentAVPack_entry() { return cvars::avpack; }
 DECLARE_XBOXKRNL_EXPORT1(HalGetCurrentAVPack, kNone, kImplemented);

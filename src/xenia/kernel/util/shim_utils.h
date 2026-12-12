@@ -10,6 +10,7 @@
 #ifndef XENIA_KERNEL_UTIL_SHIM_UTILS_H_
 #define XENIA_KERNEL_UTIL_SHIM_UTILS_H_
 
+#include <algorithm>
 #include <cstring>
 #include <string>
 #include <type_traits>
@@ -384,13 +385,48 @@ namespace shim {
 
 // Basically360: whether a pointer argument can be read for the call log. A
 // title can pass a small number where an export takes a pointer (the 360
-// dashboard passes flags 6 as XamUserReadProfileSettingsEx's 7th argument);
-// reading through it only to log it crashed Xenia inside its own logging.
-// Addresses in the first 64 KB (never mapped) or past 4 GB are logged as the
-// address alone. (Page protection isn't checked: it can be briefly changed
-// on readable pages, which hid valid strings.)
+// dashboard passes flags 6 as XamUserReadProfileSettingsEx's 7th argument),
+// or a pointer into memory that was never committed or was just freed (the
+// Kinect dashboard's xam did this on Xbox Home > Yes, 12 Dec). Reading through
+// it only to log it crashed Xenia inside its own logging, so the pages are
+// checked in the guest page table first (committed and guest-readable; no
+// lock taken). Anything else is logged as the address alone.
 inline bool LoggableAddress(uint32_t address, uint32_t size) {
-  return address >= 0x10000 && uint64_t(address) + size <= 0x100000000ull;
+  if (address < 0x10000 || uint64_t(address) + size > 0x100000000ull) {
+    return false;
+  }
+  auto state = kernel_state();
+  return state && state->memory() &&
+         state->memory()->IsGuestRangeReadable(address, size);
+}
+
+// Basically360: length of a guest string of CHAR units at address, reading
+// only readable pages and at most max_units. Returns false if no terminator
+// was found within readable memory (out_length is then what could be read).
+template <typename CHAR>
+inline bool LoggableStringLength(uint32_t address, const CHAR* host_ptr,
+                                 size_t max_units, size_t* out_length) {
+  constexpr uint32_t kChunk = 0x1000;
+  size_t length = 0;
+  while (length < max_units) {
+    uint64_t at = uint64_t(address) + length * sizeof(CHAR);
+    // Check up to the end of this 4 KB block (the smallest guest page).
+    uint32_t block_left = kChunk - uint32_t(at & (kChunk - 1));
+    size_t units = std::max<size_t>(1, block_left / sizeof(CHAR));
+    units = std::min(units, max_units - length);
+    if (!LoggableAddress(uint32_t(at), uint32_t(units * sizeof(CHAR)))) {
+      *out_length = length;
+      return false;
+    }
+    for (size_t i = 0; i < units; ++i, ++length) {
+      if (host_ptr[length] == 0) {
+        *out_length = length;
+        return true;
+      }
+    }
+  }
+  *out_length = length;
+  return false;
 }
 
 inline void AppendParam(StringBuffer* string_buffer, int_t param) {
@@ -443,26 +479,52 @@ inline void AppendParam(StringBuffer* string_buffer, ppc_context_t param) {
 }
 inline void AppendParam(StringBuffer* string_buffer, lpstring_t param) {
   string_buffer->AppendFormat("{:08X}", param.guest_address());
-  if (param && LoggableAddress(param.guest_address(), 1)) {
-    string_buffer->AppendFormat("({})", param.value());
+  size_t length = 0;
+  if (param) {
+    const char* host = static_cast<const char*>(param);
+    bool ended =
+        LoggableStringLength(param.guest_address(), host, 1024, &length);
+    if (ended || length) {
+      string_buffer->AppendFormat("({}{})", std::string_view(host, length),
+                                  ended ? "" : "...");
+    }
   }
 }
 inline void AppendParam(StringBuffer* string_buffer, lpu16string_t param) {
   string_buffer->AppendFormat("{:08X}", param.guest_address());
-  if (param && LoggableAddress(param.guest_address(), 2)) {
-    string_buffer->AppendFormat("({})", xe::to_utf8(param.value()));
+  size_t length = 0;
+  if (param) {
+    const char16_t* host = static_cast<const char16_t*>(param);
+    bool ended =
+        LoggableStringLength(param.guest_address(), host, 1024, &length);
+    if (ended || length) {
+      std::u16string text(length, u'\0');
+      for (size_t i = 0; i < length; ++i) {
+        text[i] = xe::byte_swap(host[i]);
+      }
+      string_buffer->AppendFormat("({}{})", xe::to_utf8(text),
+                                  ended ? "" : "...");
+    }
   }
 }
 inline void AppendParam(StringBuffer* string_buffer,
                         pointer_t<X_OBJECT_ATTRIBUTES> record) {
   string_buffer->AppendFormat("{:08X}", record.guest_address());
-  if (record) {
-    auto name_string =
-        kernel_memory()->TranslateVirtual<X_ANSI_STRING*>(record->name_ptr);
-    std::string_view name =
-        name_string == nullptr
-            ? "(null)"
-            : util::TranslateAnsiString(kernel_memory(), name_string);
+  if (record &&
+      LoggableAddress(record.guest_address(), sizeof(X_OBJECT_ATTRIBUTES))) {
+    uint32_t name_ptr = record->name_ptr;
+    std::string_view name = "(null)";
+    if (name_ptr) {
+      name = "(?)";
+      if (LoggableAddress(name_ptr, sizeof(X_ANSI_STRING))) {
+        auto name_string =
+            kernel_memory()->TranslateVirtual<X_ANSI_STRING*>(name_ptr);
+        if (!name_string->length ||
+            LoggableAddress(name_string->pointer, name_string->length)) {
+          name = util::TranslateAnsiString(kernel_memory(), name_string);
+        }
+      }
+    }
     string_buffer->AppendFormat("({:08X},{},{:08X})",
                                 uint32_t(record->root_directory), name,
                                 uint32_t(record->attributes));
@@ -470,14 +532,21 @@ inline void AppendParam(StringBuffer* string_buffer,
 }
 inline void AppendParam(StringBuffer* string_buffer,
                         pointer_t<X_EX_TITLE_TERMINATE_REGISTRATION> reg) {
-  string_buffer->AppendFormat("{:08X}({:08X}, {:08X})", reg.guest_address(),
-                              static_cast<uint32_t>(reg->notification_routine),
-                              static_cast<uint32_t>(reg->priority));
+  string_buffer->AppendFormat("{:08X}", reg.guest_address());
+  if (reg && LoggableAddress(reg.guest_address(),
+                             sizeof(X_EX_TITLE_TERMINATE_REGISTRATION))) {
+    string_buffer->AppendFormat(
+        "({:08X}, {:08X})", static_cast<uint32_t>(reg->notification_routine),
+        static_cast<uint32_t>(reg->priority));
+  }
 }
 inline void AppendParam(StringBuffer* string_buffer,
                         pointer_t<X_EXCEPTION_RECORD> record) {
-  string_buffer->AppendFormat("{:08X}({:08X})", record.guest_address(),
-                              uint32_t(record->code));
+  string_buffer->AppendFormat("{:08X}", record.guest_address());
+  if (record &&
+      LoggableAddress(record.guest_address(), sizeof(X_EXCEPTION_RECORD))) {
+    string_buffer->AppendFormat("({:08X})", uint32_t(record->code));
+  }
 }
 template <typename T>
 void AppendParam(StringBuffer* string_buffer, pointer_t<T> param) {

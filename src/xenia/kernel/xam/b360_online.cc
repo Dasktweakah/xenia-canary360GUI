@@ -19,6 +19,8 @@
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_xamlle.h"
+#include "xenia/kernel/xam/content_manager.h"
 #include "xenia/memory.h"
 #include "xenia/vfs/devices/host_path_device.h"
 #include "xenia/vfs/devices/host_path_entry.h"
@@ -127,6 +129,22 @@ void MountSysExt() {
   fs->RegisterDevice(std::move(device));
   fs->RegisterSymbolicLink("SysExt:",
                            "\\Device\\Harddisk0\\SystemExtPartition");
+  // The avatar asset pack (a system content package), mounted as
+  // AvatarAssetPack: for the console's own avatar app (see
+  // XamLleUseConsoleAvatars).
+  const auto pack = dir / "Content" / "0000000000000000" / "FFFE07DF" /
+                    "00008000" / "FFFE07DF00000002";
+  if (std::filesystem::is_regular_file(pack)) {
+    if (kernel_state()->content_manager()->OpenAndMountPackage(
+            pack, "AvatarAssetPack")) {
+      XamLleUseConsoleAvatars();
+      XELOGI("Basically360: the avatar asset pack from {} (AvatarAssetPack:)",
+             xe::path_to_utf8(pack));
+    } else {
+      XELOGW("Basically360: can't mount the avatar asset pack {}",
+             xe::path_to_utf8(pack));
+    }
+  }
   XELOGI(
       "Basically360: the console's System Extended partition from {} "
       "(\\Device\\Harddisk0\\SystemExtPartition, read-only)",

@@ -246,9 +246,18 @@ DECLARE_XAM_EXPORT1(XamOfflineTimerGetData, kNone, kImplemented);
 
 // ---------------------------------------------------------------- packages
 
-// 0x816E9AC0: the package manager's experience mode (message 0x25005) - the
-// ordinary one here.
-dword_result_t XamPackageManagerGetExperienceMode_entry(dword_t mode) {
+// 0x816E9AC0: the package manager's experience mode (message 0x25005), into
+// *mode. Flag 2 is the Kinect experience package (dashnui.xex): with it the
+// 17559 dashboard loads its Kinect library at start and makes its Kinect
+// cursor and hand managers, which some screens (the search app's) use without
+// checking - with no flag they crash on the missing manager. Every 17559
+// console has the package, Kinect or not; here it's set when the user's own
+// online folder has dashnui.xex. The rest of the value is left as the caller
+// set it (the ordinary experience).
+dword_result_t XamPackageManagerGetExperienceMode_entry(lpdword_t mode) {
+  if (mode && !b360::OnlineModulePath("dashnui.xex").empty()) {
+    *mode = *mode | 2;
+  }
   return 0;
 }
 DECLARE_XAM_EXPORT1(XamPackageManagerGetExperienceMode, kNone, kStub);

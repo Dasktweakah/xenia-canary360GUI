@@ -39,7 +39,7 @@ uint32_t PatchDashHome(uint32_t section_address, uint32_t section_size);
 // The user's own copy of their console's System Extended partition
 // (--b360_sysext_dir: system.manifest, 20449700\, Content\0000000000000000\
 // FFFE07DF\00008000\FFFE07DF00000002 - the avatar asset pack...), mounted
-// read-only as \Device\FileSystemExtPartition (SysExt:) before the title
+// read-only as \Device\Harddisk0\SystemExtPartition (SysExt:) before the title
 // loads, as the console's kernel mounts it. Nothing when the setting is empty.
 void MountSysExt();
 

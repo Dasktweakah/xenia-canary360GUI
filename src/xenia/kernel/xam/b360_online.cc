@@ -30,12 +30,13 @@ DEFINE_path(b360_online_dir, "",
             "online\\20449700 beside the title's own xex.",
             "Kernel");
 
-DEFINE_path(b360_sysext_dir, "",
-            "Basically360: a copy of the user's own console's System Extended "
-            "partition (system.manifest, 20449700, Content...), mounted "
-            "read-only as the console's \\Device\\FileSystemExtPartition - "
-            "the console's xam finds the avatar asset pack there. Empty: none.",
-            "Kernel");
+DEFINE_path(
+    b360_sysext_dir, "",
+    "Basically360: a copy of the user's own console's System Extended "
+    "partition (system.manifest, 20449700, Content...), mounted "
+    "read-only as the console's \\Device\\Harddisk0\\SystemExtPartition - "
+    "the console's xam finds the avatar asset pack there. Empty: none.",
+    "Kernel");
 
 namespace xe {
 namespace kernel {
@@ -116,7 +117,7 @@ void MountSysExt() {
     return;
   }
   auto device = std::make_unique<vfs::HostPathDevice>(
-      "\\Device\\FileSystemExtPartition", dir, true);
+      "\\Device\\Harddisk0\\SystemExtPartition", dir, true);
   if (!device->Initialize()) {
     XELOGW("Basically360: can't mount the System Extended partition at {}",
            xe::path_to_utf8(dir));
@@ -124,10 +125,11 @@ void MountSysExt() {
   }
   auto* fs = kernel_state()->file_system();
   fs->RegisterDevice(std::move(device));
-  fs->RegisterSymbolicLink("SysExt:", "\\Device\\FileSystemExtPartition");
+  fs->RegisterSymbolicLink("SysExt:",
+                           "\\Device\\Harddisk0\\SystemExtPartition");
   XELOGI(
       "Basically360: the console's System Extended partition from {} "
-      "(\\Device\\FileSystemExtPartition, read-only)",
+      "(\\Device\\Harddisk0\\SystemExtPartition, read-only)",
       xe::path_to_utf8(dir));
 }
 

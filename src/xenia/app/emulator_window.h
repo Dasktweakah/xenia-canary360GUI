@@ -13,6 +13,7 @@
 #include <memory>
 #include <string>
 
+#include "xenia/app/b360_dash_fade.h"
 #include "xenia/app/b360_xam_overlay.h"
 #include "xenia/app/profile_dialogs.h"
 #include "xenia/app/split_screen.h"
@@ -50,6 +51,9 @@ class EmulatorWindow {
     kZOrderHidInput,
     // Basically360: the console's own system screens, part of the picture.
     kZOrderXamOverlay,
+    // Basically360: the fade to black around a dashboard switch, over the
+    // picture but under Xenia's own dialogs.
+    kZOrderDashFade,
     kZOrderImGui,
     kZOrderProfiler,
     // Emulator window controls are expected to be always accessible by the
@@ -321,6 +325,7 @@ class EmulatorWindow {
   std::unique_ptr<ui::ImmediateDrawer> immediate_drawer_;
   // Basically360: the console's xam.xex's system screens over the title.
   std::unique_ptr<XamOverlayDrawer> xam_overlay_drawer_;
+  std::unique_ptr<DashFadeDrawer> dash_fade_drawer_;
   ui::Presenter* xam_overlay_presenter_ = nullptr;
 
   bool emulator_initialized_ = false;

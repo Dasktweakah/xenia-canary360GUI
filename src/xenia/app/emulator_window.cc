@@ -60,6 +60,7 @@ DECLARE_string(hid);
 DECLARE_bool(guide_button);
 
 DECLARE_string(b360_return_to);
+DECLARE_uint32(b360_fade_from_pid);
 
 DECLARE_bool(clear_memory_page_state);
 
@@ -254,6 +255,14 @@ void EmulatorWindow::SetupGraphicsSystemPresenterPainting() {
     xam_overlay_drawer_->SetImmediateDrawer(immediate_drawer_.get());
     presenter->AddUIDrawerFromUIThread(xam_overlay_drawer_.get(),
                                        kZOrderXamOverlay);
+    if (!dash_fade_drawer_) {
+      dash_fade_drawer_ = std::make_unique<DashFadeDrawer>();
+    }
+    dash_fade_drawer_->SetImmediateDrawer(immediate_drawer_.get());
+    presenter->AddUIDrawerFromUIThread(dash_fade_drawer_.get(),
+                                       kZOrderDashFade);
+    // (Taking over from a dashboard switch: black from the first frame.)
+    presenter->RequestUIPaintFromUIThread();
     xam_overlay_presenter_ = presenter;
   }
 }
@@ -265,6 +274,10 @@ void EmulatorWindow::ShutdownGraphicsSystemPresenterPainting() {
     xam_overlay_presenter_->RemoveUIDrawerFromUIThread(
         xam_overlay_drawer_.get());
     xam_overlay_drawer_->SetImmediateDrawer(nullptr);
+  }
+  if (xam_overlay_presenter_ && dash_fade_drawer_) {
+    xam_overlay_presenter_->RemoveUIDrawerFromUIThread(dash_fade_drawer_.get());
+    dash_fade_drawer_->SetImmediateDrawer(nullptr);
   }
   xam_overlay_presenter_ = nullptr;
   immediate_drawer_.reset();
@@ -288,6 +301,9 @@ void EmulatorWindow::OnEmulatorInitialized() {
   // menu isn't disabled), enter fullscreen if requested.
   if (cvars::fullscreen) {
     SetFullscreen(true);
+    // (Already full screen from the start when taking over from a dashboard
+    // switch - the cursor still hides.)
+    window_->SetCursorVisibility(ui::Window::CursorVisibility::kAutoHidden);
   }
 
   if (IsUseNexusForGameBarEnabled()) {
@@ -973,6 +989,13 @@ bool EmulatorWindow::Initialize() {
     split_screen_ =
         std::make_unique<SplitScreen>(emulator_, app_context_, window_.get());
     split_screen_->ApplyInitialPlacement();
+  }
+
+  // Basically360: taking over from a dashboard switch, the window opens
+  // where the last one was - full screen at once, not after initializing, so
+  // no smaller window shows in front of the black meanwhile.
+  if (cvars::b360_fade_from_pid && cvars::fullscreen) {
+    window_->SetFullscreen(true);
   }
 
   if (!window_->Open()) {

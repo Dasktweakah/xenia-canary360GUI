@@ -493,6 +493,21 @@ std::string Element(const std::string& xml, const std::string& tag) {
   return b == std::string::npos ? "" : xml.substr(from, b - from);
 }
 
+// An element's text as it reads (A&amp;E is "A&E").
+std::string XmlText(std::string t) {
+  static const std::pair<const char*, const char*> entities[] = {
+      {"&lt;", "<"},   {"&gt;", ">"},  {"&quot;", "\""},
+      {"&apos;", "'"}, {"&#39;", "'"}, {"&amp;", "&"}};
+  for (const auto& e : entities) {
+    size_t p = 0;
+    while ((p = t.find(e.first, p)) != std::string::npos) {
+      t.replace(p, std::strlen(e.first), e.second);
+      p += std::strlen(e.second);
+    }
+  }
+  return t;
+}
+
 // "a.b.c" or "a,b,c" as lower-case parts.
 std::vector<std::string> ListParam(const std::string& value) {
   std::vector<std::string> out;
@@ -561,8 +576,9 @@ bool ComposeEdsQuery(const std::filesystem::path& dir, const std::string& query,
     std::string item = all.substr(at, close - at);
     at = all.find("<Item>", close);
     if (!want.empty() &&
-        Lower(Element(item, "Name")).find(want) == std::string::npos &&
-        Lower(Element(item, "ReducedName")).find(want) == std::string::npos) {
+        Lower(XmlText(Element(item, "Name"))).find(want) == std::string::npos &&
+        Lower(XmlText(Element(item, "ReducedName"))).find(want) ==
+            std::string::npos) {
       continue;
     }
     if (!ids.empty() && std::find(ids.begin(), ids.end(),
@@ -639,7 +655,7 @@ bool ComposeSuggestions(const std::filesystem::path& dir,
     }
     const std::string name = Element(all.substr(at, close - at), "Name");
     at = all.find("<Item>", close);
-    const size_t hit = Lower(name).find(want);
+    const size_t hit = Lower(XmlText(name)).find(want);
     if (name.empty() || hit == std::string::npos) {
       continue;
     }

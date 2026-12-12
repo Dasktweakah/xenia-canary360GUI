@@ -318,6 +318,29 @@ DECLARE_XAM_EXPORT1(XdfInitialize, kNone, kStub);
 dword_result_t XdfShutdown_entry() { return 0; }
 DECLARE_XAM_EXPORT1(XdfShutdown, kNone, kStub);
 
+// One of the dashboard's online modules from the online folder (path from
+// OnlineModulePath), loaded once and counted once more for each caller; its
+// module handle, or 0.
+static uint32_t LoadOnlineModule(const std::string& path) {
+  uint32_t hmodule = 0;
+  if (!path.empty()) {
+    if (auto module = kernel_state()->GetModule(path)) {
+      hmodule = module->hmodule_ptr();
+    } else if (auto user_module = kernel_state()->LoadUserModule(path)) {
+      if (XSUCCEEDED(kernel_state()->FinishLoadingUserModule(user_module))) {
+        // Kept loaded until the dashboard unloads it (XexUnloadImage).
+        hmodule = user_module.release()->hmodule_ptr();
+      }
+    }
+  }
+  if (hmodule) {
+    auto ldr_data =
+        kernel_memory()->TranslateVirtual<X_LDR_DATA_TABLE_ENTRY*>(hmodule);
+    ldr_data->load_count++;
+  }
+  return hmodule;
+}
+
 // 0x817F6980 XdfLoadXex(name, overlapped, unknown, flags, unknown, hmodule):
 // one of the dashboard's online modules (Dash.Social.lex ...) loaded for it.
 // On a console Xdf finds it in the System Auxiliary partition's online
@@ -336,21 +359,8 @@ dword_result_t XdfLoadXex_entry(lpstring_t name, dword_t overlapped_ptr,
   const std::string module_name(
       xe::utf8::find_name_from_guest_path(name.value()));
   const std::string path = b360::OnlineModulePath(module_name);
-  uint32_t hmodule = 0;
-  if (!path.empty()) {
-    if (auto module = kernel_state()->GetModule(path)) {
-      hmodule = module->hmodule_ptr();
-    } else if (auto user_module = kernel_state()->LoadUserModule(path)) {
-      if (XSUCCEEDED(kernel_state()->FinishLoadingUserModule(user_module))) {
-        // Kept loaded until the dashboard unloads it (XexUnloadImage).
-        hmodule = user_module.release()->hmodule_ptr();
-      }
-    }
-  }
+  const uint32_t hmodule = LoadOnlineModule(path);
   if (hmodule) {
-    auto ldr_data =
-        kernel_memory()->TranslateVirtual<X_LDR_DATA_TABLE_ENTRY*>(hmodule);
-    ldr_data->load_count++;
     *hmodule_ptr = hmodule;
     XELOGI("Basically360: XdfLoadXex({}) - {} (flags {:X})", name.value(), path,
            uint32_t(flags));
@@ -366,6 +376,33 @@ dword_result_t XdfLoadXex_entry(lpstring_t name, dword_t overlapped_ptr,
   return 0x8000000A;  // E_PENDING
 }
 DECLARE_XAM_EXPORT1(XdfLoadXex, kNone, kImplemented);
+
+// XdfLoadXexFromCache(name, flags, unknown, hmodule): an online module that's
+// already on the console, loaded at once (no download). The 17559 dashboard
+// loads its Kinect library, dashnui.xex, this way at start; without it the
+// Kinect cursor and hand managers are never made, and screens that use them
+// (the search app's) crash on the missing one. From the online folder too.
+dword_result_t XdfLoadXexFromCache_entry(lpstring_t name, dword_t flags,
+                                         dword_t unknown,
+                                         lpdword_t hmodule_ptr) {
+  if (!name || !hmodule_ptr) {
+    return 0x80070057;  // E_INVALIDARG
+  }
+  *hmodule_ptr = 0;
+  const std::string module_name(
+      xe::utf8::find_name_from_guest_path(name.value()));
+  const std::string path = b360::OnlineModulePath(module_name);
+  const uint32_t hmodule = LoadOnlineModule(path);
+  if (!hmodule) {
+    XELOGW("Basically360: XdfLoadXexFromCache({}) - {}", name.value(),
+           path.empty() ? "not in the online folder" : "didn't load");
+    return 0x80070002;  // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)
+  }
+  *hmodule_ptr = hmodule;
+  XELOGI("Basically360: XdfLoadXexFromCache({}) - {}", name.value(), path);
+  return 0;
+}
+DECLARE_XAM_EXPORT1(XdfLoadXexFromCache, kNone, kImplemented);
 
 // XamVerifyXSignerSignature(buffer, size, payload_offset_ptr, kind, ?, ?):
 // checks Microsoft's signature on a file fetched from Xbox LIVE

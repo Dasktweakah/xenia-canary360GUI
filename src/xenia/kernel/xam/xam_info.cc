@@ -169,6 +169,11 @@ std::optional<std::string> B360LiveHive(const std::string& name) {
       {"SearchUnavailableLocales", ""},           // search everywhere
       // "<root>/t.<title id>/..." box art: the pretend web host.
       {"GameImageAssetUriRoot", "http://b360.live/global"},
+      // The search app's media searches (Entertainment Discovery Services,
+      // EDS): the pretend web host's eds folder.
+      {"SearchDataURL", "http://b360.live/eds"},
+      {"SearchDataAnonymousURL", "http://b360.live/eds"},
+      {"VoiceSearchBetaLocales", ""},
   };
   auto it = values.find(name);
   if (it == values.end()) {
@@ -1385,6 +1390,30 @@ bool DashUriOnline() {
          !b360::OnlineModulePath("dash.mp.contentexplorer.lex").empty();
 }
 
+// With the console's search app itself there (online\\20449700\\
+// Dash.Search.xex - the system-extension partition of a 17559 hard drive has
+// it), search and the media details pages go to it as on the console: xam's
+// own table (17559's xam). Its results and details come from the Xbox LIVE
+// web services (XLIVEBASE 0x5806B..; b360_live_web.cc answers them).
+constexpr DashUriScheme kDashUriSchemesSearchApp[] = {
+    {"search", "pam:Dash.Search.xex:scene=results|%s"},
+    {"moviedetails", "pam:Dash.Search.xex:scene=details|itemtype=Movie|id=%s"},
+    {"tvepisodedetails",
+     "pam:Dash.Search.xex:scene=details|itemtype=TVEpisode|id=%s"},
+    {"tvseasondetails",
+     "pam:Dash.Search.xex:scene=details|itemtype=TVSeason|id=%s"},
+    {"tvseriesdetails",
+     "pam:Dash.Search.xex:scene=details|itemtype=TVSeries|id=%s"},
+    {"tvshowdetails",
+     "pam:Dash.Search.xex:scene=details|itemtype=TVShow|id=%s"},
+    {"webvideocollection",
+     "pam:Dash.Search.xex:scene=details|itemtype=WebVideoCollection|id=%s"},
+};
+
+bool SearchAppHere() {
+  return DashUriOnline() && !b360::OnlineModulePath("dash.search.xex").empty();
+}
+
 std::string DashUri(std::string uri) {
   const bool online = DashUriOnline();
   for (int step = 0; step < 6; step++) {
@@ -1399,7 +1428,15 @@ std::string DashUri(std::string uri) {
       }
     }
     const DashUriScheme* hit = nullptr;
-    if (online) {
+    if (online && SearchAppHere()) {
+      for (const auto& s : kDashUriSchemesSearchApp) {
+        if (scheme == s.scheme) {
+          hit = &s;
+          break;
+        }
+      }
+    }
+    if (!hit && online) {
       for (const auto& s : kDashUriSchemesOnline) {
         if (scheme == s.scheme) {
           hit = &s;

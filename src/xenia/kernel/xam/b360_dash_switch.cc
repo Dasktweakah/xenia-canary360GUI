@@ -541,14 +541,14 @@ void PatchDashCode(UserModule* module) {
     const uint32_t p = c.cave + 0x40;
     const uint32_t list_of_this =
         0x80600000u | (uint32_t(c.this_reg) << 16) | c.list_offset;
+    const uint32_t stw_handled = 0x91600000u | (uint32_t(c.handled_reg) << 16);
     const uint32_t press[] = {
         list_of_this,                             // 00 lwz r3, list(this)
         Branch(p + 0x04, c.get_count, true),      // 04 bl XuiListGetItemCount
         0x2C030000u | c.system_rows,              // 08 cmpwi r3, system_rows
         0x41820010u,                              // 0C beq 1C
         0x39600000u,                              // 10 li r11, 0
-        // 14 stw r11, 0(handled)
-        0x91600000u | (uint32_t(c.handled_reg) << 16),
+        stw_handled,                              // 14 stw r11, 0(handled)
         Branch(p + 0x18, c.press_none, false),    // 18 b "not handled"
         list_of_this,                             // 1C lwz r3, list(this)
         0x38800000u,                              // 20 li r4, 0

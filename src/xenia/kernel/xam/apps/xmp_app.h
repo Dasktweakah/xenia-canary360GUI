@@ -10,6 +10,7 @@
 #ifndef XENIA_KERNEL_XAM_APPS_XMP_APP_H_
 #define XENIA_KERNEL_XAM_APPS_XMP_APP_H_
 
+#include <array>
 #include <map>
 #include <vector>
 
@@ -349,7 +350,13 @@ class XmpApp : public App {
 
   // Songs (library indices) the dash queued per title playlist storage, for
   // 0x70011 (add) / 0x70028 (clear) / 0x70056 (play).
-  std::map<uint32_t, std::vector<uint32_t>> media_queues_;
+  struct QueuedSong {
+    uint32_t index = 0;
+    std::array<uint8_t, 0x3D8> item{};
+  };
+  std::map<uint32_t, std::vector<QueuedSong>> media_queues_;
+  // Per playlist storage: {song handle, record address} of what's playing.
+  std::map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> media_records_;
   bool media_device_registered_ = false;
 
   xe::global_critical_region global_critical_region_;

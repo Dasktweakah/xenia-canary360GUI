@@ -156,6 +156,16 @@ dword_result_t XamCreateEnumeratorHandle_entry(
                              flags, extra_size, nullptr);
       enum_handle = e->handle();
     } break;
+    case 0x70042: {
+      // Basically360: the songs of a title playlist (XMP message 0x70041
+      // fills it): 8-byte items {song handle, guest pointer to the song's
+      // record in the playlist storage}.
+      auto e = object_ref<XStaticUntypedEnumerator>(
+          new XStaticUntypedEnumerator(kernel_state(), item_count, 8));
+      result = e->Initialize(user_index, app_id, open_message, close_message,
+                             flags, extra_size, nullptr);
+      enum_handle = e->handle();
+    } break;
     case 0x70015: {
       // Basically360: XMP songs (XMP message 0x70014 fills the query); items
       // are 0x3D8 bytes.

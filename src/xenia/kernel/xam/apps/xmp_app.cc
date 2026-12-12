@@ -354,7 +354,8 @@ XStaticUntypedEnumerator* XmpApp::FindMediaObjectEnumerator(uint32_t block) {
     }
     auto header = memory_->TranslateVirtual<X_KENUMERATOR*>(guest);
     if (header->open_message == 0x7001D || header->open_message == 0x70015 ||
-        header->open_message == 0x70020 || header->open_message == 0x70023) {
+        header->open_message == 0x70020 || header->open_message == 0x70023 ||
+        header->open_message == 0x70042) {
       target = static_cast<XStaticUntypedEnumerator*>(e.get());
     }
   }
@@ -426,6 +427,7 @@ constexpr uint32_t kMediaTypeSong = 2;
 constexpr uint32_t kMediaTypeAlbum = 3;
 constexpr uint32_t kMediaTypeArtist = 4;
 constexpr uint32_t kMediaTypeGenre = 5;
+constexpr uint32_t kMaxQueuedSongs = 9000;  // the dash's playlist size
 constexpr char16_t kMediaDevice[] = u"\\Device\\B360Media\\";
 constexpr std::string_view kMediaDeviceName = "\\Device\\B360Media";
 
@@ -590,11 +592,15 @@ X_HRESULT XmpApp::AddSongsToQueue(uint32_t storage_ptr, uint32_t items_ptr,
   }
   auto global_lock = global_critical_region_.Acquire();
   auto& queue = media_queues_[storage_ptr];
-  for (uint32_t i = 0; i < count && i < 0x10000; ++i) {
+  for (uint32_t i = 0; i < count && i < kMaxQueuedSongs; ++i) {
     uint32_t type = 0, index = 0;
     const uint32_t item = items_ptr + i * 0x3D8;
     if (ReadMediaRef(item, type, index) && type == kMediaTypeSong) {
-      queue.push_back(index);
+      QueuedSong queued;
+      queued.index = index;
+      std::memcpy(queued.item.data(),
+                  memory_->TranslateVirtual<const uint8_t*>(item), 0x3D8);
+      queue.push_back(queued);
     } else {
       const uint8_t* p = memory_->TranslateVirtual<const uint8_t*>(item);
       std::string hex;
@@ -613,7 +619,7 @@ X_HRESULT XmpApp::AddSongsToQueue(uint32_t storage_ptr, uint32_t items_ptr,
 // queued, as the title playlist that storage holds (0x7000D put its handle
 // there), through Xenia's music player.
 X_HRESULT XmpApp::PlayQueue(uint32_t storage_ptr, uint32_t first) {
-  std::vector<uint32_t> queue;
+  std::vector<QueuedSong> queue;
   {
     auto global_lock = global_critical_region_.Acquire();
     queue = media_queues_[storage_ptr];
@@ -633,16 +639,20 @@ X_HRESULT XmpApp::PlayQueue(uint32_t storage_ptr, uint32_t first) {
   auto playlist = std::make_unique<Playlist>();
   playlist->handle = handle;
   playlist->flags = 0;
+  {
+    auto global_lock = global_critical_region_.Acquire();
+    media_records_[storage_ptr].clear();
+  }
   uint32_t first_handle = 0;
   {
     auto& library = apu::b360::MediaLibrary::Get();
     std::lock_guard<std::mutex> lock(library.mutex());
     const auto& songs = library.songs();
     for (size_t i = 0; i < queue.size(); ++i) {
-      if (queue[i] >= songs.size()) {
+      if (queue[i].index >= songs.size()) {
         continue;
       }
-      const auto& s = songs[queue[i]];
+      const auto& s = songs[queue[i].index];
       auto song = std::make_unique<Song>();
       song->handle = ++next_song_handle_;
       song->file_path = std::u16string(kMediaDevice) + s.relative_path;
@@ -656,6 +666,21 @@ X_HRESULT XmpApp::PlayQueue(uint32_t storage_ptr, uint32_t first) {
       song->format = s.is_wma ? SongFormat::kWma : SongFormat::kMp3;
       if (i == first || !first_handle) {
         first_handle = song->handle;
+      }
+      // The song's record in the playlist storage, as xam keeps it: after a
+      // 0x88-byte header, 0x3E8 bytes a song, starting with the song item
+      // the dash queued (its Now Playing list reads them through 0x70041).
+      if (storage_ptr && i < kMaxQueuedSongs) {
+        const uint32_t record = storage_ptr + 0x88 + uint32_t(i) * 0x3E8;
+        if (memory_->LookupHeap(record)) {
+          uint8_t* r = memory_->TranslateVirtual<uint8_t*>(record);
+          std::memset(r, 0, 0x3E8);
+          std::memcpy(r, queue[i].item.data(), 0x3D8);
+          {
+            auto global_lock = global_critical_region_.Acquire();
+            media_records_[storage_ptr].push_back({song->handle, record});
+          }
+        }
       }
       playlist->songs.push_back(std::move(song));
     }
@@ -1062,8 +1087,17 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       if (!args->playlist_ptr || !args->song_count_ptr) {
         return X_E_INVALIDARG;
       }
+      uint32_t song_count = 0;
+      {
+        // Basically360: the songs the dash's own playlist plays.
+        auto global_lock = global_critical_region_.Acquire();
+        auto it = media_records_.find(args->playlist_ptr);
+        if (it != media_records_.end()) {
+          song_count = uint32_t(it->second.size());
+        }
+      }
       xe::store_and_swap<uint32_t>(
-          memory_->TranslateVirtual(args->song_count_ptr), 0);
+          memory_->TranslateVirtual(args->song_count_ptr), song_count);
       return X_E_SUCCESS;
     }
     case 0x0007003D: {
@@ -1184,8 +1218,31 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
       return PlayQueue(args[1], args[2]);
     }
+    case 0x00070041: {
+      // Basically360: {client, playlist storage, private block of an
+      // enumerator (open 0x70042)} - the playlist's songs for Now Playing
+      // and Current Playlist, as {song handle, record pointer}.
+      if (buffer && buffer_length >= 0xC) {
+        const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
+        auto e = FindMediaObjectEnumerator(args[2]);
+        if (e) {
+          auto global_lock = global_critical_region_.Acquire();
+          for (const auto& [song_handle, record] : media_records_[args[1]]) {
+            uint8_t* item = e->AppendItem();
+            xe::store_and_swap<uint32_t>(item, song_handle);
+            xe::store_and_swap<uint32_t>(item + 4, record);
+          }
+          XELOGI("XMP 70041: playlist {:08X} -> {} songs", uint32_t(args[1]),
+                 e->item_count());
+        }
+      } else if (buffer) {
+        const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
+        XELOGD("XMP 70041({:08X}, {:08X}, {:08X})", uint32_t(args[0]),
+               uint32_t(args[1]), uint32_t(args[2]));
+      }
+      return X_E_SUCCESS;
+    }
     case 0x00070033:
-    case 0x00070041:
     case 0x00070051:
     case 0x00070052: {
       // Basically360: status / notification calls the Kinect dashboard

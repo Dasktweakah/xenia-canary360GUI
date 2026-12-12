@@ -171,8 +171,10 @@ std::optional<std::string> B360LiveHive(const std::string& name) {
       {"GameImageAssetUriRoot", "http://b360.live/global"},
       // The search app's media searches (Entertainment Discovery Services,
       // EDS): the pretend web host's eds folder.
-      {"SearchDataURL", "http://b360.live/eds"},
-      {"SearchDataAnonymousURL", "http://b360.live/eds"},
+      {"SearchDataURL", "http://b360.live/eds/media"},
+      {"SearchDataAnonymousURL", "http://b360.live/eds/media"},
+      {"EDSUriRoot", "http://b360.live/eds"},
+      {"EDSAnonymousUriRoot", "http://b360.live/eds"},
       {"VoiceSearchBetaLocales", ""},
   };
   auto it = values.find(name);

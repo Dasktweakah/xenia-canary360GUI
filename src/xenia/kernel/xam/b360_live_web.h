@@ -64,6 +64,7 @@ bool DoWork(uint32_t session, uint32_t* result);
 // its HRESULT.
 uint32_t WebServiceSize(uint32_t buffer, uint32_t length);      // 0x58072
 uint32_t WebServiceStart(uint32_t buffer, uint32_t length);     // 0x5806B
+uint32_t WebServiceCall(uint32_t buffer, uint32_t length);      // 0x5806A
 uint32_t WebServiceResponse(uint32_t buffer, uint32_t length);  // 0x5806D
 uint32_t WebServiceRead(uint32_t buffer, uint32_t length);      // 0x5806E
 uint32_t WebServiceClose(uint32_t buffer, uint32_t length);     // 0x5806F

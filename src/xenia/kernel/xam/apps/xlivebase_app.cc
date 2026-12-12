@@ -65,6 +65,11 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
         return b360web::WebServiceSize(buffer_ptr, buffer_length);
       }
       break;
+    case 0x0005806A:
+      if (b360web::Enabled()) {
+        return b360web::WebServiceCall(buffer_ptr, buffer_length);
+      }
+      break;
     case 0x0005806B:
       if (b360web::Enabled()) {
         return b360web::WebServiceStart(buffer_ptr, buffer_length);

@@ -579,9 +579,14 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
         return X_E_INVALIDARG;
       }
 
+      // The count goes back in guest (big-endian) order. Written as a host
+      // value, 10 read as 0x0A000000: the Kinect dashboard then asked for a
+      // buffer of about 1.4 GB, the allocation failed and Video, Music and
+      // Picture Library dropped straight back to Play Game.
       if (!args->media_resources_ptr) {
-        *kernel_state_->memory()->TranslateVirtual<uint32_t*>(
-            args->sources_returned_ptr.get()) = kMaxSourcesForMediaPlayer;
+        xe::store_and_swap<uint32_t>(kernel_state_->memory()->TranslateVirtual(
+                                         args->sources_returned_ptr.get()),
+                                     kMaxSourcesForMediaPlayer);
         return X_E_SUCCESS;
       }
 
@@ -603,8 +608,9 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       }
 
       // We're returning 0 which means there is no source of media available.
-      *kernel_state_->memory()->TranslateVirtual<uint32_t*>(
-          args->sources_returned_ptr.get()) = 0x0;
+      xe::store_and_swap<uint32_t>(kernel_state_->memory()->TranslateVirtual(
+                                       args->sources_returned_ptr.get()),
+                                   0);
       return X_E_SUCCESS;
     }
     case 0x0007002E: {

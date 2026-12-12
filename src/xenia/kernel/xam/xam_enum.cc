@@ -144,6 +144,16 @@ dword_result_t XamCreateEnumeratorHandle_entry(
           user_index, app_id, open_message, close_message, extra_size,
           item_count, flags, enum_handle);
     } break;
+    case 0x7001D: {
+      // Basically360: XMP media objects (a media source's albums, songs,
+      // pictures...). Items are 0x334 bytes; extra_size is the enumerator's
+      // private block that XMP message 0x7001C fills with the query.
+      auto e = object_ref<XStaticUntypedEnumerator>(
+          new XStaticUntypedEnumerator(kernel_state(), item_count, 0x334));
+      result = e->Initialize(user_index, app_id, open_message, close_message,
+                             flags, extra_size, nullptr);
+      enum_handle = e->handle();
+    } break;
     case 0x58040: {
       // Basically360: XMarketplaceCreateOfferEnumerator - the offers
       // Basically360 lists for the title (XMarketplaceOfferEnumerator).

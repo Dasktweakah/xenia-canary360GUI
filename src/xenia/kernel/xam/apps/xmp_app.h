@@ -327,6 +327,8 @@ class XmpApp : public App {
                                 uint32_t buffer_length) override;
 
  private:
+  void FillTestMediaObjects(uint32_t block);
+
   xe::global_critical_region global_critical_region_;
 
   // TODO: Remove it and replace with guest handles!

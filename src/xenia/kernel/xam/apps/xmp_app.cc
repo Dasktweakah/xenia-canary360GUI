@@ -9,10 +9,15 @@
 
 #include "xenia/kernel/xam/apps/xmp_app.h"
 
+#include <cstring>
+
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/string.h"
 #include "xenia/base/utf8.h"
 #include "xenia/emulator.h"
+#include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/xenumerator.h"
 #include "xenia/xbox.h"
 
 #include "xenia/apu/audio_media_player.h"
@@ -25,6 +30,14 @@ DEFINE_string(
     "at 0x28, 0x2C and 0x30: type 0 hard drive, 1-3 portable device, 4 disc, "
     "6-7 computer; flags 0x400 camera; kind 5 is a usable source. Default: the "
     "hard drive. Empty: no sources.",
+    "Kernel");
+
+DEFINE_string(
+    b360_xmp_test_items, "",
+    "Basically360 (testing): items XMP 0x7001C puts in a media object "
+    "enumerator. \"N|off:w:text|off:d:value|...\" - N items, each 0x334 "
+    "bytes, with UTF-16BE text (w) or a big-endian dword (d) at each hex "
+    "offset; {i} in text is the item number.",
     "Kernel");
 
 namespace xe {
@@ -318,6 +331,66 @@ X_HRESULT XmpApp::XMPGetTitlePlaylistBufferSize(apu::XMP_CLIENT xmp_client,
   // We don't use the storage, so just fudge the number.
   xe::store_and_swap<uint32_t>(memory_->TranslateVirtual(size_ptr), size);
   return X_E_SUCCESS;
+}
+
+// Basically360 (testing): fills the media object enumerator whose private
+// block is at `block` with b360_xmp_test_items.
+void XmpApp::FillTestMediaObjects(uint32_t block) {
+  if (cvars::b360_xmp_test_items.empty()) {
+    return;
+  }
+  XStaticUntypedEnumerator* target = nullptr;
+  auto enums = kernel_state_->object_table()->GetObjectsByType<XEnumerator>();
+  for (auto& e : enums) {
+    const uint32_t guest = e->guest_object();
+    if (!guest || guest + sizeof(X_KENUMERATOR) != block) {
+      continue;
+    }
+    auto header = memory_->TranslateVirtual<X_KENUMERATOR*>(guest);
+    if (header->open_message == 0x7001D) {
+      target = static_cast<XStaticUntypedEnumerator*>(e.get());
+    }
+  }
+  if (!target) {
+    XELOGW("XMP 7001C: no media object enumerator at {:08X}", block);
+    return;
+  }
+  auto parts = xe::utf8::split(cvars::b360_xmp_test_items, "|");
+  if (parts.empty()) {
+    return;
+  }
+  const uint32_t count =
+      uint32_t(std::strtoul(std::string(parts[0]).c_str(), nullptr, 0));
+  for (uint32_t n = 0; n < count; ++n) {
+    uint8_t* item = target->AppendItem();
+    std::memset(item, 0, 0x334);
+    for (size_t k = 1; k < parts.size(); ++k) {
+      auto fields = xe::utf8::split(parts[k], ":");
+      if (fields.size() < 3) {
+        continue;
+      }
+      const uint32_t off =
+          uint32_t(std::strtoul(std::string(fields[0]).c_str(), nullptr, 16));
+      std::string value(fields[2]);
+      for (size_t f = 3; f < fields.size(); ++f) {
+        value += ":" + std::string(fields[f]);
+      }
+      size_t at = value.find("{i}");
+      if (at != std::string::npos) {
+        value.replace(at, 3, std::to_string(n + 1));
+      }
+      if (fields[1] == "d" && off + 4 <= 0x334) {
+        xe::store_and_swap<uint32_t>(
+            item + off, uint32_t(std::strtoul(value.c_str(), nullptr, 0)));
+      } else if (fields[1] == "w") {
+        std::u16string text = xe::to_utf16(value);
+        for (size_t c = 0; c < text.size() && off + c * 2 + 2 <= 0x334; ++c) {
+          xe::store_and_swap<uint16_t>(item + off + c * 2, text[c]);
+        }
+      }
+    }
+  }
+  XELOGI("XMP 7001C: {} test items", count);
 }
 
 X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
@@ -760,14 +833,23 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       // Hard Drive): 8 dwords, the last the enumerator's private block. The
       // enumerator is Xenia's own and starts with no items, so the library
       // lists nothing rather than failing to open.
-      if (buffer_length >= 0x20) {
+      if (buffer) {
         const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
-        XELOGD(
+        XELOGI(
             "XMP 7001C media object enumerator({:08X}, {:08X}, {:08X}, "
-            "{:08X}, {:08X}, {:08X}, {:08X}, {:08X}), no items",
+            "{:08X}, {:08X}, {:08X}, {:08X}, {:08X})",
             uint32_t(args[0]), uint32_t(args[1]), uint32_t(args[2]),
             uint32_t(args[3]), uint32_t(args[4]), uint32_t(args[5]),
             uint32_t(args[6]), uint32_t(args[7]));
+        if (args[1]) {
+          const auto* src = memory_->TranslateVirtual<const uint8_t*>(args[1]);
+          std::string hex;
+          for (int i = 0; i < 0x40; ++i) {
+            hex += fmt::format("{:02X}", src[i]);
+          }
+          XELOGI("XMP 7001C arg1: {}", hex);
+        }
+        FillTestMediaObjects(args[7]);
       }
       return X_E_SUCCESS;
     }

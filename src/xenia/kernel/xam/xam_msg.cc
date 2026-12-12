@@ -9,7 +9,6 @@
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
-#include "xenia/base/utf8.h"
 #include "xenia/cpu/processor.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
@@ -22,50 +21,9 @@
 
 DECLARE_bool(b360_local_live);
 
-DEFINE_string(
-    b360_xmp_lle_messages, "",
-    "Basically360: with b360_xam_lle, the media player's (XMP, app FA) "
-    "messages (hex, comma-separated, such as 7001C,7004A) that go to the real "
-    "xam.xex's own XMsgInProcessCall / XMsgStartIORequestEx instead of "
-    "Xenia's XMP - for the dashboards' Music, Video and Picture Library "
-    "(media sources, the hard drive's music library).",
-    "Kernel");
-
 namespace xe {
 namespace kernel {
 namespace xam {
-
-namespace {
-// Whether an XMP message goes to the real xam.xex (b360_xmp_lle_messages).
-bool XmpToRealXam(uint32_t app, uint32_t message) {
-  if (app != 0xFA || cvars::b360_xmp_lle_messages.empty() ||
-      !b360::XamLleLoaded()) {
-    return false;
-  }
-  for (auto& item : xe::utf8::split(cvars::b360_xmp_lle_messages, ",")) {
-    const std::string text(item);
-    char* end = nullptr;
-    const uint32_t value =
-        static_cast<uint32_t>(std::strtoul(text.c_str(), &end, 16));
-    if (end != text.c_str() && value == message) {
-      return true;
-    }
-  }
-  return false;
-}
-
-// Runs one of the real xam.xex's exports on the calling thread.
-bool CallRealXam(uint32_t routine, uint64_t* args, size_t count,
-                 uint32_t* result) {
-  auto thread = XThread::GetCurrentThread();
-  if (!routine || !thread) {
-    return false;
-  }
-  *result = uint32_t(kernel_state()->processor()->Execute(
-      thread->thread_state(), routine, args, count));
-  return true;
-}
-}  // namespace
 
 dword_result_t XMsgInProcessCall_entry(dword_t app, dword_t message,
                                        dword_t arg1, dword_t arg2) {
@@ -74,21 +32,6 @@ dword_result_t XMsgInProcessCall_entry(dword_t app, dword_t message,
   // Xenia's answer only for the Xbox Live logon state (b360_local_live: "the
   // logon is done", so its Guide is online as the dashboard is); its other
   // messages go to its own XMsgInProcessCall.
-  if (XmpToRealXam(app, message)) {
-    // The real XMsgInProcessCall: its own code when Xenia's replaced it.
-    uint32_t own = b360::XamLleXMsgFallback();
-    if (!own) {
-      own = b360::XamLleExport(0x1F4);
-    }
-    uint64_t args[] = {app.value(), message.value(), arg1.value(),
-                       arg2.value()};
-    uint32_t result = 0;
-    if (CallRealXam(own, args, xe::countof(args), &result)) {
-      XELOGI("XMP message {:08X} -> the real xam ({:08X})",
-             static_cast<uint32_t>(message), result);
-      return result;
-    }
-  }
   if (const uint32_t own = b360::XamLleXMsgFallback()) {
     // (Only for its system apps - the HUD asks this for the Guide. Told
     // "connected", xam's own start-up stopped, waiting for a network it
@@ -132,24 +75,6 @@ X_HRESULT xeXMsgStartIORequestEx(uint32_t app, uint32_t message,
                                  uint32_t overlapped_ptr, uint32_t buffer_ptr,
                                  uint32_t buffer_length,
                                  X_TASK_ARGS* xam_task_args_ptr) {
-  if (XmpToRealXam(app, message)) {
-    uint64_t args[] = {
-        app,
-        message,
-        overlapped_ptr,
-        buffer_ptr,
-        buffer_length,
-        xam_task_args_ptr
-            ? kernel_state()->memory()->HostToGuestVirtual(xam_task_args_ptr)
-            : 0};
-    uint32_t result = 0;
-    if (CallRealXam(b360::XamLleExport(0x1FC), args, xe::countof(args),
-                    &result)) {
-      XELOGI("XMP message {:08X} (async) -> the real xam ({:08X})", message,
-             result);
-      return result;
-    }
-  }
   auto result = kernel_state()->app_manager()->DispatchMessageAsync(
       app, message, buffer_ptr, buffer_length);
   if (result == X_E_NOTFOUND) {

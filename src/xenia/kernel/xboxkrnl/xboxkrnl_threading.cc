@@ -25,6 +25,10 @@ DEFINE_bool(b360_log_xam_waits, false,
             "Basically360 (diagnostics): log the console's xam.xex's "
             "KeWaitForMultipleObjects calls (objects, states, result).",
             "Kernel");
+DEFINE_bool(b360_log_all_waits, false,
+            "Basically360 (diagnostics): log every guest wait (single, "
+            "multiple, delay) with its caller, from any module.",
+            "Kernel");
 
 namespace xe {
 namespace kernel {
@@ -483,6 +487,10 @@ dword_result_t KeDelayExecutionThread_entry(dword_t processor_mode,
                                             const ppc_context_t& context) {
   // TODO(Ecredes): Verify whether a null interval should be treated as zero.
   uint64_t interval = interval_ptr ? static_cast<uint64_t>(*interval_ptr) : 0u;
+  if (cvars::b360_log_all_waits) {
+    XELOGI("B360 delay from {:08X}: {}", uint32_t(context->lr),
+           int64_t(interval));
+  }
   return KeDelayExecutionThread(processor_mode, alertable, &interval, context);
 }
 DECLARE_XBOXKRNL_EXPORT3(KeDelayExecutionThread, kThreading, kImplemented,
@@ -1006,14 +1014,37 @@ uint32_t xeKeWaitForSingleObject(void* object_ptr, uint32_t wait_reason,
   return result;
 }
 
+// Basically360 (diagnostics): caller of a wait, or 0 when it isn't logged.
+static uint32_t B360WaitCaller() {
+  if (!cvars::b360_log_xam_waits && !cvars::b360_log_all_waits) {
+    return 0;
+  }
+  uint32_t lr =
+      uint32_t(XThread::GetCurrentThread()->thread_state()->context()->lr);
+  if (cvars::b360_log_all_waits) {
+    return lr ? lr : 1;
+  }
+  return (lr >= 0x815F0000u && lr < 0x81C00000u) ? lr : 0;
+}
+
 dword_result_t KeWaitForSingleObject_entry(lpvoid_t object_ptr,
                                            dword_t wait_reason,
                                            dword_t processor_mode,
                                            dword_t alertable,
                                            lpqword_t timeout_ptr) {
   uint64_t timeout = timeout_ptr ? static_cast<uint64_t>(*timeout_ptr) : 0u;
-  return xeKeWaitForSingleObject(object_ptr, wait_reason, processor_mode,
-                                 alertable, timeout_ptr ? &timeout : nullptr);
+  const uint32_t b360_lr = B360WaitCaller();
+  if (b360_lr) {
+    XELOGI("B360 wait1 from {:08X}: {:08X} timeout {}", b360_lr,
+           object_ptr.guest_address(), timeout_ptr ? int64_t(timeout) : -1);
+  }
+  X_STATUS result =
+      xeKeWaitForSingleObject(object_ptr, wait_reason, processor_mode,
+                              alertable, timeout_ptr ? &timeout : nullptr);
+  if (b360_lr) {
+    XELOGI("B360 wait1 from {:08X} returned {:08X}", b360_lr, result);
+  }
+  return result;
 }
 DECLARE_XBOXKRNL_EXPORT3(KeWaitForSingleObject, kThreading, kImplemented,
                          kBlocking, kHighFrequency);
@@ -1045,8 +1076,17 @@ dword_result_t NtWaitForSingleObjectEx_entry(dword_t object_handle,
                                              dword_t alertable,
                                              lpqword_t timeout_ptr) {
   uint64_t timeout = timeout_ptr ? static_cast<uint64_t>(*timeout_ptr) : 0u;
-  return NtWaitForSingleObjectEx(object_handle, wait_mode, alertable,
-                                 timeout_ptr ? &timeout : nullptr);
+  const uint32_t b360_lr = B360WaitCaller();
+  if (b360_lr) {
+    XELOGI("B360 waitH from {:08X}: handle {:08X} timeout {}", b360_lr,
+           uint32_t(object_handle), timeout_ptr ? int64_t(timeout) : -1);
+  }
+  X_STATUS result = NtWaitForSingleObjectEx(object_handle, wait_mode, alertable,
+                                            timeout_ptr ? &timeout : nullptr);
+  if (b360_lr) {
+    XELOGI("B360 waitH from {:08X} returned {:08X}", b360_lr, result);
+  }
+  return result;
 }
 DECLARE_XBOXKRNL_EXPORT3(NtWaitForSingleObjectEx, kThreading, kImplemented,
                          kBlocking, kHighFrequency);
@@ -1074,11 +1114,8 @@ dword_result_t KeWaitForMultipleObjects_entry(
   }
   uint64_t timeout = timeout_ptr ? static_cast<uint64_t>(*timeout_ptr) : 0u;
   // Basically360 (diagnostics): the console's xam.xex's waits.
-  const uint32_t b360_lr =
-      cvars::b360_log_xam_waits
-          ? uint32_t(XThread::GetCurrentThread()->thread_state()->context()->lr)
-          : 0;
-  const bool b360_log = b360_lr >= 0x815F0000u && b360_lr < 0x81C00000u;
+  const uint32_t b360_lr = B360WaitCaller();
+  const bool b360_log = b360_lr != 0;
   if (b360_log) {
     std::string list;
     for (uint32_t n = 0; n < count; n++) {

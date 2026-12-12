@@ -625,6 +625,10 @@ dword_result_t NtOpenSymbolicLinkObject_entry(
 
   if (utf8::starts_with(target_path, "\\??\\")) {
     target_path = target_path.substr(4);  // Strip the full qualifier
+  } else if (utf8::starts_with(target_path, "\\System??\\")) {
+    // The system process's view of the same links (xam 17559's avatar app
+    // opens \System??\GAME: to find GAME:\AvatarAssetPack).
+    target_path = target_path.substr(10);
   }
 
   std::string link_path;

@@ -19,6 +19,8 @@
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_xamlle.h"
+#include "xenia/kernel/xam/content_manager.h"
 #include "xenia/memory.h"
 #include "xenia/vfs/devices/host_path_device.h"
 #include "xenia/vfs/devices/host_path_entry.h"
@@ -29,6 +31,14 @@ DEFINE_path(b360_online_dir, "",
             "online\\20449700: dash.social.lex, Guide.Friends.xex ...). Empty: "
             "online\\20449700 beside the title's own xex.",
             "Kernel");
+
+DEFINE_path(
+    b360_sysext_dir, "",
+    "Basically360: a copy of the user's own console's System Extended "
+    "partition (system.manifest, 20449700, Content...), mounted "
+    "read-only as the console's \\Device\\Harddisk0\\SystemExtPartition - "
+    "the console's xam finds the avatar asset pack there. Empty: none.",
+    "Kernel");
 
 namespace xe {
 namespace kernel {
@@ -91,6 +101,54 @@ std::string OnlineModulePath(const std::string& name) {
     }
   }
   return "";
+}
+
+void MountSysExt() {
+  static bool mounted = false;
+  if (mounted) {
+    return;
+  }
+  const std::filesystem::path dir = cvars::b360_sysext_dir;
+  if (dir.empty()) {
+    return;
+  }
+  mounted = true;
+  if (!std::filesystem::is_directory(dir)) {
+    XELOGW("Basically360: no System Extended partition copy at {}",
+           xe::path_to_utf8(dir));
+    return;
+  }
+  auto device = std::make_unique<vfs::HostPathDevice>(
+      "\\Device\\Harddisk0\\SystemExtPartition", dir, true);
+  if (!device->Initialize()) {
+    XELOGW("Basically360: can't mount the System Extended partition at {}",
+           xe::path_to_utf8(dir));
+    return;
+  }
+  auto* fs = kernel_state()->file_system();
+  fs->RegisterDevice(std::move(device));
+  fs->RegisterSymbolicLink("SysExt:",
+                           "\\Device\\Harddisk0\\SystemExtPartition");
+  // The avatar asset pack (a system content package), mounted as
+  // AvatarAssetPack: for the console's own avatar app (see
+  // XamLleUseConsoleAvatars).
+  const auto pack = dir / "Content" / "0000000000000000" / "FFFE07DF" /
+                    "00008000" / "FFFE07DF00000002";
+  if (std::filesystem::is_regular_file(pack)) {
+    if (kernel_state()->content_manager()->OpenAndMountPackage(
+            pack, "AvatarAssetPack")) {
+      XamLleUseConsoleAvatars();
+      XELOGI("Basically360: the avatar asset pack from {} (AvatarAssetPack:)",
+             xe::path_to_utf8(pack));
+    } else {
+      XELOGW("Basically360: can't mount the avatar asset pack {}",
+             xe::path_to_utf8(pack));
+    }
+  }
+  XELOGI(
+      "Basically360: the console's System Extended partition from {} "
+      "(\\Device\\Harddisk0\\SystemExtPartition, read-only)",
+      xe::path_to_utf8(dir));
 }
 
 uint32_t PatchDashHome(uint32_t section_address, uint32_t section_size) {

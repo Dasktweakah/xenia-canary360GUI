@@ -41,11 +41,12 @@ DEFINE_string(
     "Kernel");
 
 DEFINE_string(
-    b360_media_picture_source, "1:0:5",
-    "Basically360: the source (type:flags:kind, as in b360_media_sources) "
-    "the dashboards' Picture Library shows b360\\Media\\Pictures on, after "
-    "b360_media_sources. The 360's Picture Library has no Hard Drive, so the "
-    "default is a portable device (type 1). Empty: none.",
+    b360_media_picture_source, "",
+    "Basically360 (work in progress): a source (type:flags:kind, as in "
+    "b360_media_sources) for the dashboards' Picture Library to show "
+    "b360\\Media\\Pictures on, after b360_media_sources. The 360's Picture "
+    "Library has no Hard Drive; \"1:0xFFFFFBCF:5\" lights up Portable Device "
+    "on the Kinect dash, but picking it does nothing yet. Empty: none.",
     "Kernel");
 
 DEFINE_string(b360_xmp_test_accept, "",
@@ -1389,7 +1390,8 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
             uint32_t(args[0]), uint32_t(args[1]), uint32_t(args[2]),
             uint32_t(args[3]), uint32_t(args[4]), uint32_t(args[5]),
             uint32_t(args[6]), uint32_t(args[7]));
-        if (args[1] && MediaSourceIndexAt(args[1]) == PictureSourceIndex()) {
+        if (args[1] && PictureSourceIndex() >= 0 &&
+            MediaSourceIndexAt(args[1]) == PictureSourceIndex()) {
           // The pictures' portable device holds no music.
         } else {
           FillMediaObjects(args[7], args[6], args[2], args[3]);
@@ -1409,7 +1411,8 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
             uint32_t(args[0]), uint32_t(args[1]), uint32_t(args[2]),
             uint32_t(args[3]), uint32_t(args[4]), uint32_t(args[5]),
             uint32_t(args[6]));
-        if (args[1] && MediaSourceIndexAt(args[1]) == PictureSourceIndex()) {
+        if (args[1] && PictureSourceIndex() >= 0 &&
+            MediaSourceIndexAt(args[1]) == PictureSourceIndex()) {
           // The pictures' portable device holds no music.
         } else {
           FillSongs(args[6], args[2], args[3]);

@@ -9,11 +9,23 @@
 
 #include "xenia/kernel/xam/apps/xmp_app.h"
 
+#include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/utf8.h"
 #include "xenia/emulator.h"
 #include "xenia/xbox.h"
 
 #include "xenia/apu/audio_media_player.h"
+
+DEFINE_string(
+    b360_media_sources, "0:0xFFFFFBFF:5",
+    "Basically360: media sources XMPGetMediaSources reports to the dashboards' "
+    "Video, Music and Picture Library, separated by commas. Each is "
+    "type[:flags[:kind]] (numbers, 0x allowed) for the source record's words "
+    "at 0x28, 0x2C and 0x30: type 0 hard drive, 1-3 portable device, 4 disc, "
+    "6-7 computer; flags 0x400 camera; kind 5 is a usable source. Default: the "
+    "hard drive. Empty: no sources.",
+    "Kernel");
 
 namespace xe {
 namespace kernel {
@@ -594,23 +606,42 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
         return 0x80070008;
       }
 
-      for (uint8_t i = 0; i < kMaxSourcesForMediaPlayer; ++i) {
-        if (!args->get_connected_sources_only) {
-          // There should be some call to handle it, but we ignore it for now.
+      // The source records (0xB4 bytes each), as the Kinect dashboard (13604)
+      // reads them: 0x00 a 0x28-byte id it matches sources by between calls,
+      // 0x28 the source type (0: hard drive; 1-3: portable devices; 4: disc;
+      // 6-7: computers), 0x2C flags (0x400: a camera), 0x30 a kind.
+      uint32_t count = 0;
+      for (const auto& item : xe::utf8::split(cvars::b360_media_sources, ",")) {
+        if (count >= kMaxSourcesForMediaPlayer) {
+          break;
         }
-
-        // Some 0xB4 struct, but no idea what it is.
-        auto entry = kernel_state_->memory()->TranslateVirtual<uint32_t*>(
-            args->media_resources_ptr.get() + (i * 0xB4));
-
-        std::memset(entry, 0x0, 0x28);
-        *entry = xe::byte_swap<uint32_t>(i);
+        uint32_t words[3] = {0, 0, 0};
+        size_t field = 0;
+        for (const auto& part : xe::utf8::split(item, ":")) {
+          if (field < 3) {
+            words[field++] = static_cast<uint32_t>(
+                std::strtoul(std::string(part).c_str(), nullptr, 0));
+          }
+        }
+        if (!field) {
+          continue;
+        }
+        uint8_t* entry = kernel_state_->memory()->TranslateVirtual<uint8_t*>(
+            args->media_resources_ptr.get() + count * 0xB4);
+        std::memset(entry, 0, 0xB4);
+        const std::string id = fmt::format("b360src{}", count);
+        std::memcpy(entry, id.data(), id.size());
+        xe::store_and_swap<uint32_t>(entry + 0x28, words[0]);
+        xe::store_and_swap<uint32_t>(entry + 0x2C, words[1]);
+        xe::store_and_swap<uint32_t>(entry + 0x30, words[2]);
+        XELOGI("XMPGetMediaSources: source {} type {} flags {:08X} kind {}",
+               count, words[0], words[1], words[2]);
+        ++count;
       }
 
-      // We're returning 0 which means there is no source of media available.
       xe::store_and_swap<uint32_t>(kernel_state_->memory()->TranslateVirtual(
                                        args->sources_returned_ptr.get()),
-                                   0);
+                                   count);
       return X_E_SUCCESS;
     }
     case 0x0007002E: {
@@ -721,6 +752,35 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       }
       // Until valid source information provided
       return X_E_FAIL;  // X_E_SUCCESS
+    }
+    case 0x0007001C: {
+      // Basically360: opens a media object enumerator that the caller made
+      // with XamCreateEnumeratorHandle(open 0x7001D, close 0x7001E). The
+      // Kinect dashboard sends it on opening a media source (Music Library >
+      // Hard Drive): 8 dwords, the last the enumerator's private block. The
+      // enumerator is Xenia's own and starts with no items, so the library
+      // lists nothing rather than failing to open.
+      if (buffer_length >= 0x20) {
+        const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
+        XELOGD(
+            "XMP 7001C media object enumerator({:08X}, {:08X}, {:08X}, "
+            "{:08X}, {:08X}, {:08X}, {:08X}, {:08X}), no items",
+            uint32_t(args[0]), uint32_t(args[1]), uint32_t(args[2]),
+            uint32_t(args[3]), uint32_t(args[4]), uint32_t(args[5]),
+            uint32_t(args[6]), uint32_t(args[7]));
+      }
+      return X_E_SUCCESS;
+    }
+    case 0x0007004A: {
+      // Basically360: sent (async, no overlapped) by the Kinect dashboard on
+      // picking a category of a media source (Albums, Songs, ...): {xmp
+      // client, value}. Nothing to do while sources hold no media.
+      if (buffer_length >= 8) {
+        const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
+        XELOGD("XMP 7004A({:08X}, {:08X})", uint32_t(args[0]),
+               uint32_t(args[1]));
+      }
+      return X_E_SUCCESS;
     }
     case 0x00070053: {
       // Called on the blades dashboard Version 4532-5787 after clicking on the

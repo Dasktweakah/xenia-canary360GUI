@@ -18,11 +18,13 @@
 #include "xenia/apu/audio_media_player.h"
 
 DEFINE_string(
-    b360_media_sources, "",
+    b360_media_sources, "0:0xFFFFFBFF:5",
     "Basically360: media sources XMPGetMediaSources reports to the dashboards' "
     "Video, Music and Picture Library, separated by commas. Each is "
     "type[:flags[:kind]] (numbers, 0x allowed) for the source record's words "
-    "at 0x28, 0x2C and 0x30. Empty: no sources.",
+    "at 0x28, 0x2C and 0x30: type 0 hard drive, 1-3 portable device, 4 disc, "
+    "6-7 computer; flags 0x400 camera; kind 5 is a usable source. Default: the "
+    "hard drive. Empty: no sources.",
     "Kernel");
 
 namespace xe {

@@ -1434,6 +1434,39 @@ dword_result_t XamPushBackURI_entry(lpstring_t uri) {
 }
 DECLARE_XAM_EXPORT1(XamPushBackURI, kNone, kStub);
 
+// Ordinal 0x807. In today's xam (17559) it is XuiClassDerivesFrom(class,
+// base): walk the class's base chain (+0x28) looking for base. NXE (9199) is
+// the only caller seen, and calls it with no arguments when its home screen is
+// made, keeping a non-zero answer as "a device needs an update": it then shows
+// "Device Detected - Update required. Insert the disc that came with your
+// device." at every start. Basically360: the dashboard is told no; anyone else
+// gets the real walk.
+dword_result_t XuiClassDerivesFrom_entry(dword_t class_ptr, dword_t base_ptr) {
+  if (kernel_state()->title_id() == kDashboardID) {
+    // Only the dashboard's own code (xam's other modules keep the real one).
+    auto module = kernel_state()->GetExecutableModule();
+    const uint32_t lr =
+        uint32_t(XThread::GetCurrentThread()->thread_state()->context()->lr);
+    if (module && module->xex_module() &&
+        module->xex_module()->ContainsAddress(lr)) {
+      return 0;
+    }
+  }
+  uint32_t c = class_ptr;
+  if (c == base_ptr) {
+    return 1;
+  }
+  auto memory = kernel_state()->memory();
+  for (int guard = 0; c && guard < 256; ++guard) {
+    c = xe::load_and_swap<uint32_t>(memory->TranslateVirtual(c + 0x28));
+    if (c && c == base_ptr) {
+      return 1;
+    }
+  }
+  return 0;
+}
+DECLARE_XAM_EXPORT1(XuiClassDerivesFrom, kUI, kSketchy);
+
 }  // namespace xam
 }  // namespace kernel
 }  // namespace xe

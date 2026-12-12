@@ -170,13 +170,16 @@ std::string ContentType(const std::filesystem::path& p) {
 
 // A file from the running dashboard's "epix" section (an XUIZ archive of its
 // page layouts and built-in pages), read from its memory.
-bool DashEpixFile(const std::string& name, std::string* out) {
+// A file from one of the running dashboard's XUIZ resource sections ("epix"
+// for Metro; NXE 9199 keeps its home page in "homepage", with UTF-16 names).
+bool DashEpixFile(const std::string& name, std::string* out,
+                  const char* section = "epix") {
   auto module = kernel_state()->GetExecutableModule();
   if (!module) {
     return false;
   }
   uint32_t address = 0, size = 0;
-  if (XFAILED(module->GetSection("epix", &address, &size)) || size < 22) {
+  if (XFAILED(module->GetSection(section, &address, &size)) || size < 22) {
     return false;
   }
   const uint8_t* d =
@@ -193,8 +196,17 @@ bool DashEpixFile(const std::string& name, std::string* out) {
   for (uint32_t i = 0; i < count && p + 9 <= data; ++i) {
     const uint32_t file_size = u32(p), offset = u32(p + 4);
     const uint8_t length = d[p + 8];
-    std::string entry(reinterpret_cast<const char*>(d + p + 9), length);
-    p += 9 + length;
+    std::string entry;
+    // Old packages (NXE) store names as UTF-16: the first byte is then 0.
+    if (length && p + 9 + 2 * size_t(length) <= data && d[p + 9] == 0) {
+      for (uint8_t c = 0; c < length; ++c) {
+        entry += char(d[p + 10 + 2 * c]);
+      }
+      p += 9 + 2 * size_t(length);
+    } else {
+      entry.assign(reinterpret_cast<const char*>(d + p + 9), length);
+      p += 9 + length;
+    }
     if (Lower(entry) == Lower(name)) {
       if (data + offset + file_size > size) {
         return false;
@@ -295,6 +307,29 @@ bool ComposeDashHome(const std::filesystem::path& folder,
       "and {}",
       xe::path_to_utf8(channels));
   return true;
+}
+
+// NXE (9199) asks EpixUriRoot + EpixManifestUriPath for its online home page
+// (homepage.xml) and the channel pages it names. When the web folder has no
+// such file, answer with the dashboard's own built-in one from its "homepage"
+// section (homepage.xml is its emb_homepage.xml), read from the dash.xex as
+// it runs - never stored. Without a page NXE shows "Some Xbox LIVE content is
+// temporarily unavailable (8b010002)" at every start.
+bool DashHomepageFile(const std::string& name, std::vector<uint8_t>* body) {
+  std::string text;
+  const std::string want =
+      Lower(name) == "homepage.xml" ? "emb_homepage.xml" : name;
+  if (!DashEpixFile(want, &text, "homepage")) {
+    return false;
+  }
+  body->assign(text.begin(), text.end());
+  XELOGI("Basically360 web: {} is the dashboard's own built-in {}", name, want);
+  return true;
+}
+
+bool DashHasHomepage() {
+  std::string text;
+  return DashEpixFile("emb_homepage.xml", &text, "homepage");
 }
 
 // The ?query's name=value pairs (names lower-case, values decoded).
@@ -417,6 +452,9 @@ void Serve(Handle& r) {
              ComposeDashHome(file.parent_path(), &r.body)) {
     r.status = 200;
     r.content_type = "text/xml";
+  } else if (!bad && DashHomepageFile(file.filename().string(), &r.body)) {
+    r.status = 200;
+    r.content_type = ContentType(file);
   } else {
     r.status = 404;
     r.content_type = "text/plain";

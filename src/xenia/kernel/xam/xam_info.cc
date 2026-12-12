@@ -159,10 +159,22 @@ std::optional<std::string> B360LiveHive(const std::string& name) {
       {"GameImageAssetUriRoot", "http://b360.live/global"},
   };
   auto it = values.find(name);
-  if (it == values.end()) {
-    return std::nullopt;
+  if (it != values.end()) {
+    return it->second;
   }
-  return it->second;
+  // NXE / Kinect: where their online home page (homepage.xml) is. With no
+  // answer they show "Some Xbox LIVE content is temporarily unavailable"
+  // (8b010002) at every start. The pretend web host answers with the
+  // dashboard's own built-in page unless the folder has one.
+  if (b360web::DashHasHomepage()) {
+    if (name == "EpixUriRoot") {
+      return std::string("http://b360.live");
+    }
+    if (name == "EpixManifestUriPath") {
+      return std::string("/nxe-epix/$locale/");
+    }
+  }
+  return std::nullopt;
 }
 
 dword_result_t XamQueryLiveHiveA_entry(
@@ -225,8 +237,11 @@ dword_result_t XamGetLiveHiveValueA_entry(
   auto thread = kernel::XThread::GetCurrentThread();
   auto ctx = thread->thread_state()->context();
   auto type = xboxkrnl::xeKeGetCurrentProcessType(ctx);
+  // Basically360: the old dashboards (NXE 9199) ask from their own (title)
+  // process, not a system one, so with b360_local_live any dashboard asking
+  // is answered.
   if (unk == -1 && kernel_state()->emulator()->title_id() == kDashboardID &&
-      type == 2) {
+      (type == 2 || cvars::b360_local_live)) {
     return XamQueryLiveHiveA_entry(feature_name, value_ptr, value_buffer_size,
                                    overlapped_ptr);
   }
@@ -289,8 +304,11 @@ dword_result_t XamGetLiveHiveValueW_entry(
   auto thread = kernel::XThread::GetCurrentThread();
   auto ctx = thread->thread_state()->context();
   auto type = xboxkrnl::xeKeGetCurrentProcessType(ctx);
+  // Basically360: the old dashboards (NXE 9199) ask from their own (title)
+  // process, not a system one, so with b360_local_live any dashboard asking
+  // is answered.
   if (unk == -1 && kernel_state()->emulator()->title_id() == kDashboardID &&
-      type == 2) {
+      (type == 2 || cvars::b360_local_live)) {
     return XamQueryLiveHiveW_entry(feature_name, value_ptr, value_buffer_size,
                                    overlapped_ptr);
   }

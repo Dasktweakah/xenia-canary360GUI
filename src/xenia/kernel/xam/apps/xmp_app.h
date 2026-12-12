@@ -10,8 +10,13 @@
 #ifndef XENIA_KERNEL_XAM_APPS_XMP_APP_H_
 #define XENIA_KERNEL_XAM_APPS_XMP_APP_H_
 
+#include <array>
+#include <map>
+#include <vector>
+
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/app_manager.h"
+#include "xenia/kernel/xenumerator.h"
 
 namespace xe {
 namespace apu {
@@ -327,6 +332,38 @@ class XmpApp : public App {
                                 uint32_t buffer_length) override;
 
  private:
+  bool WriteMediaSource(uint32_t index, uint32_t guest_address);
+  XStaticUntypedEnumerator* FindMediaObjectEnumerator(uint32_t block);
+  void FillTestMediaObjects(uint32_t block, const std::string& spec,
+                            uint32_t size);
+
+  // Basically360: the dashboards' media libraries, filled from the host
+  // media folder (apu::b360::MediaLibrary).
+  void RefreshMediaLibrary();
+  bool ReadMediaRef(uint32_t guest_address, uint32_t& type, uint32_t& index);
+  void FillMediaObjects(uint32_t block, uint32_t query, uint32_t parent1,
+                        uint32_t parent2);
+  void FillSongs(uint32_t block, uint32_t parent1, uint32_t parent2);
+  X_HRESULT AddSongsToQueue(uint32_t storage_ptr, uint32_t items_ptr,
+                            uint32_t count);
+  X_HRESULT PlayQueue(uint32_t storage_ptr, uint32_t first);
+  int MediaSourceIndexAt(uint32_t guest_address);
+  void FillPictures(uint32_t block);
+  X_HRESULT OpenPictureStream(uint32_t item_ptr, uint32_t what,
+                              uint32_t out_stream_ptr);
+
+  // Songs (library indices) the dash queued per title playlist storage, for
+  // 0x70011 (add) / 0x70028 (clear) / 0x70056 (play).
+  struct QueuedSong {
+    uint32_t index = 0;
+    std::array<uint8_t, 0x3D8> item{};
+  };
+  std::map<uint32_t, std::vector<QueuedSong>> media_queues_;
+  // Per playlist storage: {song handle, record address} of what's playing.
+  std::map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> media_records_;
+  bool media_device_registered_ = false;
+  uint32_t visualizer_levels_ = 0;
+
   xe::global_critical_region global_critical_region_;
 
   // TODO: Remove it and replace with guest handles!

@@ -144,6 +144,47 @@ dword_result_t XamCreateEnumeratorHandle_entry(
           user_index, app_id, open_message, close_message, extra_size,
           item_count, flags, enum_handle);
     } break;
+    case 0x70020:
+    case 0x70023: {
+      // Basically360: XMP pictures (0x7001F fills the query, items 0x330
+      // bytes) and videos (0x70022, items 0x3A4 bytes).
+      auto e =
+          object_ref<XStaticUntypedEnumerator>(new XStaticUntypedEnumerator(
+              kernel_state(), item_count,
+              open_message == 0x70020 ? 0x330 : 0x3A4));
+      result = e->Initialize(user_index, app_id, open_message, close_message,
+                             flags, extra_size, nullptr);
+      enum_handle = e->handle();
+    } break;
+    case 0x70042: {
+      // Basically360: the songs of a title playlist (XMP message 0x70041
+      // fills it): 8-byte items {song handle, guest pointer to the song's
+      // record in the playlist storage}.
+      auto e = object_ref<XStaticUntypedEnumerator>(
+          new XStaticUntypedEnumerator(kernel_state(), item_count, 8));
+      result = e->Initialize(user_index, app_id, open_message, close_message,
+                             flags, extra_size, nullptr);
+      enum_handle = e->handle();
+    } break;
+    case 0x70015: {
+      // Basically360: XMP songs (XMP message 0x70014 fills the query); items
+      // are 0x3D8 bytes.
+      auto e = object_ref<XStaticUntypedEnumerator>(
+          new XStaticUntypedEnumerator(kernel_state(), item_count, 0x3D8));
+      result = e->Initialize(user_index, app_id, open_message, close_message,
+                             flags, extra_size, nullptr);
+      enum_handle = e->handle();
+    } break;
+    case 0x7001D: {
+      // Basically360: XMP media objects (a media source's albums, songs,
+      // pictures...). Items are 0x334 bytes; extra_size is the enumerator's
+      // private block that XMP message 0x7001C fills with the query.
+      auto e = object_ref<XStaticUntypedEnumerator>(
+          new XStaticUntypedEnumerator(kernel_state(), item_count, 0x334));
+      result = e->Initialize(user_index, app_id, open_message, close_message,
+                             flags, extra_size, nullptr);
+      enum_handle = e->handle();
+    } break;
     case 0x58040: {
       // Basically360: XMarketplaceCreateOfferEnumerator - the offers
       // Basically360 lists for the title (XMarketplaceOfferEnumerator).

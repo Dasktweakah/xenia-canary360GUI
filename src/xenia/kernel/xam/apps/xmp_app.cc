@@ -9,13 +9,26 @@
 
 #include "xenia/kernel/xam/apps/xmp_app.h"
 
+#include <array>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iterator>
+#include <mutex>
+
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/string.h"
 #include "xenia/base/utf8.h"
 #include "xenia/emulator.h"
+#include "xenia/kernel/kernel_module.h"
+#include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/xenumerator.h"
 #include "xenia/xbox.h"
 
 #include "xenia/apu/audio_media_player.h"
+#include "xenia/apu/b360_media_library.h"
+#include "xenia/vfs/devices/host_path_device.h"
 
 DEFINE_string(
     b360_media_sources, "0:0xFFFFFBFF:5",
@@ -26,6 +39,30 @@ DEFINE_string(
     "6-7 computer; flags 0x400 camera; kind 5 is a usable source. Default: the "
     "hard drive. Empty: no sources.",
     "Kernel");
+
+DEFINE_string(
+    b360_media_picture_source, "",
+    "Basically360 (work in progress): a source (type:flags:kind, as in "
+    "b360_media_sources) for the dashboards' Picture Library to show "
+    "b360\\Media\\Pictures on, after b360_media_sources. The 360's Picture "
+    "Library has no Hard Drive; \"1:0xFFFFFBCF:5\" lights up Portable Device "
+    "on the Kinect dash, but picking it does nothing yet. Empty: none.",
+    "Kernel");
+
+DEFINE_string(b360_xmp_test_accept, "",
+              "Basically360 (testing): unknown XMP messages that succeed "
+              "instead of failing - hex ids separated by commas, or *.",
+              "Kernel");
+DEFINE_string(b360_xmp_test_pictures, "",
+              "Basically360 (testing): items XMP 0x7001F puts in a picture "
+              "enumerator (0x330 bytes each): \"N|off:w:text|off:d:value|...\" "
+              "- UTF-16BE text (w) or a big-endian dword (d) at each hex "
+              "offset; {i} in text is the item number.",
+              "Kernel");
+DEFINE_string(b360_xmp_test_videos, "",
+              "Basically360 (testing): like b360_xmp_test_pictures, for the "
+              "video enumerator XMP 0x70022 opens (items 0x3A4 bytes).",
+              "Kernel");
 
 namespace xe {
 namespace kernel {
@@ -320,6 +357,603 @@ X_HRESULT XmpApp::XMPGetTitlePlaylistBufferSize(apu::XMP_CLIENT xmp_client,
   return X_E_SUCCESS;
 }
 
+// Basically360 (testing): fills the media object enumerator whose private
+// block is at `block` (testing: b360_xmp_test_pictures / _videos).
+XStaticUntypedEnumerator* XmpApp::FindMediaObjectEnumerator(uint32_t block) {
+  XStaticUntypedEnumerator* target = nullptr;
+  auto enums = kernel_state_->object_table()->GetObjectsByType<XEnumerator>();
+  for (auto& e : enums) {
+    const uint32_t guest = e->guest_object();
+    if (!guest || guest + sizeof(X_KENUMERATOR) != block) {
+      continue;
+    }
+    auto header = memory_->TranslateVirtual<X_KENUMERATOR*>(guest);
+    if (header->open_message == 0x7001D || header->open_message == 0x70015 ||
+        header->open_message == 0x70020 || header->open_message == 0x70023 ||
+        header->open_message == 0x70042) {
+      target = static_cast<XStaticUntypedEnumerator*>(e.get());
+    }
+  }
+  return target;
+}
+
+void XmpApp::FillTestMediaObjects(uint32_t block, const std::string& spec,
+                                  uint32_t size) {
+  if (spec.empty()) {
+    return;
+  }
+  XStaticUntypedEnumerator* target = FindMediaObjectEnumerator(block);
+  if (!target) {
+    XELOGW("XMP 7001C: no media object enumerator at {:08X}", block);
+    return;
+  }
+  auto parts = xe::utf8::split(spec, "|");
+  if (parts.empty()) {
+    return;
+  }
+  const uint32_t count =
+      uint32_t(std::strtoul(std::string(parts[0]).c_str(), nullptr, 0));
+  for (uint32_t n = 0; n < count; ++n) {
+    uint8_t* item = target->AppendItem();
+    std::memset(item, 0, size);
+    for (size_t k = 1; k < parts.size(); ++k) {
+      auto fields = xe::utf8::split(parts[k], ":");
+      if (fields.size() < 3) {
+        continue;
+      }
+      const uint32_t off =
+          uint32_t(std::strtoul(std::string(fields[0]).c_str(), nullptr, 16));
+      std::string value(fields[2]);
+      for (size_t f = 3; f < fields.size(); ++f) {
+        value += ":" + std::string(fields[f]);
+      }
+      size_t at = value.find("{i}");
+      if (at != std::string::npos) {
+        value.replace(at, 3, std::to_string(n + 1));
+      }
+      if (fields[1] == "d" && off + 4 <= size) {
+        xe::store_and_swap<uint32_t>(
+            item + off, uint32_t(std::strtoul(value.c_str(), nullptr, 0)));
+      } else if (fields[1] == "w") {
+        std::u16string text = xe::to_utf16(value);
+        for (size_t c = 0; c < text.size() && off + c * 2 + 2 <= size; ++c) {
+          xe::store_and_swap<uint16_t>(item + off + c * 2, text[c]);
+        }
+      }
+    }
+  }
+  XELOGI("XMP 7001C: {} test items", count);
+}
+
+// Basically360: the dashboards' media libraries. Items the Kinect dashboard
+// (13604) reads from XMP's media object (0x334 bytes) and song (0x3D8 bytes)
+// enumerators begin with a source index (+0) and a 0x24-byte object id
+// (+0x04); +0x28 is the item type (1 << type is the query bit 0x7001C asks
+// for: 3 album, 4 artist, 5 genre, 6 saved playlist, 0xB folder; songs are
+// 2) and +0x23C the name, UTF-16BE, 40 characters. Songs then carry artist
+// (+0x28C), album (+0x2DC), album artist (+0x32C), genre (+0x37C), track
+// (+0x3CC), length in ms (+0x3D0) and format (+0x3D4: 0 WMA, 1 MP3) - the
+// XMP_SONGINFO layout. Our object ids are 'B360', type, library index, so
+// items the dash hands back (a parent to list under, songs to queue) lead
+// back to the library.
+namespace {
+constexpr uint32_t kMediaRefMagic = 0x42333630;  // 'B360'
+constexpr uint32_t kMediaTypeSong = 2;
+constexpr uint32_t kMediaTypeAlbum = 3;
+constexpr uint32_t kMediaTypeArtist = 4;
+constexpr uint32_t kMediaTypeGenre = 5;
+constexpr uint32_t kMaxQueuedSongs = 9000;  // the dash's playlist size
+constexpr char16_t kMediaDevice[] = u"\\Device\\B360Media\\";
+constexpr std::string_view kMediaDeviceName = "\\Device\\B360Media";
+
+void WriteMediaName(uint8_t* at, const std::u16string& text) {
+  // 40 characters with the terminator.
+  const size_t n = std::min<size_t>(text.size(), 39);
+  for (size_t i = 0; i < n; ++i) {
+    xe::store_and_swap<uint16_t>(at + i * 2, text[i]);
+  }
+}
+
+void WriteMediaRef(uint8_t* item, uint32_t type, uint32_t index) {
+  xe::store_and_swap<uint32_t>(item + 0x04, kMediaRefMagic);
+  xe::store_and_swap<uint32_t>(item + 0x08, type);
+  xe::store_and_swap<uint32_t>(item + 0x0C, index);
+  xe::store_and_swap<uint32_t>(item + 0x28, type);
+}
+}  // namespace
+
+void XmpApp::RefreshMediaLibrary() {
+  auto& library = apu::b360::MediaLibrary::Get();
+  const bool changed = library.Refresh();
+  if (media_device_registered_ && !changed) {
+    return;
+  }
+  // HostPathDevice lists its folder once, so mount it again after a change.
+  auto* fs = kernel_state_->file_system();
+  if (media_device_registered_) {
+    fs->UnregisterDevice(kMediaDeviceName);
+    media_device_registered_ = false;
+  }
+  auto device = std::make_unique<vfs::HostPathDevice>(kMediaDeviceName,
+                                                      library.root(), true);
+  if (device->Initialize() && fs->RegisterDevice(std::move(device))) {
+    media_device_registered_ = true;
+  } else {
+    XELOGW("Basically360 media: can't mount {}",
+           xe::path_to_utf8(library.root()));
+  }
+}
+
+// Our item behind a pointer the dash passes: an item (id at +4) or its id.
+bool XmpApp::ReadMediaRef(uint32_t guest_address, uint32_t& type,
+                          uint32_t& index) {
+  if (!guest_address || !memory_->LookupHeap(guest_address)) {
+    return false;
+  }
+  for (uint32_t at : {guest_address + 4, guest_address}) {
+    const uint8_t* p = memory_->TranslateVirtual<const uint8_t*>(at);
+    if (xe::load_and_swap<uint32_t>(p) == kMediaRefMagic) {
+      type = xe::load_and_swap<uint32_t>(p + 4);
+      index = xe::load_and_swap<uint32_t>(p + 8);
+      return true;
+    }
+  }
+  return false;
+}
+
+void XmpApp::FillMediaObjects(uint32_t block, uint32_t query, uint32_t parent1,
+                              uint32_t parent2) {
+  XStaticUntypedEnumerator* target = FindMediaObjectEnumerator(block);
+  if (!target) {
+    XELOGW("XMP 7001C: no media object enumerator at {:08X}", block);
+    return;
+  }
+  RefreshMediaLibrary();
+  uint32_t parent_type = 0, parent_index = 0;
+  if (!ReadMediaRef(parent1, parent_type, parent_index)) {
+    ReadMediaRef(parent2, parent_type, parent_index);
+  }
+  auto& library = apu::b360::MediaLibrary::Get();
+  std::lock_guard<std::mutex> lock(library.mutex());
+  auto add = [&](uint32_t type, uint32_t index, const std::u16string& name) {
+    uint8_t* item = target->AppendItem();
+    std::memset(item, 0, 0x334);
+    WriteMediaRef(item, type, index);
+    WriteMediaName(item + 0x23C, name);
+  };
+  if (query & (1u << kMediaTypeAlbum)) {
+    const auto& albums = library.albums();
+    for (uint32_t i = 0; i < albums.size(); ++i) {
+      if ((parent_type == kMediaTypeArtist &&
+           albums[i].artist_index != parent_index) ||
+          (parent_type == kMediaTypeGenre &&
+           albums[i].genre_index != parent_index)) {
+        continue;
+      }
+      add(kMediaTypeAlbum, i, albums[i].name);
+    }
+  }
+  if (query & (1u << kMediaTypeArtist)) {
+    const auto& artists = library.artists();
+    for (uint32_t i = 0; i < artists.size(); ++i) {
+      if (parent_type == kMediaTypeGenre) {
+        bool in_genre = false;
+        for (const auto& s : library.songs()) {
+          in_genre |= s.artist_index == i && s.genre_index == parent_index;
+        }
+        if (!in_genre) {
+          continue;
+        }
+      }
+      add(kMediaTypeArtist, i, artists[i].name);
+    }
+  }
+  if (query & (1u << kMediaTypeGenre)) {
+    const auto& genres = library.genres();
+    for (uint32_t i = 0; i < genres.size(); ++i) {
+      add(kMediaTypeGenre, i, genres[i].name);
+    }
+  }
+  // Saved playlists (0x40) and folders (0x800): none yet.
+  XELOGI("XMP 7001C: query {:08X} under {}:{} -> {} items", query, parent_type,
+         parent_index, target->item_count());
+}
+
+void XmpApp::FillSongs(uint32_t block, uint32_t parent1, uint32_t parent2) {
+  XStaticUntypedEnumerator* target = FindMediaObjectEnumerator(block);
+  if (!target) {
+    XELOGW("XMP 70014: no song enumerator at {:08X}", block);
+    return;
+  }
+  RefreshMediaLibrary();
+  uint32_t parent_type = 0, parent_index = 0;
+  if (!ReadMediaRef(parent1, parent_type, parent_index)) {
+    ReadMediaRef(parent2, parent_type, parent_index);
+  }
+  auto& library = apu::b360::MediaLibrary::Get();
+  std::lock_guard<std::mutex> lock(library.mutex());
+  const auto& songs = library.songs();
+  for (uint32_t i = 0; i < songs.size(); ++i) {
+    const auto& s = songs[i];
+    if ((parent_type == kMediaTypeAlbum && s.album_index != parent_index) ||
+        (parent_type == kMediaTypeArtist && s.artist_index != parent_index) ||
+        (parent_type == kMediaTypeGenre && s.genre_index != parent_index) ||
+        (parent_type == kMediaTypeSong && i != parent_index)) {
+      continue;
+    }
+    uint8_t* item = target->AppendItem();
+    std::memset(item, 0, 0x3D8);
+    WriteMediaRef(item, kMediaTypeSong, i);
+    WriteMediaName(item + 0x23C, s.title);
+    WriteMediaName(item + 0x28C, s.artist);
+    WriteMediaName(item + 0x2DC, s.album);
+    WriteMediaName(item + 0x32C, s.album_artist);
+    WriteMediaName(item + 0x37C, s.genre);
+    xe::store_and_swap<uint32_t>(item + 0x3CC, s.track_number);
+    xe::store_and_swap<uint32_t>(item + 0x3D0, s.duration_ms);
+    xe::store_and_swap<uint32_t>(
+        item + 0x3D4, uint32_t(s.is_wma ? SongFormat::kWma : SongFormat::kMp3));
+  }
+  XELOGI("XMP 70014: songs under {}:{} -> {}", parent_type, parent_index,
+         target->item_count());
+}
+
+// 0x70011: {client, playlist storage, song items, ?, count, ?, ?} - the songs
+// (items from the song enumerator) Play Song / Add to Current Playlist queue.
+X_HRESULT XmpApp::AddSongsToQueue(uint32_t storage_ptr, uint32_t items_ptr,
+                                  uint32_t count) {
+  if (!items_ptr || !count) {
+    return X_E_INVALIDARG;
+  }
+  auto global_lock = global_critical_region_.Acquire();
+  auto& queue = media_queues_[storage_ptr];
+  for (uint32_t i = 0; i < count && i < kMaxQueuedSongs; ++i) {
+    uint32_t type = 0, index = 0;
+    const uint32_t item = items_ptr + i * 0x3D8;
+    if (ReadMediaRef(item, type, index) && type == kMediaTypeSong) {
+      QueuedSong queued;
+      queued.index = index;
+      std::memcpy(queued.item.data(),
+                  memory_->TranslateVirtual<const uint8_t*>(item), 0x3D8);
+      queue.push_back(queued);
+    } else {
+      const uint8_t* p = memory_->TranslateVirtual<const uint8_t*>(item);
+      std::string hex;
+      for (int b = 0; b < 0x30; ++b) {
+        hex += fmt::format("{:02X}", p[b]);
+      }
+      XELOGW("XMP 70011: item {} isn't one of ours: {}", i, hex);
+    }
+  }
+  XELOGI("XMP 70011: {} songs queued on {:08X} ({} in all)", count, storage_ptr,
+         queue.size());
+  return X_E_SUCCESS;
+}
+
+// 0x70056: {client, playlist storage, first song, ?} - plays what 0x70011
+// queued, as the title playlist that storage holds (0x7000D put its handle
+// there), through Xenia's music player.
+X_HRESULT XmpApp::PlayQueue(uint32_t storage_ptr, uint32_t first) {
+  std::vector<QueuedSong> queue;
+  {
+    auto global_lock = global_critical_region_.Acquire();
+    queue = media_queues_[storage_ptr];
+  }
+  if (queue.empty()) {
+    XELOGW("XMP 70056: nothing queued on {:08X}", storage_ptr);
+    return X_E_FAIL;
+  }
+  uint32_t handle = 0;
+  if (storage_ptr && memory_->LookupHeap(storage_ptr)) {
+    handle =
+        xe::load_and_swap<uint32_t>(memory_->TranslateVirtual(storage_ptr));
+  }
+  if (!handle) {
+    handle = ++next_playlist_handle_;
+  }
+  auto playlist = std::make_unique<Playlist>();
+  playlist->handle = handle;
+  playlist->flags = 0;
+  {
+    auto global_lock = global_critical_region_.Acquire();
+    media_records_[storage_ptr].clear();
+  }
+  uint32_t first_handle = 0;
+  {
+    auto& library = apu::b360::MediaLibrary::Get();
+    std::lock_guard<std::mutex> lock(library.mutex());
+    const auto& songs = library.songs();
+    for (size_t i = 0; i < queue.size(); ++i) {
+      if (queue[i].index >= songs.size()) {
+        continue;
+      }
+      const auto& s = songs[queue[i].index];
+      auto song = std::make_unique<Song>();
+      song->handle = ++next_song_handle_;
+      song->file_path = std::u16string(kMediaDevice) + s.relative_path;
+      song->name = s.title;
+      song->artist = s.artist;
+      song->album = s.album;
+      song->album_artist = s.album_artist;
+      song->genre = s.genre;
+      song->track_number = s.track_number;
+      song->duration_ms = s.duration_ms;
+      song->format = s.is_wma ? SongFormat::kWma : SongFormat::kMp3;
+      if (i == first || !first_handle) {
+        first_handle = song->handle;
+      }
+      // The song's record in the playlist storage, as xam keeps it: after a
+      // 0x88-byte header, 0x3E8 bytes a song, starting with the song item
+      // the dash queued (its Now Playing list reads them through 0x70041).
+      if (storage_ptr && i < kMaxQueuedSongs) {
+        const uint32_t record = storage_ptr + 0x88 + uint32_t(i) * 0x3E8;
+        if (memory_->LookupHeap(record)) {
+          uint8_t* r = memory_->TranslateVirtual<uint8_t*>(record);
+          std::memset(r, 0, 0x3E8);
+          std::memcpy(r, queue[i].item.data(), 0x3D8);
+          {
+            auto global_lock = global_critical_region_.Acquire();
+            media_records_[storage_ptr].push_back({song->handle, record});
+          }
+        }
+      }
+      playlist->songs.push_back(std::move(song));
+    }
+  }
+  if (playlist->songs.empty()) {
+    return X_E_FAIL;
+  }
+  XELOGI("XMP 70056: playing {} songs (playlist {:08X}) from {}",
+         playlist->songs.size(), handle, first);
+  auto* player = kernel_state_->emulator()->audio_media_player();
+  player->RemovePlaylist(handle);
+  player->AddPlaylist(handle, std::move(playlist));
+  player->Play(handle, first_handle, true);
+  kernel_state_->BroadcastNotification(
+      kXNotificationXmpTitlePlayListContentChanged, 0);
+  kernel_state_->BroadcastNotification(kXNotificationXmpPlaybackBehaviorChanged,
+                                       1);
+  return X_E_SUCCESS;
+}
+
+// Basically360: writes the index'th source of b360_media_sources as the
+// 0xB4-byte record the Kinect dashboard (13604) reads: 0x00 a 0x28-byte id it
+// matches sources by between calls, 0x28 the source type (0: hard drive;
+// 1-3: portable devices; 4: disc; 6-7: computers), 0x2C flags (0x400: a
+// camera), 0x30 a kind (5: usable). False if there is no such source.
+// Basically360: pictures. 0x7001F fills a picture enumerator with 0x330-byte
+// items: the common header (source index, object id, type at +0x28), the
+// name at +0x23C and flags at +0x32C (0x40: the dash may open the picture
+// itself, 0x80: a thumbnail). Opening one (0x7002C) hands the dash a stream
+// object; its vtable is host functions: +4 AddRef, +8 Release, +0x3C
+// Read(buffer, length, &read) - the slots the Kinect dash's own stream
+// wrapper calls.
+namespace {
+constexpr uint32_t kMediaTypePicture = 0x10;  // our ref type, not the dash's
+constexpr uint32_t kStreamVtableSlots = 0x20;
+
+struct HostStream {
+  std::vector<uint8_t> data;
+  size_t position = 0;
+  uint32_t refs = 1;
+};
+std::mutex host_streams_mutex;
+std::map<uint32_t, HostStream> host_streams;  // by guest object address
+uint32_t host_stream_vtable = 0;
+
+void StreamAddRef(cpu::ppc::PPCContext* ctx, KernelState* kernel_state) {
+  std::lock_guard<std::mutex> lock(host_streams_mutex);
+  auto it = host_streams.find(uint32_t(ctx->r[3]));
+  ctx->r[3] = it == host_streams.end() ? 0 : ++it->second.refs;
+}
+
+void StreamRelease(cpu::ppc::PPCContext* ctx, KernelState* kernel_state) {
+  const uint32_t object = uint32_t(ctx->r[3]);
+  uint32_t refs = 0;
+  {
+    std::lock_guard<std::mutex> lock(host_streams_mutex);
+    auto it = host_streams.find(object);
+    if (it != host_streams.end()) {
+      refs = --it->second.refs;
+      if (!refs) {
+        host_streams.erase(it);
+      }
+    }
+  }
+  if (!refs && object) {
+    kernel_state->memory()->SystemHeapFree(object);
+  }
+  ctx->r[3] = refs;
+}
+
+void StreamRead(cpu::ppc::PPCContext* ctx, KernelState* kernel_state) {
+  const uint32_t object = uint32_t(ctx->r[3]);
+  const uint32_t buffer = uint32_t(ctx->r[4]);
+  const uint32_t length = uint32_t(ctx->r[5]);
+  const uint32_t read_ptr = uint32_t(ctx->r[6]);
+  uint32_t copied = 0;
+  {
+    std::lock_guard<std::mutex> lock(host_streams_mutex);
+    auto it = host_streams.find(object);
+    if (it == host_streams.end()) {
+      ctx->r[3] = uint64_t(int64_t(int32_t(X_E_FAIL)));
+      return;
+    }
+    auto& s = it->second;
+    copied = uint32_t(std::min<size_t>(length, s.data.size() - s.position));
+    if (copied && buffer) {
+      std::memcpy(kernel_state->memory()->TranslateVirtual(buffer),
+                  s.data.data() + s.position, copied);
+      s.position += copied;
+    }
+  }
+  if (read_ptr) {
+    xe::store_and_swap<uint32_t>(
+        kernel_state->memory()->TranslateVirtual(read_ptr), copied);
+  }
+  ctx->r[3] = 0;
+}
+
+void StreamNotImplemented(cpu::ppc::PPCContext* ctx,
+                          KernelState* kernel_state) {
+  XELOGW("Basically360 picture stream: unimplemented method on {:08X}",
+         uint32_t(ctx->r[3]));
+  ctx->r[3] = uint64_t(int64_t(int32_t(0x80004001)));  // E_NOTIMPL
+}
+}  // namespace
+
+void XmpApp::FillPictures(uint32_t block) {
+  XStaticUntypedEnumerator* target = FindMediaObjectEnumerator(block);
+  if (!target) {
+    XELOGW("XMP 7001F: no picture enumerator at {:08X}", block);
+    return;
+  }
+  RefreshMediaLibrary();
+  auto& library = apu::b360::MediaLibrary::Get();
+  std::lock_guard<std::mutex> lock(library.mutex());
+  const auto& pictures = library.pictures();
+  for (uint32_t i = 0; i < pictures.size(); ++i) {
+    uint8_t* item = target->AppendItem();
+    std::memset(item, 0, 0x330);
+    WriteMediaRef(item, kMediaTypePicture, i);
+    xe::store_and_swap<uint32_t>(item + 0x28, 2);
+    WriteMediaName(item + 0x23C, pictures[i].name);
+    xe::store_and_swap<uint32_t>(item + 0x32C, 0x40);
+  }
+  XELOGI("XMP 7001F: {} pictures", target->item_count());
+}
+
+X_HRESULT XmpApp::OpenPictureStream(uint32_t item_ptr, uint32_t what,
+                                    uint32_t out_stream_ptr) {
+  uint32_t type = 0, index = 0;
+  if (!out_stream_ptr || !(what & 0x40) ||
+      !ReadMediaRef(item_ptr, type, index) || type != kMediaTypePicture) {
+    return X_E_FAIL;
+  }
+  std::filesystem::path path;
+  {
+    auto& library = apu::b360::MediaLibrary::Get();
+    std::lock_guard<std::mutex> lock(library.mutex());
+    if (index >= library.pictures().size()) {
+      return X_E_FAIL;
+    }
+    path = library.pictures()[index].host_path;
+  }
+  HostStream stream;
+  {
+    std::ifstream file(path, std::ios::binary);
+    if (!file) {
+      XELOGW("XMP 7002C: can't open {}", xe::path_to_utf8(path));
+      return X_E_FAIL;
+    }
+    stream.data.assign(std::istreambuf_iterator<char>(file),
+                       std::istreambuf_iterator<char>());
+  }
+  if (!host_stream_vtable) {
+    auto krnl = kernel_state_->GetKernelModule("xboxkrnl.exe");
+    if (!krnl) {
+      return X_E_FAIL;
+    }
+    const uint32_t not_impl = krnl->CreateHostFunction(
+        "B360PictureStream_NotImplemented", StreamNotImplemented);
+    const uint32_t vtable =
+        memory_->SystemHeapAlloc(kStreamVtableSlots * 4, 0x10);
+    auto* slots = memory_->TranslateVirtual<xe::be<uint32_t>*>(vtable);
+    for (uint32_t i = 0; i < kStreamVtableSlots; ++i) {
+      slots[i] = not_impl;
+    }
+    slots[1] =
+        krnl->CreateHostFunction("B360PictureStream_AddRef", StreamAddRef);
+    slots[2] =
+        krnl->CreateHostFunction("B360PictureStream_Release", StreamRelease);
+    slots[0x3C / 4] =
+        krnl->CreateHostFunction("B360PictureStream_Read", StreamRead);
+    host_stream_vtable = vtable;
+  }
+  const uint32_t object = memory_->SystemHeapAlloc(0x10, 0x10);
+  auto* words = memory_->TranslateVirtual<xe::be<uint32_t>*>(object);
+  words[0] = host_stream_vtable;
+  words[1] = 0;
+  words[2] = 0;
+  words[3] = 0;
+  const size_t size = stream.data.size();
+  {
+    std::lock_guard<std::mutex> lock(host_streams_mutex);
+    host_streams[object] = std::move(stream);
+  }
+  xe::store_and_swap<uint32_t>(memory_->TranslateVirtual(out_stream_ptr),
+                               object);
+  XELOGI("XMP 7002C: picture {} ({} bytes) as stream {:08X}",
+         xe::path_to_utf8(path), size, object);
+  return X_E_SUCCESS;
+}
+
+namespace {
+// b360_media_sources, then b360_media_picture_source.
+std::vector<std::array<uint32_t, 3>> MediaSourceList() {
+  std::vector<std::array<uint32_t, 3>> out;
+  auto add = [&out](std::string_view item) {
+    std::array<uint32_t, 3> words = {0, 0, 0};
+    size_t field = 0;
+    for (const auto& part : xe::utf8::split(item, ":")) {
+      if (field < 3) {
+        words[field++] = static_cast<uint32_t>(
+            std::strtoul(std::string(part).c_str(), nullptr, 0));
+      }
+    }
+    if (field) {
+      out.push_back(words);
+    }
+  };
+  for (const auto& item : xe::utf8::split(cvars::b360_media_sources, ",")) {
+    add(item);
+  }
+  if (!cvars::b360_media_picture_source.empty()) {
+    add(cvars::b360_media_picture_source);
+  }
+  return out;
+}
+
+// The index of the picture source in MediaSourceList, or -1.
+int PictureSourceIndex() {
+  if (cvars::b360_media_picture_source.empty()) {
+    return -1;
+  }
+  return int(MediaSourceList().size()) - 1;
+}
+}  // namespace
+
+// Which of our sources a source record (written by WriteMediaSource) is, by
+// its id "b360src<n>"; -1 if it isn't one.
+int XmpApp::MediaSourceIndexAt(uint32_t guest_address) {
+  if (!guest_address || !memory_->LookupHeap(guest_address)) {
+    return -1;
+  }
+  const char* id = memory_->TranslateVirtual<const char*>(guest_address);
+  if (std::strncmp(id, "b360src", 7) != 0) {
+    return -1;
+  }
+  return std::atoi(id + 7);
+}
+
+bool XmpApp::WriteMediaSource(uint32_t index, uint32_t guest_address) {
+  const auto sources = MediaSourceList();
+  if (index >= sources.size()) {
+    return false;
+  }
+  const auto& words = sources[index];
+  uint8_t* entry = memory_->TranslateVirtual<uint8_t*>(guest_address);
+  std::memset(entry, 0, 0xB4);
+  const std::string id = fmt::format("b360src{}", index);
+  std::memcpy(entry, id.data(), id.size());
+  xe::store_and_swap<uint32_t>(entry + 0x28, words[0]);
+  xe::store_and_swap<uint32_t>(entry + 0x2C, words[1]);
+  xe::store_and_swap<uint32_t>(entry + 0x30, words[2]);
+  XELOGI("XMP media source {}: type {} flags {:08X} kind {}", index, words[0],
+         words[1], words[2]);
+  return true;
+}
+
 X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
                                       uint32_t buffer_length) {
   // NOTE: buffer_length may be zero or valid.
@@ -611,31 +1245,9 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       // 0x28 the source type (0: hard drive; 1-3: portable devices; 4: disc;
       // 6-7: computers), 0x2C flags (0x400: a camera), 0x30 a kind.
       uint32_t count = 0;
-      for (const auto& item : xe::utf8::split(cvars::b360_media_sources, ",")) {
-        if (count >= kMaxSourcesForMediaPlayer) {
-          break;
-        }
-        uint32_t words[3] = {0, 0, 0};
-        size_t field = 0;
-        for (const auto& part : xe::utf8::split(item, ":")) {
-          if (field < 3) {
-            words[field++] = static_cast<uint32_t>(
-                std::strtoul(std::string(part).c_str(), nullptr, 0));
-          }
-        }
-        if (!field) {
-          continue;
-        }
-        uint8_t* entry = kernel_state_->memory()->TranslateVirtual<uint8_t*>(
-            args->media_resources_ptr.get() + count * 0xB4);
-        std::memset(entry, 0, 0xB4);
-        const std::string id = fmt::format("b360src{}", count);
-        std::memcpy(entry, id.data(), id.size());
-        xe::store_and_swap<uint32_t>(entry + 0x28, words[0]);
-        xe::store_and_swap<uint32_t>(entry + 0x2C, words[1]);
-        xe::store_and_swap<uint32_t>(entry + 0x30, words[2]);
-        XELOGI("XMPGetMediaSources: source {} type {} flags {:08X} kind {}",
-               count, words[0], words[1], words[2]);
+      while (count < kMaxSourcesForMediaPlayer &&
+             WriteMediaSource(count,
+                              args->media_resources_ptr.get() + count * 0xB4)) {
         ++count;
       }
 
@@ -692,8 +1304,17 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       if (!args->playlist_ptr || !args->song_count_ptr) {
         return X_E_INVALIDARG;
       }
+      uint32_t song_count = 0;
+      {
+        // Basically360: the songs the dash's own playlist plays.
+        auto global_lock = global_critical_region_.Acquire();
+        auto it = media_records_.find(args->playlist_ptr);
+        if (it != media_records_.end()) {
+          song_count = uint32_t(it->second.size());
+        }
+      }
       xe::store_and_swap<uint32_t>(
-          memory_->TranslateVirtual(args->song_count_ptr), 0);
+          memory_->TranslateVirtual(args->song_count_ptr), song_count);
       return X_E_SUCCESS;
     }
     case 0x0007003D: {
@@ -742,32 +1363,186 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       XMP_GET_MEDIA_SOURCE* args =
           reinterpret_cast<XMP_GET_MEDIA_SOURCE*>(buffer);
 
-      XELOGD(
-          "XMPGetMediaSource({:08X}, {:08X}, {:08X}), "
-          "unimplemented",
-          uint32_t(args->xmp_client.get()), args->unk1.get(),
-          args->media_resources_ptr.get());
+      XELOGD("XMPGetMediaSource({:08X}, {:08X}, {:08X})",
+             uint32_t(args->xmp_client.get()), args->unk1.get(),
+             args->media_resources_ptr.get());
       if (!args->media_resources_ptr) {
         return X_E_INVALIDARG;
       }
-      // Until valid source information provided
-      return X_E_FAIL;  // X_E_SUCCESS
+      // Basically360: the source the media player uses - the first of
+      // b360_media_sources (the Kinect dash asks before Play Song).
+      if (!WriteMediaSource(0, args->media_resources_ptr.get())) {
+        return X_E_FAIL;
+      }
+      return X_E_SUCCESS;
     }
     case 0x0007001C: {
       // Basically360: opens a media object enumerator that the caller made
       // with XamCreateEnumeratorHandle(open 0x7001D, close 0x7001E). The
       // Kinect dashboard sends it on opening a media source (Music Library >
-      // Hard Drive): 8 dwords, the last the enumerator's private block. The
-      // enumerator is Xenia's own and starts with no items, so the library
-      // lists nothing rather than failing to open.
-      if (buffer_length >= 0x20) {
+      // Hard Drive): {client, media source, parent?, ?, 1, ?, query bits,
+      // private block}. Filled from the host media folder.
+      if (buffer) {
         const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
-        XELOGD(
+        XELOGI(
             "XMP 7001C media object enumerator({:08X}, {:08X}, {:08X}, "
-            "{:08X}, {:08X}, {:08X}, {:08X}, {:08X}), no items",
+            "{:08X}, {:08X}, {:08X}, {:08X}, {:08X})",
             uint32_t(args[0]), uint32_t(args[1]), uint32_t(args[2]),
             uint32_t(args[3]), uint32_t(args[4]), uint32_t(args[5]),
             uint32_t(args[6]), uint32_t(args[7]));
+        if (args[1] && PictureSourceIndex() >= 0 &&
+            MediaSourceIndexAt(args[1]) == PictureSourceIndex()) {
+          // The pictures' portable device holds no music.
+        } else {
+          FillMediaObjects(args[7], args[6], args[2], args[3]);
+        }
+      }
+      return X_E_SUCCESS;
+    }
+    case 0x00070014: {
+      // Basically360: opens a song enumerator the caller made with
+      // XamCreateEnumeratorHandle(open 0x70015, close 0x70016, items 0x3D8):
+      // {client, media source, parent?, ?, ?, ?, private block}.
+      if (buffer) {
+        const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
+        XELOGI(
+            "XMP 70014 song enumerator({:08X}, {:08X}, {:08X}, {:08X}, "
+            "{:08X}, {:08X}, {:08X})",
+            uint32_t(args[0]), uint32_t(args[1]), uint32_t(args[2]),
+            uint32_t(args[3]), uint32_t(args[4]), uint32_t(args[5]),
+            uint32_t(args[6]));
+        if (args[1] && PictureSourceIndex() >= 0 &&
+            MediaSourceIndexAt(args[1]) == PictureSourceIndex()) {
+          // The pictures' portable device holds no music.
+        } else {
+          FillSongs(args[6], args[2], args[3]);
+        }
+      }
+      return X_E_SUCCESS;
+    }
+    case 0x00070028: {
+      // Basically360: {client, playlist storage} - Play Song empties the
+      // queue before adding.
+      if (buffer && buffer_length >= 8) {
+        const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
+        auto global_lock = global_critical_region_.Acquire();
+        media_queues_[args[1]].clear();
+        XELOGI("XMP 70028: queue {:08X} cleared", uint32_t(args[1]));
+      }
+      return X_E_SUCCESS;
+    }
+    case 0x00070011: {
+      if (!buffer || buffer_length < 0x14) {
+        return X_E_INVALIDARG;
+      }
+      const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
+      return AddSongsToQueue(args[1], args[2], args[4]);
+    }
+    case 0x00070056: {
+      if (!buffer || buffer_length < 0xC) {
+        return X_E_INVALIDARG;
+      }
+      const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
+      return PlayQueue(args[1], args[2]);
+    }
+    case 0x00070041: {
+      // Basically360: {client, playlist storage, private block of an
+      // enumerator (open 0x70042)} - the playlist's songs for Now Playing
+      // and Current Playlist, as {song handle, record pointer}. An in-process
+      // call: buffer_length is 0.
+      if (buffer) {
+        const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
+        auto e = FindMediaObjectEnumerator(args[2]);
+        if (e) {
+          auto global_lock = global_critical_region_.Acquire();
+          for (const auto& [song_handle, record] : media_records_[args[1]]) {
+            uint8_t* item = e->AppendItem();
+            xe::store_and_swap<uint32_t>(item, song_handle);
+            xe::store_and_swap<uint32_t>(item + 4, record);
+          }
+        }
+        XELOGI("XMP 70041: playlist {:08X} -> {} songs", uint32_t(args[1]),
+               e ? e->item_count() : 0);
+      }
+      return X_E_SUCCESS;
+    }
+    case 0x00070033: {
+      // Basically360: {client, out pointer} - where the Now Playing
+      // visualizer reads 24 floats of sound levels each frame (an
+      // in-process call). Left unset it read guest address 0 and crashed the
+      // dash on Play Song. Zeros: a flat, quiet visualizer.
+      if (buffer) {
+        const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
+        if (!visualizer_levels_) {
+          visualizer_levels_ = memory_->SystemHeapAlloc(0x100, 0x10);
+          std::memset(memory_->TranslateVirtual(visualizer_levels_), 0, 0x100);
+        }
+        if (args[1]) {
+          xe::store_and_swap<uint32_t>(memory_->TranslateVirtual(args[1]),
+                                       visualizer_levels_);
+        }
+      }
+      return X_E_SUCCESS;
+    }
+    case 0x00070051:
+    case 0x00070052: {
+      // Basically360: status / notification calls the Kinect dashboard
+      // makes around Play Song. Not understood yet; succeeding keeps its
+      // Now Playing flow going.
+      XELOGD("XMP {:05X}: success (Basically360)", message);
+      return X_E_SUCCESS;
+    }
+    case 0x0007001F:
+    case 0x00070022: {
+      // Basically360: open a picture (0x7001F) / video (0x70022) enumerator,
+      // laid out like 0x70014: {client, media source, ?, ?, ?, ?, block}.
+      if (buffer) {
+        const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
+        XELOGI(
+            "XMP {:05X} enumerator({:08X}, {:08X}, {:08X}, {:08X}, {:08X}, "
+            "{:08X}, {:08X})",
+            message, uint32_t(args[0]), uint32_t(args[1]), uint32_t(args[2]),
+            uint32_t(args[3]), uint32_t(args[4]), uint32_t(args[5]),
+            uint32_t(args[6]));
+        if (message == 0x0007001F) {
+          if (!cvars::b360_xmp_test_pictures.empty()) {
+            FillTestMediaObjects(args[6], cvars::b360_xmp_test_pictures, 0x330);
+          } else {
+            FillPictures(args[6]);
+          }
+        } else {
+          FillTestMediaObjects(args[6], cvars::b360_xmp_test_videos, 0x3A4);
+        }
+      }
+      return X_E_SUCCESS;
+    }
+    case 0x0007002C: {
+      // Basically360: {client, item, what (0x40 the picture, 0x80 its
+      // thumbnail), ?, out stream} - opens a picture for the dash's viewer,
+      // which reads it through the stream's vtable (an in-process call).
+      if (!buffer) {
+        return X_E_INVALIDARG;
+      }
+      const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
+      XELOGI("XMP 7002C open media({:08X}, {:08X}, {:08X}, {:08X}, {:08X})",
+             uint32_t(args[0]), uint32_t(args[1]), uint32_t(args[2]),
+             uint32_t(args[3]), uint32_t(args[4]));
+      return OpenPictureStream(args[1], args[2], args[4]);
+    }
+    case 0x0007002A: {
+      // Basically360: {xmp client, media object enumerator's private block,
+      // count ptr} - how many items the enumerator holds in all (the dash
+      // sizes its lists with it before paging through XamEnumerate).
+      if (buffer && buffer_length >= 0xC) {
+        const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
+        auto e = FindMediaObjectEnumerator(args[1]);
+        const uint32_t count = e ? uint32_t(e->item_count()) : 0;
+        if (args[2]) {
+          xe::store_and_swap<uint32_t>(memory_->TranslateVirtual(args[2]),
+                                       count);
+        }
+        XELOGI("XMP 7002A media object count({:08X}) = {}", uint32_t(args[1]),
+               count);
       }
       return X_E_SUCCESS;
     }
@@ -800,6 +1575,23 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       "Unimplemented XMP message app={:08X}, msg={:08X}, arg1={:08X}, "
       "arg2={:08X}",
       app_id(), message, buffer_ptr, buffer_length);
+  if (buffer && buffer_length <= 0x40) {
+    std::string words;
+    const uint32_t dump_length = buffer_length ? buffer_length : 0x20;
+    for (uint32_t i = 0; i + 4 <= dump_length; i += 4) {
+      words += fmt::format(" {:08X}", xe::load_and_swap<uint32_t>(buffer + i));
+    }
+    XELOGE("  XMP {:08X} args:{}", message, words);
+  }
+  const std::string& accept = cvars::b360_xmp_test_accept;
+  if (accept == "*") {
+    return X_E_SUCCESS;
+  }
+  for (const auto& id : xe::utf8::split(accept, ",")) {
+    if (std::strtoul(std::string(id).c_str(), nullptr, 16) == message) {
+      return X_E_SUCCESS;
+    }
+  }
   return X_E_FAIL;
 }
 

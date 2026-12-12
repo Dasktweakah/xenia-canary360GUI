@@ -35,6 +35,15 @@ class KernelModule : public XModule {
   uint32_t GetProcAddressByOrdinal(uint16_t ordinal) override;
   uint32_t GetProcAddressByName(const std::string_view name) override;
 
+  // Basically360: a guest-callable function (sc; blr) that runs `handler` on
+  // the host - for objects with vtables that the HLE hands to guest code
+  // (the media player's picture streams).
+  uint32_t CreateHostFunction(std::string name,
+                              cpu::GuestFunction::ExternHandler handler) {
+    auto global_lock = global_critical_region_.Acquire();
+    return GenerateTrampoline(std::move(name), handler);
+  }
+
  protected:
   Emulator* emulator_;
   Memory* memory_;

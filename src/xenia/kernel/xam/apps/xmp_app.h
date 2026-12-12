@@ -10,6 +10,9 @@
 #ifndef XENIA_KERNEL_XAM_APPS_XMP_APP_H_
 #define XENIA_KERNEL_XAM_APPS_XMP_APP_H_
 
+#include <map>
+#include <vector>
+
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/app_manager.h"
 #include "xenia/kernel/xenumerator.h"
@@ -332,6 +335,22 @@ class XmpApp : public App {
   XStaticUntypedEnumerator* FindMediaObjectEnumerator(uint32_t block);
   void FillTestMediaObjects(uint32_t block, const std::string& spec,
                             uint32_t size);
+
+  // Basically360: the dashboards' media libraries, filled from the host
+  // media folder (apu::b360::MediaLibrary).
+  void RefreshMediaLibrary();
+  bool ReadMediaRef(uint32_t guest_address, uint32_t& type, uint32_t& index);
+  void FillMediaObjects(uint32_t block, uint32_t query, uint32_t parent1,
+                        uint32_t parent2);
+  void FillSongs(uint32_t block, uint32_t parent1, uint32_t parent2);
+  X_HRESULT AddSongsToQueue(uint32_t storage_ptr, uint32_t items_ptr,
+                            uint32_t count);
+  X_HRESULT PlayQueue(uint32_t storage_ptr, uint32_t first);
+
+  // Songs (library indices) the dash queued per title playlist storage, for
+  // 0x70011 (add) / 0x70028 (clear) / 0x70056 (play).
+  std::map<uint32_t, std::vector<uint32_t>> media_queues_;
+  bool media_device_registered_ = false;
 
   xe::global_critical_region global_critical_region_;
 

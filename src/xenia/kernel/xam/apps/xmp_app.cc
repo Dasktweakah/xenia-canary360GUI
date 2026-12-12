@@ -36,6 +36,14 @@ DEFINE_string(b360_xmp_test_accept, "",
               "Basically360 (testing): unknown XMP messages that succeed "
               "instead of failing - hex ids separated by commas, or *.",
               "Kernel");
+DEFINE_string(b360_xmp_test_pictures, "",
+              "Basically360 (testing): like b360_xmp_test_items, for the "
+              "enumerator XMP 0x7001F opens (items 0x330 bytes).",
+              "Kernel");
+DEFINE_string(b360_xmp_test_videos, "",
+              "Basically360 (testing): like b360_xmp_test_items, for the "
+              "enumerator XMP 0x70022 opens (items 0x3A4 bytes).",
+              "Kernel");
 DEFINE_string(b360_xmp_test_songs, "",
               "Basically360 (testing): like b360_xmp_test_items, for the song "
               "enumerator XMP 0x70014 opens (items 0x3D8 bytes).",
@@ -352,7 +360,8 @@ XStaticUntypedEnumerator* XmpApp::FindMediaObjectEnumerator(uint32_t block) {
       continue;
     }
     auto header = memory_->TranslateVirtual<X_KENUMERATOR*>(guest);
-    if (header->open_message == 0x7001D || header->open_message == 0x70015) {
+    if (header->open_message == 0x7001D || header->open_message == 0x70015 ||
+        header->open_message == 0x70020 || header->open_message == 0x70023) {
       target = static_cast<XStaticUntypedEnumerator*>(e.get());
     }
   }
@@ -896,6 +905,26 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
             uint32_t(args[3]), uint32_t(args[4]), uint32_t(args[5]),
             uint32_t(args[6]));
         FillTestMediaObjects(args[6], cvars::b360_xmp_test_songs, 0x3D8);
+      }
+      return X_E_SUCCESS;
+    }
+    case 0x0007001F:
+    case 0x00070022: {
+      // Basically360: open a picture (0x7001F) / video (0x70022) enumerator,
+      // laid out like 0x70014: {client, media source, ?, ?, ?, ?, block}.
+      if (buffer) {
+        const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
+        XELOGI(
+            "XMP {:05X} enumerator({:08X}, {:08X}, {:08X}, {:08X}, {:08X}, "
+            "{:08X}, {:08X})",
+            message, uint32_t(args[0]), uint32_t(args[1]), uint32_t(args[2]),
+            uint32_t(args[3]), uint32_t(args[4]), uint32_t(args[5]),
+            uint32_t(args[6]));
+        if (message == 0x0007001F) {
+          FillTestMediaObjects(args[6], cvars::b360_xmp_test_pictures, 0x330);
+        } else {
+          FillTestMediaObjects(args[6], cvars::b360_xmp_test_videos, 0x3A4);
+        }
       }
       return X_E_SUCCESS;
     }

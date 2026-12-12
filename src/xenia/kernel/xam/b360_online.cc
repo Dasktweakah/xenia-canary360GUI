@@ -30,6 +30,13 @@ DEFINE_path(b360_online_dir, "",
             "online\\20449700 beside the title's own xex.",
             "Kernel");
 
+DEFINE_path(b360_sysext_dir, "",
+            "Basically360: a copy of the user's own console's System Extended "
+            "partition (system.manifest, 20449700, Content...), mounted "
+            "read-only as the console's \\Device\\FileSystemExtPartition - "
+            "the console's xam finds the avatar asset pack there. Empty: none.",
+            "Kernel");
+
 namespace xe {
 namespace kernel {
 namespace xam {
@@ -91,6 +98,37 @@ std::string OnlineModulePath(const std::string& name) {
     }
   }
   return "";
+}
+
+void MountSysExt() {
+  static bool mounted = false;
+  if (mounted) {
+    return;
+  }
+  const std::filesystem::path dir = cvars::b360_sysext_dir;
+  if (dir.empty()) {
+    return;
+  }
+  mounted = true;
+  if (!std::filesystem::is_directory(dir)) {
+    XELOGW("Basically360: no System Extended partition copy at {}",
+           xe::path_to_utf8(dir));
+    return;
+  }
+  auto device = std::make_unique<vfs::HostPathDevice>(
+      "\\Device\\FileSystemExtPartition", dir, true);
+  if (!device->Initialize()) {
+    XELOGW("Basically360: can't mount the System Extended partition at {}",
+           xe::path_to_utf8(dir));
+    return;
+  }
+  auto* fs = kernel_state()->file_system();
+  fs->RegisterDevice(std::move(device));
+  fs->RegisterSymbolicLink("SysExt:", "\\Device\\FileSystemExtPartition");
+  XELOGI(
+      "Basically360: the console's System Extended partition from {} "
+      "(\\Device\\FileSystemExtPartition, read-only)",
+      xe::path_to_utf8(dir));
 }
 
 uint32_t PatchDashHome(uint32_t section_address, uint32_t section_size) {

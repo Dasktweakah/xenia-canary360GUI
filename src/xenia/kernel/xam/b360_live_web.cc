@@ -316,6 +316,27 @@ bool ComposeDashHome(const std::filesystem::path& folder,
 // section (homepage.xml is its emb_homepage.xml), read from the dash.xex as
 // it runs - never stored. Without a page NXE shows "Some Xbox LIVE content is
 // temporarily unavailable (8b010002)" at every start.
+// Small files real Xbox LIVE hosts served that every console asked for,
+// answered when the web folder has no copy. With an empty path: whether the
+// host has any. assets.xbox.com/XBOXNCSI.txt is the "can I reach the
+// Internet?" probe of Test Xbox LIVE Connection (NXE 9199): without it the
+// test stops at "Can't access the Internet".
+bool BuiltInFile(const std::string& host, const std::string& path,
+                 std::vector<uint8_t>* body) {
+  if (Lower(host) != "assets.xbox.com") {
+    return false;
+  }
+  if (path.empty()) {
+    return true;
+  }
+  if (Lower(path) != "/xboxncsi.txt") {
+    return false;
+  }
+  static const char kNcsi[] = "XBOX NCSI";
+  body->assign(kNcsi, kNcsi + sizeof(kNcsi) - 1);
+  return true;
+}
+
 bool DashHomepageFile(const std::string& name, std::vector<uint8_t>* body) {
   std::string text;
   const std::string want =
@@ -577,6 +598,9 @@ void Serve(Handle& r) {
              ComposeDashHome(file.parent_path(), &r.body)) {
     r.status = 200;
     r.content_type = "text/xml";
+  } else if (!bad && BuiltInFile(r.host, path, &r.body)) {
+    r.status = 200;
+    r.content_type = "text/plain";
   } else if (!bad && DashHomepageFile(file.filename().string(), &r.body)) {
     r.status = 200;
     r.content_type = ContentType(file);
@@ -714,7 +738,8 @@ bool Connect(uint32_t session, const std::string& server, uint32_t port,
     h.unreachable =
         h.host.empty() || h.host.find_first_of("/\\:") != std::string::npos ||
         h.host.find("..") != std::string::npos ||
-        !std::filesystem::is_directory(Root() / xe::to_path(h.host), ec);
+        (!std::filesystem::is_directory(Root() / xe::to_path(h.host), ec) &&
+         !BuiltInFile(h.host, "", nullptr));
     XELOGI("Basically360 web: XHttpConnect({}:{}) -> {}", server, port,
            h.unreachable ? "not here (requests will fail)"
                          : "its folder in the web folder");

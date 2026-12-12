@@ -2190,10 +2190,30 @@ DECLARE_XAM_EXPORT1(NetDll_XnpConfig, kNetworking, kStub);
 // The connection test's state machine reads the first word as flags: 1 =
 // finished, 4 = the network answered; 0x80000000 and 0x100-0x1000 are
 // failures. Answered "finished, network fine" (the PC's network is up).
+// The network stack's state, as Network Settings' tests read it: 0x3A bytes.
+// From the console's xam (17559, 0x8175C450): +0 flags, +4 / +8 two words,
+// +0x0C 16 bytes, +0x1C 16 bytes, +0x2C / +0x30 a length and pointer, +0x34
+// a flag, +0x38 a 16-bit value. NXE's Test Xbox LIVE Connection (9199,
+// 0x92294B50) passes the IP step only with flag 1 set and a non-zero word at
+// +0x1C or +0x20, else it says the network failed. Basically360: with
+// xnet_online, a home network's numbers - address 192.168.1.100, mask
+// 255.255.255.0, gateway and DNS 192.168.1.1 (or this copy's own address).
 dword_result_t NetDll_XnpGetConfigStatus_entry(dword_t caller,
-                                               lpdword_t status) {
-  if (status) {
-    *status = 0x00000005;
+                                               lpvoid_t status) {
+  if (!status) {
+    return 0;
+  }
+  auto p = status.as<uint8_t*>();
+  std::memset(p, 0, 0x3A);
+  xe::store_and_swap<uint32_t>(p + 0x00, 0x00000005);
+  if (cvars::xnet_online) {
+    const uint32_t own = XSocket::InstanceAddress();
+    const uint32_t ip = own ? own : 0xC0A80164;  // 192.168.1.100
+    const uint32_t gateway = (ip & 0xFFFFFF00) | 1;
+    xe::store_and_swap<uint32_t>(p + 0x04, ip);
+    xe::store_and_swap<uint32_t>(p + 0x08, 0xFFFFFF00);
+    xe::store_and_swap<uint32_t>(p + 0x0C, gateway);
+    xe::store_and_swap<uint32_t>(p + 0x1C, gateway);
   }
   return 0;
 }

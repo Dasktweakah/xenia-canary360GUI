@@ -1221,8 +1221,9 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
     case 0x00070041: {
       // Basically360: {client, playlist storage, private block of an
       // enumerator (open 0x70042)} - the playlist's songs for Now Playing
-      // and Current Playlist, as {song handle, record pointer}.
-      if (buffer && buffer_length >= 0xC) {
+      // and Current Playlist, as {song handle, record pointer}. An in-process
+      // call: buffer_length is 0.
+      if (buffer) {
         const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
         auto e = FindMediaObjectEnumerator(args[2]);
         if (e) {
@@ -1232,13 +1233,9 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
             xe::store_and_swap<uint32_t>(item, song_handle);
             xe::store_and_swap<uint32_t>(item + 4, record);
           }
-          XELOGI("XMP 70041: playlist {:08X} -> {} songs", uint32_t(args[1]),
-                 e->item_count());
         }
-      } else if (buffer) {
-        const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
-        XELOGD("XMP 70041({:08X}, {:08X}, {:08X})", uint32_t(args[0]),
-               uint32_t(args[1]), uint32_t(args[2]));
+        XELOGI("XMP 70041: playlist {:08X} -> {} songs", uint32_t(args[1]),
+               e ? e->item_count() : 0);
       }
       return X_E_SUCCESS;
     }

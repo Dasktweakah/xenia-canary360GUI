@@ -735,8 +735,9 @@ dword_result_t XNetLogonGetDnsString_entry(dword_t index, lpstring_t buffer,
   }
   const std::string text = cvars::xnet_online ? kPretendLiveServerText : "";
   const uint32_t count = std::min<uint32_t>(uint32_t(text.size()), size - 1);
-  std::memcpy(buffer.host_address(), text.data(), count);
-  buffer.host_address()[count] = 0;
+  char* out = static_cast<char*>(buffer);
+  std::memcpy(out, text.data(), count);
+  out[count] = 0;
   return 0;
 }
 DECLARE_XAM_EXPORT1(XNetLogonGetDnsString, kNetworking, kSketchy);

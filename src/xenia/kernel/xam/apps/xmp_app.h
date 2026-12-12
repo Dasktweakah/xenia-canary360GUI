@@ -347,6 +347,10 @@ class XmpApp : public App {
   X_HRESULT AddSongsToQueue(uint32_t storage_ptr, uint32_t items_ptr,
                             uint32_t count);
   X_HRESULT PlayQueue(uint32_t storage_ptr, uint32_t first);
+  int MediaSourceIndexAt(uint32_t guest_address);
+  void FillPictures(uint32_t block);
+  X_HRESULT OpenPictureStream(uint32_t item_ptr, uint32_t what,
+                              uint32_t out_stream_ptr);
 
   // Songs (library indices) the dash queued per title playlist storage, for
   // 0x70011 (add) / 0x70028 (clear) / 0x70056 (play).

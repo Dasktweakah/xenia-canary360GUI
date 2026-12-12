@@ -176,6 +176,8 @@ std::optional<std::string> B360LiveHive(const std::string& name) {
       {"EDSUriRoot", "http://b360.live/eds"},
       {"EDSAnonymousUriRoot", "http://b360.live/eds"},
       {"VoiceSearchBetaLocales", ""},
+      // Its Bing word suggestions as you type: names from the same items.
+      {"SearchAutosuggestURL", "http://b360.live/eds/media/en-US/qsonhs.aspx"},
   };
   auto it = values.find(name);
   if (it == values.end()) {

@@ -611,6 +611,56 @@ bool ComposeEdsQuery(const std::filesystem::path& dir, const std::string& query,
   return true;
 }
 
+// The search app's Bing word suggestions as you type (<SearchAutosuggestURL>
+// ?q=...&ds=bbxcomplete): names from the same items.xml that hold the typed
+// text, the ones that start with it first, up to 6 - as the app reads Bing's
+// answer: AS/Results/Suggests/Txt.
+bool ComposeSuggestions(const std::filesystem::path& dir,
+                        const std::string& query, std::string* out) {
+  auto params = QueryParams(query);
+  std::error_code ec;
+  const auto index = dir / "items.xml";
+  if (!std::filesystem::is_regular_file(index, ec)) {
+    return false;
+  }
+  std::ifstream in(index, std::ios::binary);
+  std::string all((std::istreambuf_iterator<char>(in)),
+                  std::istreambuf_iterator<char>());
+  std::string want;
+  if (auto q = params.find("q"); q != params.end()) {
+    want = Lower(q->second);
+  }
+  std::vector<std::string> starts, contains;
+  size_t at = all.find("<Item>");
+  while (at != std::string::npos && !want.empty()) {
+    size_t close = all.find("</Item>", at);
+    if (close == std::string::npos) {
+      break;
+    }
+    const std::string name = Element(all.substr(at, close - at), "Name");
+    at = all.find("<Item>", close);
+    const size_t hit = Lower(name).find(want);
+    if (name.empty() || hit == std::string::npos) {
+      continue;
+    }
+    auto& list = hit == 0 ? starts : contains;
+    if (std::find(list.begin(), list.end(), name) == list.end()) {
+      list.push_back(name);
+    }
+  }
+  starts.insert(starts.end(), contains.begin(), contains.end());
+  if (starts.size() > 6) {
+    starts.resize(6);
+  }
+  *out = "<Response><AS><FullResults>1</FullResults><Results><Type>AS</Type>";
+  for (const auto& name : starts) {
+    *out += "<Suggests><Txt>" + name + "</Txt><Type>AS</Type></Suggests>";
+  }
+  *out += "</Results></AS></Response>";
+  XELOGI("Basically360 web: suggestions for \"{}\" - {}", want, starts.size());
+  return true;
+}
+
 // Fills in a request's response from the web folder.
 void Serve(Handle& r) {
   std::string path = r.object;
@@ -646,6 +696,14 @@ void Serve(Handle& r) {
   const bool eds_endpoint =
       !bad && !std::filesystem::exists(file, ec) &&
       std::filesystem::is_regular_file(file.parent_path() / "items.xml", ec);
+  if (eds_endpoint && Lower(file.filename().string()) == "qsonhs.aspx" &&
+      ComposeSuggestions(file.parent_path(), query, &keyword_feed)) {
+    r.body.assign(keyword_feed.begin(), keyword_feed.end());
+    r.read_pos = 0;
+    r.status = 200;
+    r.content_type = "application/xml";
+    return;
+  }
   if (!bad && (eds_endpoint || std::filesystem::is_directory(file, ec)) &&
       ComposeEdsQuery(eds_endpoint ? file.parent_path() : file, query,
                       &keyword_feed)) {

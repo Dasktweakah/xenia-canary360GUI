@@ -64,7 +64,26 @@ dword_result_t XexGetModuleHandle(std::string module_name,
 }
 
 dword_result_t XexGetModuleHandle_entry(lpstring_t module_name,
-                                        lpdword_t hmodule_ptr) {
+                                        lpdword_t hmodule_ptr,
+                                        const ppc_context_t& ctx) {
+  // Basically360: a name of -1 is the calling module itself - a DLL asking
+  // for its own handle (the 360 dashboard's Dash.Search.xex does, to find its
+  // own "dashsearch" scenes). It's the module the call returns into. Before,
+  // the -1 was read as no name, which gave the title's module (dash.xex), whose
+  // sections don't have them ("This feature is temporarily unavailable").
+  if (module_name.guest_address() == 0xFFFFFFFF) {
+    const uint32_t caller = static_cast<uint32_t>(ctx->lr);
+    object_ref<XModule> module = kernel_state()->GetUserModuleByAddress(caller);
+    if (!module) {
+      module = kernel_state()->GetExecutableModule();
+    }
+    if (!module) {
+      *hmodule_ptr = 0;
+      return X_ERROR_NOT_FOUND;
+    }
+    *hmodule_ptr = module->hmodule_ptr();
+    return X_ERROR_SUCCESS;
+  }
   return XexGetModuleHandle(module_name ? module_name.value() : "",
                             hmodule_ptr);
 }

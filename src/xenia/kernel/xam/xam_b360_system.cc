@@ -246,9 +246,18 @@ DECLARE_XAM_EXPORT1(XamOfflineTimerGetData, kNone, kImplemented);
 
 // ---------------------------------------------------------------- packages
 
-// 0x816E9AC0: the package manager's experience mode (message 0x25005) - the
-// ordinary one here.
-dword_result_t XamPackageManagerGetExperienceMode_entry(dword_t mode) {
+// 0x816E9AC0: the package manager's experience mode (message 0x25005), into
+// *mode. Flag 2 is the Kinect experience package (dashnui.xex): with it the
+// 17559 dashboard loads its Kinect library at start and makes its Kinect
+// cursor and hand managers, which some screens (the search app's) use without
+// checking - with no flag they crash on the missing manager. Every 17559
+// console has the package, Kinect or not; here it's set when the user's own
+// online folder has dashnui.xex. The rest of the value is left as the caller
+// set it (the ordinary experience).
+dword_result_t XamPackageManagerGetExperienceMode_entry(lpdword_t mode) {
+  if (mode && !b360::OnlineModulePath("dashnui.xex").empty()) {
+    *mode = *mode | 2;
+  }
   return 0;
 }
 DECLARE_XAM_EXPORT1(XamPackageManagerGetExperienceMode, kNone, kStub);
@@ -318,6 +327,29 @@ DECLARE_XAM_EXPORT1(XdfInitialize, kNone, kStub);
 dword_result_t XdfShutdown_entry() { return 0; }
 DECLARE_XAM_EXPORT1(XdfShutdown, kNone, kStub);
 
+// One of the dashboard's online modules from the online folder (path from
+// OnlineModulePath), loaded once and counted once more for each caller; its
+// module handle, or 0.
+static uint32_t LoadOnlineModule(const std::string& path) {
+  uint32_t hmodule = 0;
+  if (!path.empty()) {
+    if (auto module = kernel_state()->GetModule(path)) {
+      hmodule = module->hmodule_ptr();
+    } else if (auto user_module = kernel_state()->LoadUserModule(path)) {
+      if (XSUCCEEDED(kernel_state()->FinishLoadingUserModule(user_module))) {
+        // Kept loaded until the dashboard unloads it (XexUnloadImage).
+        hmodule = user_module.release()->hmodule_ptr();
+      }
+    }
+  }
+  if (hmodule) {
+    auto ldr_data =
+        kernel_memory()->TranslateVirtual<X_LDR_DATA_TABLE_ENTRY*>(hmodule);
+    ldr_data->load_count++;
+  }
+  return hmodule;
+}
+
 // 0x817F6980 XdfLoadXex(name, overlapped, unknown, flags, unknown, hmodule):
 // one of the dashboard's online modules (Dash.Social.lex ...) loaded for it.
 // On a console Xdf finds it in the System Auxiliary partition's online
@@ -336,21 +368,8 @@ dword_result_t XdfLoadXex_entry(lpstring_t name, dword_t overlapped_ptr,
   const std::string module_name(
       xe::utf8::find_name_from_guest_path(name.value()));
   const std::string path = b360::OnlineModulePath(module_name);
-  uint32_t hmodule = 0;
-  if (!path.empty()) {
-    if (auto module = kernel_state()->GetModule(path)) {
-      hmodule = module->hmodule_ptr();
-    } else if (auto user_module = kernel_state()->LoadUserModule(path)) {
-      if (XSUCCEEDED(kernel_state()->FinishLoadingUserModule(user_module))) {
-        // Kept loaded until the dashboard unloads it (XexUnloadImage).
-        hmodule = user_module.release()->hmodule_ptr();
-      }
-    }
-  }
+  const uint32_t hmodule = LoadOnlineModule(path);
   if (hmodule) {
-    auto ldr_data =
-        kernel_memory()->TranslateVirtual<X_LDR_DATA_TABLE_ENTRY*>(hmodule);
-    ldr_data->load_count++;
     *hmodule_ptr = hmodule;
     XELOGI("Basically360: XdfLoadXex({}) - {} (flags {:X})", name.value(), path,
            uint32_t(flags));
@@ -366,6 +385,56 @@ dword_result_t XdfLoadXex_entry(lpstring_t name, dword_t overlapped_ptr,
   return 0x8000000A;  // E_PENDING
 }
 DECLARE_XAM_EXPORT1(XdfLoadXex, kNone, kImplemented);
+
+// XdfLoadXexFromCache(name, flags, unknown, hmodule): an online module that's
+// already on the console, loaded at once (no download). The 17559 dashboard
+// loads its Kinect library, dashnui.xex, this way at start; without it the
+// Kinect cursor and hand managers are never made, and screens that use them
+// (the search app's) crash on the missing one. From the online folder too.
+dword_result_t XdfLoadXexFromCache_entry(lpstring_t name, dword_t flags,
+                                         dword_t unknown,
+                                         lpdword_t hmodule_ptr) {
+  if (!name || !hmodule_ptr) {
+    return 0x80070057;  // E_INVALIDARG
+  }
+  *hmodule_ptr = 0;
+  const std::string module_name(
+      xe::utf8::find_name_from_guest_path(name.value()));
+  const std::string path = b360::OnlineModulePath(module_name);
+  const uint32_t hmodule = LoadOnlineModule(path);
+  if (!hmodule) {
+    XELOGW("Basically360: XdfLoadXexFromCache({}) - {}", name.value(),
+           path.empty() ? "not in the online folder" : "didn't load");
+    return 0x80070002;  // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)
+  }
+  *hmodule_ptr = hmodule;
+  XELOGI("Basically360: XdfLoadXexFromCache({}) - {}", name.value(), path);
+  return 0;
+}
+DECLARE_XAM_EXPORT1(XdfLoadXexFromCache, kNone, kImplemented);
+
+// XamVerifyXSignerSignature(buffer, size, payload_offset_ptr, kind, ?, ?):
+// checks Microsoft's signature on a file fetched from Xbox LIVE
+// (Dash.Search.xex checks its searchsettings.xml with it) and gives where the
+// file's own bytes start after the signature. The pretend Xbox LIVE's files are
+// the user's own and carry no signature: they're taken as they are, from their
+// first byte (with no signature at all the search app would only take a file
+// fetched over https://).
+dword_result_t XamVerifyXSignerSignature_entry(lpvoid_t buffer, dword_t size,
+                                               lpdword_t payload_offset_ptr,
+                                               dword_t kind, dword_t unknown1,
+                                               dword_t unknown2) {
+  if (!buffer || !payload_offset_ptr) {
+    return 0x80070057;  // E_INVALIDARG
+  }
+  *payload_offset_ptr = 0;
+  XELOGI(
+      "Basically360: XamVerifyXSignerSignature({} bytes, kind {}) - taken "
+      "as it is",
+      uint32_t(size), uint32_t(kind));
+  return 0;  // S_OK
+}
+DECLARE_XAM_EXPORT1(XamVerifyXSignerSignature, kNone, kImplemented);
 
 // 0x817F5898 XdfCancelRequest(overlapped, ...): requests here are finished
 // at once, so there's never one to cancel.

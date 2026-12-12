@@ -241,6 +241,9 @@ class KernelState {
 
   object_ref<XThread> LaunchModule(object_ref<UserModule> module);
   object_ref<UserModule> GetExecutableModule();
+  // The user module whose image holds a guest address (none if no module's
+  // does).
+  object_ref<UserModule> GetUserModuleByAddress(uint32_t address);
   void SetExecutableModule(object_ref<UserModule> module);
   object_ref<UserModule> LoadUserModule(const std::string_view name,
                                         bool call_entry = true);

@@ -17,6 +17,7 @@
 #include "xenia/base/string.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/b360_bridge.h"
+#include "xenia/kernel/xam/b360_live_web.h"
 #include "xenia/kernel/xam/lan_live.h"
 #include "xenia/kernel/xenumerator.h"
 
@@ -56,6 +57,39 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
       XELOGD("XLiveBaseUnk50094, unimplemented");
       return X_E_FAIL;
     }
+    // Basically360: Xbox LIVE web service calls (the 17559 search app,
+    // Home's Bing tile), answered from the pretend web host's folder
+    // (b360_live_web.cc has the layouts).
+    case 0x00058072:
+      if (b360web::Enabled()) {
+        return b360web::WebServiceSize(buffer_ptr, buffer_length);
+      }
+      break;
+    case 0x0005806A:
+      if (b360web::Enabled()) {
+        return b360web::WebServiceCall(buffer_ptr, buffer_length);
+      }
+      break;
+    case 0x0005806B:
+      if (b360web::Enabled()) {
+        return b360web::WebServiceStart(buffer_ptr, buffer_length);
+      }
+      break;
+    case 0x0005806D:
+      if (b360web::Enabled()) {
+        return b360web::WebServiceResponse(buffer_ptr, buffer_length);
+      }
+      break;
+    case 0x0005806E:
+      if (b360web::Enabled()) {
+        return b360web::WebServiceRead(buffer_ptr, buffer_length);
+      }
+      break;
+    case 0x0005806F:
+      if (b360web::Enabled()) {
+        return b360web::WebServiceClose(buffer_ptr, buffer_length);
+      }
+      break;
     case 0x00058003: {
       /* Notes:
          - Called on startup of dashboard (netplay build)

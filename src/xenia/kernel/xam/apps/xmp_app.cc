@@ -751,6 +751,35 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       // Until valid source information provided
       return X_E_FAIL;  // X_E_SUCCESS
     }
+    case 0x0007001C: {
+      // Basically360: opens a media object enumerator that the caller made
+      // with XamCreateEnumeratorHandle(open 0x7001D, close 0x7001E). The
+      // Kinect dashboard sends it on opening a media source (Music Library >
+      // Hard Drive): 8 dwords, the last the enumerator's private block. The
+      // enumerator is Xenia's own and starts with no items, so the library
+      // lists nothing rather than failing to open.
+      if (buffer_length >= 0x20) {
+        const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
+        XELOGD(
+            "XMP 7001C media object enumerator({:08X}, {:08X}, {:08X}, "
+            "{:08X}, {:08X}, {:08X}, {:08X}, {:08X}), no items",
+            uint32_t(args[0]), uint32_t(args[1]), uint32_t(args[2]),
+            uint32_t(args[3]), uint32_t(args[4]), uint32_t(args[5]),
+            uint32_t(args[6]), uint32_t(args[7]));
+      }
+      return X_E_SUCCESS;
+    }
+    case 0x0007004A: {
+      // Basically360: sent (async, no overlapped) by the Kinect dashboard on
+      // picking a category of a media source (Albums, Songs, ...): {xmp
+      // client, value}. Nothing to do while sources hold no media.
+      if (buffer_length >= 8) {
+        const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
+        XELOGD("XMP 7004A({:08X}, {:08X})", uint32_t(args[0]),
+               uint32_t(args[1]));
+      }
+      return X_E_SUCCESS;
+    }
     case 0x00070053: {
       // Called on the blades dashboard Version 4532-5787 after clicking on the
       // picture or video library. It only receives buffer

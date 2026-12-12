@@ -44,6 +44,16 @@ uint32_t PatchDashSection(const std::string& name, uint32_t address,
 // path returns false.
 bool CheckDashSwitch(std::string_view guest_path);
 
+// A module xam asked to load (XexLoadExecutable). While the dashboard runs,
+// the console's own xam starts the dashboard again by loading
+// \SystemRoot\dash.xex (Guide > Xbox Home > Yes). Xenia can't load a second
+// dash.xex over the running one (the new image's code crashed reading memory
+// that isn't there), so that starts Xenia again on the dash.xex it runs now,
+// faded over like a dashboard switch, and returns true (doesn't return if the
+// new Xenia took over). Anything else, or if Xenia couldn't start again,
+// returns false.
+bool CheckDashReload(std::string_view module_path);
+
 // Called as each module finishes loading. For a Kinect (13604) or Metro
 // (17502) dash.xex with a patched consoles package set up, changes its code in
 // memory (its file is never changed): System Settings greys out Initial Setup

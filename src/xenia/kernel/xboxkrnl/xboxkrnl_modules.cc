@@ -206,6 +206,11 @@ dword_result_t XexLoadExecutable_entry(lpstring_t module_name,
                                        dword_t module_flags,
                                        dword_t min_version,
                                        lpdword_t hmodule_ptr) {
+  // Basically360: xam starting the dashboard again (Xbox Home) - Xenia starts
+  // again on it instead of loading a second dash.xex in this one.
+  if (module_name && xam::b360::CheckDashReload(module_name.value())) {
+    return X_STATUS_UNSUCCESSFUL;
+  }
   return XexLoadImage_entry(module_name, module_flags, min_version,
                             hmodule_ptr);
 }

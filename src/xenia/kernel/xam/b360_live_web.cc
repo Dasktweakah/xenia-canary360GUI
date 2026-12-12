@@ -502,8 +502,10 @@ void Serve(Handle& r) {
   }
   std::filesystem::path file = Root() / rel;
   std::error_code ec;
+  std::string keyword_feed;
   if (!bad && std::filesystem::is_directory(file, ec) && !query.empty() &&
-      ComposeKeywordSearch(file, query, &r.body)) {
+      ComposeKeywordSearch(file, query, &keyword_feed)) {
+    r.body.assign(keyword_feed.begin(), keyword_feed.end());
     r.read_pos = 0;
     r.status = 200;
     r.content_type = "text/xml";

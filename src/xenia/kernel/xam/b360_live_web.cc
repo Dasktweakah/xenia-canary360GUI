@@ -9,6 +9,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdlib>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -358,6 +359,120 @@ std::filesystem::path PickQueryFile(const std::filesystem::path& dir,
   return best;
 }
 
+// A Store query with a keyword (the Search tile's list, xam_info.cc: what was
+// typed on the keyboard, "keyword=..." in the catalog query): answered from
+// the folder's "search.xml" - every listed game and app in one feed, which
+// Basically360 writes - keeping the entries whose title has the keyword (any
+// case) and whose productType is one the query asks for, a page at a time.
+bool ComposeKeywordSearch(const std::filesystem::path& dir,
+                          const std::string& query, std::string* out) {
+  auto params = QueryParams(query);
+  auto kw = params.find("keyword");
+  if (kw == params.end() || kw->second.empty()) {
+    return false;
+  }
+  std::error_code ec;
+  const auto index = dir / "search.xml";
+  if (!std::filesystem::is_regular_file(index, ec)) {
+    return false;
+  }
+  std::ifstream in(index, std::ios::binary);
+  std::string feed((std::istreambuf_iterator<char>(in)),
+                   std::istreambuf_iterator<char>());
+  const size_t first = feed.find("<a:entry");
+  const size_t end = feed.rfind("</a:feed>");
+  if (first == std::string::npos || end == std::string::npos || end < first) {
+    return false;
+  }
+  std::vector<std::string> types;
+  if (auto t = params.find("producttypes"); t != params.end()) {
+    size_t start = 0;
+    while (start <= t->second.size()) {
+      size_t dot = t->second.find('.', start);
+      if (dot == std::string::npos) {
+        dot = t->second.size();
+      }
+      if (dot > start) {
+        types.push_back(t->second.substr(start, dot - start));
+      }
+      start = dot + 1;
+    }
+  }
+  const std::string want = Lower(kw->second);
+  std::vector<std::string> hits;
+  size_t at = first;
+  while (at < end) {
+    size_t close = feed.find("</a:entry>", at);
+    if (close == std::string::npos) {
+      break;
+    }
+    close += 10;
+    std::string entry = feed.substr(at, close - at);
+    at = feed.find("<a:entry", close);
+    if (at == std::string::npos) {
+      at = end;
+    }
+    const size_t t0 = entry.find("<a:title>");
+    const size_t t1 = entry.find("</a:title>");
+    if (t0 == std::string::npos || t1 == std::string::npos || t1 < t0) {
+      continue;
+    }
+    if (Lower(entry.substr(t0 + 9, t1 - t0 - 9)).find(want) ==
+        std::string::npos) {
+      continue;
+    }
+    if (!types.empty()) {
+      const size_t p0 = entry.find("<productType>");
+      const size_t p1 = entry.find("</productType>");
+      if (p0 == std::string::npos || p1 == std::string::npos) {
+        continue;
+      }
+      const std::string type = entry.substr(p0 + 13, p1 - p0 - 13);
+      if (std::find(types.begin(), types.end(), type) == types.end()) {
+        continue;
+      }
+    }
+    hits.push_back(std::move(entry));
+  }
+  size_t page = 1, size = 100;
+  if (auto p = params.find("pagenum"); p != params.end()) {
+    page = std::max<size_t>(1, std::strtoul(p->second.c_str(), nullptr, 10));
+  }
+  if (auto p = params.find("pagesize"); p != params.end()) {
+    size = std::max<size_t>(1, std::strtoul(p->second.c_str(), nullptr, 10));
+  }
+  const size_t from = std::min(hits.size(), (page - 1) * size);
+  const size_t to = std::min(hits.size(), from + size);
+  // The feed's head with this answer's counts.
+  std::string head = feed.substr(0, first);
+  auto set = [&head](const std::string& tag, size_t n) {
+    const size_t a = head.find("<" + tag + ">");
+    const size_t b = head.find("</" + tag + ">");
+    if (a != std::string::npos && b != std::string::npos && b > a) {
+      head.replace(a + tag.size() + 2, b - a - tag.size() - 2,
+                   std::to_string(n));
+    }
+  };
+  set("totalItems", hits.size());
+  set("numItems", to - from);
+  *out = head;
+  for (size_t i = from; i < to; i++) {
+    std::string e = hits[i];
+    const size_t n0 = e.find("itemNum=\"");
+    if (n0 != std::string::npos) {
+      const size_t n1 = e.find('"', n0 + 9);
+      if (n1 != std::string::npos) {
+        e.replace(n0 + 9, n1 - n0 - 9, std::to_string(i - from + 1));
+      }
+    }
+    *out += e;
+  }
+  *out += "</a:feed>";
+  XELOGI("Basically360 web: keyword \"{}\" - {} matched, page {} ({} items)",
+         kw->second, hits.size(), page, to - from);
+  return true;
+}
+
 // Fills in a request's response from the web folder.
 void Serve(Handle& r) {
   std::string path = r.object;
@@ -387,6 +502,19 @@ void Serve(Handle& r) {
   }
   std::filesystem::path file = Root() / rel;
   std::error_code ec;
+  if (!bad && std::filesystem::is_directory(file, ec) && !query.empty() &&
+      ComposeKeywordSearch(file, query, &r.body)) {
+    r.read_pos = 0;
+    r.status = 200;
+    r.content_type = "text/xml";
+    XELOGI("Basically360 web: {} http://{}{} -> 200 ({} bytes) [{}]", r.verb,
+           r.host, r.object, r.body.size(),
+           xe::path_to_utf8(file / "search.xml"));
+    if (r.verb == "HEAD") {
+      r.body.clear();
+    }
+    return;
+  }
   if (!bad && std::filesystem::is_directory(file, ec)) {
     std::filesystem::path picked;
     if (!query.empty()) {

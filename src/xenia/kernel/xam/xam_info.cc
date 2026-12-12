@@ -7,8 +7,10 @@
  ******************************************************************************
  */
 
+#include <algorithm>
 #include <map>
 #include <optional>
+#include <thread>
 
 #include "xenia/base/clock.h"
 #include "xenia/base/cvar.h"
@@ -19,6 +21,7 @@
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_bridge.h"
 #include "xenia/kernel/xam/b360_live_web.h"
 #include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xam/b360_relaunch.h"
@@ -62,6 +65,7 @@ DECLARE_bool(xnet_online);
 DECLARE_bool(b360_local_live);
 DECLARE_string(b360_return_to);
 DECLARE_bool(b360_dash_resident);
+DECLARE_bool(headless);
 
 namespace xe {
 namespace kernel {
@@ -1389,6 +1393,74 @@ std::string DashUri(std::string uri) {
   }
   return uri;
 }
+
+// Hands a dashboard page to the running dashboard: the launch data it reads
+// ({0, 0xC, user, uri (0x3F0)}, the URI without "dash:") and notification
+// 0x80040021 (user << 16 | 0xC).
+void SendToDash(uint32_t user, const std::string& to) {
+  const std::string page = to.substr(5);
+  std::vector<uint8_t> data(0x3FC, 0);
+  xe::store_and_swap<uint32_t>(data.data() + 4, 0xC);
+  xe::store_and_swap<uint32_t>(data.data() + 8, user);
+  std::memcpy(data.data() + 0xC, page.data(),
+              std::min<size_t>(page.size(), 0x3EF));
+  auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
+  xam->loader_data().launch_data = std::move(data);
+  kernel_state()->BroadcastNotification(0x80040021,
+                                        ((user & 0xFFFF) << 16) | 0xC);
+}
+
+// Search with Basically360 running and without the console's search app
+// (Dash.Search.xex, which the console downloaded from Live when first used -
+// Dash.Search.lex is only Home's Bing tile, whose A opens that app): its
+// keyboard asks what to look for, then the Store module lists the games and
+// apps whose title has it (gamesmp with Keyword=..., which the Store sends on
+// as keyword=...; b360_live_web.cc answers it from the listings).
+bool SearchWithKeyboard(uint32_t user) {
+  if (cvars::headless || !b360::Available() || !DashUriOnline() ||
+      !b360::OnlineModulePath("dash.search.xex").empty()) {
+    return false;
+  }
+  std::thread([user]() {
+    std::string reply;
+    if (!b360::Ask(
+            {"KEYBOARD", "Search", "Search for games and apps", "", "60", "0"},
+            &reply) ||
+        reply.size() < 2 || reply[0] != '1') {
+      XELOGI("Basically360: search - nothing typed");
+      return;
+    }
+    std::string text;
+    for (char c : reply.substr(1)) {
+      // (the URI's own separators can't be in a value)
+      if (c != ';' && c != '=' && c != '[' && c != ']' && c != '|' &&
+          static_cast<unsigned char>(c) >= 0x20) {
+        text += c;
+      }
+    }
+    while (!text.empty() && text.back() == ' ') {
+      text.pop_back();
+    }
+    while (!text.empty() && text.front() == ' ') {
+      text.erase(text.begin());
+    }
+    if (text.empty()) {
+      return;
+    }
+    const std::string uri = DashUri(
+        "gamesmp:_SlotType=Robo;_SceneType=MarketplaceSlot;"
+        "_MethodName=FindGames;_RootTitle=" +
+        text + ";Keyword=" + text +
+        ";MediaTypes=[1,21,23,61];OrderBy=1;OrderDirection=1;DetailView=3;"
+        "ImageFormats=4;ImageSizes=23;OfferFilterLevel=2");
+    XELOGI("Basically360: search \"{}\" -> \"{}\"", text, uri);
+    if (uri.rfind("dash:", 0) == 0 &&
+        kernel_state()->title_id() == kDashboardID) {
+      SendToDash(user, uri);
+    }
+  }).detach();
+  return true;
+}
 }  // namespace
 
 dword_result_t XamLaunchURI_entry(dword_t user_index, lpstring_t uri_ptr,
@@ -1397,6 +1469,20 @@ dword_result_t XamLaunchURI_entry(dword_t user_index, lpstring_t uri_ptr,
   const std::string uri = uri_ptr ? uri_ptr.value() : std::string();
   if (uri.empty() || uri.size() >= 0x3F0) {
     return X_E_INVALIDARG;
+  }
+  if (uri.size() >= 7 && xe::utf8::equal_case(uri.substr(0, 7), "search:") &&
+      kernel_state()->title_id() == kDashboardID &&
+      SearchWithKeyboard(user_index.value())) {
+    XELOGI(
+        "XamLaunchURI(user {}, \"{}\", flags {:08X}) -> Basically360's "
+        "keyboard, then the Store's list",
+        user_index.value(), uri, flags.value());
+    if (overlapped_ptr) {
+      kernel_state()->CompleteOverlappedImmediate(overlapped_ptr,
+                                                  X_ERROR_SUCCESS);
+      return X_E_PENDING;
+    }
+    return X_ERROR_SUCCESS;
   }
   const std::string to = DashUri(uri);
   const bool to_dash = to.rfind("dash:", 0) == 0;
@@ -1407,19 +1493,7 @@ dword_result_t XamLaunchURI_entry(dword_t user_index, lpstring_t uri_ptr,
     return X_E_FAIL;
   }
 
-  // The launch data the dashboard reads: {0, 0xC, user, uri (0x3F0)}, the
-  // URI without "dash:".
-  const std::string page = to.substr(5);
-  std::vector<uint8_t> data(0x3FC, 0);
-  xe::store_and_swap<uint32_t>(data.data() + 4, 0xC);
-  xe::store_and_swap<uint32_t>(data.data() + 8, user_index.value());
-  std::memcpy(data.data() + 0xC, page.data(), page.size());
-  auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
-  xam->loader_data().launch_data = std::move(data);
-
-  const uint32_t user = user_index.value();
-  kernel_state()->BroadcastNotification(0x80040021,
-                                        ((user & 0xFFFF) << 16) | 0xC);
+  SendToDash(user_index.value(), to);
 
   if (overlapped_ptr) {
     kernel_state()->CompleteOverlappedImmediate(overlapped_ptr,

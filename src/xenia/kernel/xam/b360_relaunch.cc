@@ -15,6 +15,7 @@
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/mutex.h"
 #include "xenia/base/platform.h"
 #include "xenia/base/string.h"
 #include "xenia/config.h"
@@ -23,6 +24,8 @@
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/user_profile.h"
 #include "xenia/kernel/xam/xam_state.h"
+#include "xenia/kernel/xobject.h"
+#include "xenia/kernel/xthread.h"
 #include "xenia/xbox.h"
 
 #if XE_PLATFORM_WIN32
@@ -285,10 +288,24 @@ bool HandOffXenia(const std::string& target,
 
   HANDLE ready = CreateEventW(nullptr, TRUE, FALSE,
                               HandOffEventName(GetCurrentProcessId()).c_str());
-  // Quiet and still while the next one starts (the picture is black).
-  emulator->Pause();
   config::SaveConfig();
+  XELOGI(
+      "Basically360: waiting (up to a minute) for the next Xenia's window, "
+      "then closing");
   xe::FlushLog();
+
+  // The guest threads to hold still meanwhile, listed now: nothing that
+  // allocates or logs may run once they're suspended (one may be holding a
+  // lock that would then never be released). (Not Emulator::Pause: its GPU
+  // and audio fences wait on threads that may be waiting on this one.)
+  std::vector<object_ref<XThread>> threads;
+  {
+    auto lock = global_critical_region::AcquireDirect();
+    threads = kernel_state()->object_table()->GetObjectsByType<XThread>(
+        XObject::Type::Thread);
+  }
+  XThread* current_thread =
+      XThread::IsInThread() ? XThread::GetCurrentThread() : nullptr;
 
   wchar_t directory[MAX_PATH] = {};
   GetCurrentDirectoryW(MAX_PATH, directory);
@@ -301,48 +318,61 @@ bool HandOffXenia(const std::string& target,
     if (ready) {
       CloseHandle(ready);
     }
-    emulator->Resume();
     return false;
   }
   CloseHandle(process_info.hThread);
   // Its window may take the front from this one.
   AllowSetForegroundWindow(process_info.dwProcessId);
 
+  // Still and quiet while the next one starts (the picture is black): the
+  // dashboard's threads stop, so it stops drawing and sending sound.
+  std::vector<XThread*> suspended;
+  suspended.reserve(threads.size());
+  for (auto& thread : threads) {
+    if (thread.get() == current_thread || !thread->can_debugger_suspend() ||
+        !thread->is_running()) {
+      continue;
+    }
+    if (thread->thread()->Suspend(nullptr)) {
+      suspended.push_back(thread.get());
+    }
+  }
+
   DWORD wait = WAIT_TIMEOUT;
   if (ready) {
     HANDLE handles[2] = {ready, process_info.hProcess};
     wait = WaitForMultipleObjects(2, handles, FALSE, 60000);
-    CloseHandle(ready);
   } else {
     // (No event: just give it a few seconds, unless it closes.)
     wait = WaitForSingleObject(process_info.hProcess, 5000) == WAIT_OBJECT_0
                ? WAIT_OBJECT_0 + 1
                : WAIT_TIMEOUT;
   }
-  if (wait == WAIT_OBJECT_0 + 1) {
-    DWORD exit_code = 0;
-    GetExitCodeProcess(process_info.hProcess, &exit_code);
-    CloseHandle(process_info.hProcess);
-    XELOGE(
-        "Basically360: the next Xenia closed ({:08X}) before taking over - "
-        "staying on this dashboard",
-        exit_code);
-    emulator->Resume();
-    return false;
+  if (wait != WAIT_OBJECT_0 + 1) {
+    // Taken over (or a minute gone with the next one still running): this
+    // one goes - nothing more here (no log: the threads are still held).
+    if (wait == WAIT_OBJECT_0) {
+      // A moment for its black frame to reach the screen.
+      Sleep(150);
+    }
+    TerminateProcess(GetCurrentProcess(), 0);
+    return true;
   }
+  // The next one closed before taking over: this one goes on.
+  for (XThread* thread : suspended) {
+    thread->thread()->Resume();
+  }
+  DWORD exit_code = 0;
+  GetExitCodeProcess(process_info.hProcess, &exit_code);
   CloseHandle(process_info.hProcess);
-  if (wait == WAIT_OBJECT_0) {
-    XELOGI("Basically360: the next Xenia's window is up - closing this one");
-    // A moment for its black frame to reach the screen.
-    Sleep(150);
-  } else {
-    XELOGW(
-        "Basically360: the next Xenia didn't say its window was up within a "
-        "minute - closing this one anyway");
+  if (ready) {
+    CloseHandle(ready);
   }
-  xe::FlushLog();
-  TerminateProcess(GetCurrentProcess(), 0);
-  return true;
+  XELOGE(
+      "Basically360: the next Xenia closed ({:08X}) before taking over - "
+      "staying on this dashboard",
+      exit_code);
+  return false;
 }
 
 void SignalHandOff(uint32_t from_pid) {

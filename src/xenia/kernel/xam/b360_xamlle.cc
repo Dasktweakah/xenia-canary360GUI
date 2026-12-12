@@ -268,6 +268,7 @@ void ApplyPatches() {
 // dead body (past its first 16 bytes) of another routine Xenia's code
 // replaces, so it's inside xam's image. Built before anything is replaced.
 uint32_t enumerate_fallback_ = 0;
+bool console_avatars_ = false;
 uint32_t message_box_ = 0;
 uint32_t message_box_ex_ = 0;
 uint32_t xmsg_fallback_ = 0;
@@ -884,6 +885,16 @@ uint32_t XamLleTitleImport(uint16_t ordinal, uint32_t title_id) {
     for (auto f : forward_dash) {
       listed |= f == ordinal;
     }
+    // The dashboard's avatar calls (XamAvatarInitialize/Shutdown,
+    // GetManifest..., GetAssets(ResultSize), GenerateMipMaps, LoadAnimation,
+    // GetMetadataRandom, ManifestGetBodyType) when the asset pack is there.
+    static const uint16_t kAvatar[] = {0x5DC, 0x5DD, 0x5DE, 0x5DF, 0x5E0,
+                                       0x5E1, 0x5E2, 0x5E7, 0x5EB, 0x5F1};
+    if (console_avatars_) {
+      for (auto a : kAvatar) {
+        listed |= a == ordinal;
+      }
+    }
   }
   if (!listed) {
     return 0;
@@ -1085,6 +1096,61 @@ void StartUiWatch() {
 }
 }  // namespace
 
+void XamLleUseConsoleAvatars() { console_avatars_ = true; }
+
+namespace {
+// xam 17559's avatar app finds its pack (AvatarAssetPack.toc) by asking its
+// system-file service, which knows the files of the System Extended partition
+// through the "file system extension" devices xam layers over it at start -
+// kernel file-system controls Xenia doesn't have. Xenia mounts the pack itself
+// (AvatarAssetPack:), so the two steps are passed: the lookup (8196B8EC, a call
+// to 816E8D40) and the mount of the package found (8196B754, a call to
+// 816EFD80) answer 0, success. And the name the app reads the pack by ("%s:\%s"
+// with the pointer at 81B4AF68, "AvatarAssetPack") is set by one of xam's C++
+// static initializers (81A70E60), which run in its DllMain - not run here.
+void ApplyAvatarPatches() {
+  if (!console_avatars_) {
+    return;
+  }
+  auto memory = kernel_state()->memory();
+  struct Patch {
+    uint32_t address, expected, word;
+  };
+  static const Patch kPatches[] = {
+      {0x8196B8EC, 0x4BD7D455, 0x38600000},  // bl 816E8D40 -> li r3, 0
+      {0x8196B754, 0x4BD8462D, 0x38600000},  // bl 816EFD80 -> li r3, 0
+  };
+  for (const auto& patch : kPatches) {
+    auto p = memory->TranslateVirtual<uint8_t*>(patch.address);
+    if (xe::load_and_swap<uint32_t>(p) != patch.expected) {
+      XELOGW(
+          "Basically360 xam: not the 17559 xam the avatar patches are for - "
+          "the console's avatars are off");
+      console_avatars_ = false;
+      return;
+    }
+  }
+  for (const auto& patch : kPatches) {
+    if (auto heap = memory->LookupHeap(patch.address)) {
+      const uint32_t page = heap->page_size();
+      heap->Protect(patch.address & ~(page - 1), page,
+                    kMemoryProtectRead | kMemoryProtectWrite);
+    }
+    xe::store_and_swap<uint32_t>(
+        memory->TranslateVirtual<uint8_t*>(patch.address), patch.word);
+  }
+  // 81A70E60: lwz r11, [81A97478] ("\System??\AvatarAssetPack"); addi 10;
+  // stw r11, [81B4AF68] - done here, as it would have done.
+  const uint32_t name = xe::load_and_swap<uint32_t>(
+      memory->TranslateVirtual<uint8_t*>(0x81A97478));
+  xe::store_and_swap<uint32_t>(memory->TranslateVirtual<uint8_t*>(0x81B4AF68),
+                               name + 10);
+  XELOGI(
+      "Basically360 xam: the dashboard's avatars go to the console's own "
+      "avatar app, with the pack at AvatarAssetPack:");
+}
+}  // namespace
+
 bool StartXamLle() {
   static std::atomic<bool> started{false};
   if (!cvars::b360_xam_lle || started.exchange(true)) {
@@ -1114,6 +1180,7 @@ bool StartXamLle() {
   }
 
   ApplyPatches();
+  ApplyAvatarPatches();
 
   if (!cvars::b360_xam_lle_calls.empty()) {
     auto done = std::make_shared<std::atomic<bool>>(false);

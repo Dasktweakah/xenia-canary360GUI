@@ -8,11 +8,15 @@
  */
 
 #include <cwctype>
+#include <mutex>
+#include <unordered_map>
+#include <vector>
 
 #include "xenia/kernel/xboxkrnl/xboxkrnl_rtl.h"
 
 #include "xenia/base/atomic.h"
 #include "xenia/base/pe_image.h"
+#include "xenia/cpu/lzx.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
@@ -856,6 +860,84 @@ void RtlGetStackLimits_entry(lpdword_t out_end, lpdword_t out_base,
   *out_end = stack_end;
 }
 DECLARE_XBOXKRNL_EXPORT1(RtlGetStackLimits, kNone, kImplemented);
+
+// LDI ("LZX decompression interface"): the console's own avatar app
+// (avatarcore in xam) unpacks each chunk of the avatar asset pack with these.
+// Every chunk is an independent LZX block, so each call decodes from a fresh
+// state; the handle only remembers the window size.
+static std::mutex ldi_mutex_;
+static std::unordered_map<uint32_t, uint32_t> ldi_windows_;
+static uint32_t ldi_next_handle_ = 0x4C440001;
+
+dword_result_t LDICreateDecompression_entry(lpdword_t data_block_max,
+                                            lpdword_t config, dword_t alloc,
+                                            dword_t free_fn, lpvoid_t work,
+                                            lpdword_t src_buffer_min,
+                                            lpdword_t handle_out) {
+  uint32_t window = config ? uint32_t(config[0]) : 0x8000u;
+  if (window < 0x8000 || window > 0x200000 || (window & (window - 1))) {
+    window = 0x8000;
+  }
+  if (data_block_max && *data_block_max < 0x8000) {
+    *data_block_max = 0x8000;
+  }
+  if (src_buffer_min && *src_buffer_min < 0x9800) {
+    *src_buffer_min = 0x9800;
+  }
+  if (!handle_out) {
+    return 1;
+  }
+  std::lock_guard<std::mutex> lock(ldi_mutex_);
+  uint32_t handle = ldi_next_handle_++;
+  ldi_windows_[handle] = window;
+  *handle_out = handle;
+  return 0;
+}
+DECLARE_XBOXKRNL_EXPORT1(LDICreateDecompression, kMemory, kImplemented);
+
+dword_result_t LDIDecompress_entry(dword_t handle, lpvoid_t src,
+                                   dword_t src_len, lpvoid_t dst,
+                                   lpdword_t dst_len) {
+  uint32_t window;
+  {
+    std::lock_guard<std::mutex> lock(ldi_mutex_);
+    auto it = ldi_windows_.find(handle);
+    if (it == ldi_windows_.end()) {
+      return 1;
+    }
+    window = it->second;
+  }
+  if (!src || !dst || !dst_len || !src_len) {
+    return 1;
+  }
+  uint32_t out_len = *dst_len;
+  // The avatar app decodes in place (compressed bytes sit later in the same
+  // buffer), so read from a copy.
+  std::vector<uint8_t> in(src.as<uint8_t*>(), src.as<uint8_t*>() + src_len);
+  int result = lzx_decompress(in.data(), in.size(), dst.as<uint8_t*>(), out_len,
+                              window, nullptr, 0);
+  if (result) {
+    XELOGW("LDIDecompress: {} bytes -> {} failed ({})", uint32_t(src_len),
+           out_len, result);
+    return 1;
+  }
+  *dst_len = out_len;
+  return 0;
+}
+DECLARE_XBOXKRNL_EXPORT1(LDIDecompress, kMemory, kImplemented);
+
+dword_result_t LDIResetDecompression_entry(dword_t handle) {
+  std::lock_guard<std::mutex> lock(ldi_mutex_);
+  return ldi_windows_.count(handle) ? 0 : 1;
+}
+DECLARE_XBOXKRNL_EXPORT1(LDIResetDecompression, kMemory, kImplemented);
+
+dword_result_t LDIDestroyDecompression_entry(dword_t handle) {
+  std::lock_guard<std::mutex> lock(ldi_mutex_);
+  ldi_windows_.erase(handle);
+  return 0;
+}
+DECLARE_XBOXKRNL_EXPORT1(LDIDestroyDecompression, kMemory, kImplemented);
 
 }  // namespace xboxkrnl
 }  // namespace kernel

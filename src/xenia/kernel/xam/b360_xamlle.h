@@ -100,6 +100,10 @@ uint32_t XamLleXMsgFallback();
 // Whether the caller is one of the console's system apps (hud.xex...), not
 // xam.xex itself - by its return address.
 bool XamLleCallerIsSysApp();
+// The avatar asset pack is mounted as AvatarAssetPack: (b360_online.cc,
+// MountSysExt): the dashboard's avatar calls go to the console's own xam,
+// whose built-in avatar app (avatarcore, app F2) reads the pack from there.
+void XamLleUseConsoleAvatars();
 bool XamLleTestKeystroke(uint16_t* virtual_key, uint16_t* flags);
 uint16_t XamLleTestButtons();
 

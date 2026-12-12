@@ -660,6 +660,41 @@ dword_result_t ObCreateObject_entry(
 }
 DECLARE_XBOXKRNL_EXPORT1(ObCreateObject, kNone, kImplemented);
 
+// The object a waiter should wait on for an Object Manager object: its type's
+// DefaultObject is either an offset into the object (a dispatcher header
+// embedded in it, e.g. xam's notification listeners keep a KEVENT at +0xC)
+// or a pointer to a shared waitable object. The console's xam waits on these
+// in its task scheduler; with the call missing, the scheduler's wait failed
+// every time and its timers and completions stopped.
+dword_result_t ObGetWaitableObject_entry(dword_t object_ptr) {
+  const uint32_t object = object_ptr;
+  if (!object || object < sizeof(X_OBJECT_HEADER)) {
+    return object;
+  }
+  auto memory = kernel_memory();
+  const uint32_t header_ptr = object - uint32_t(sizeof(X_OBJECT_HEADER));
+  if (memory->QueryRangeAccess(header_ptr, sizeof(X_OBJECT_HEADER)) ==
+      memory::PageAccess::kNoAccess) {
+    return object;
+  }
+  auto header = memory->TranslateVirtual<X_OBJECT_HEADER*>(header_ptr);
+  const uint32_t type_ptr = header->object_type_ptr;
+  if (!type_ptr || memory->QueryRangeAccess(type_ptr, sizeof(X_OBJECT_TYPE)) ==
+                       memory::PageAccess::kNoAccess) {
+    return object;
+  }
+  auto type = memory->TranslateVirtual<X_OBJECT_TYPE*>(type_ptr);
+  const uint32_t default_object = type->unknown_size_or_object_;
+  if (!default_object) {
+    return object;
+  }
+  if (int32_t(default_object) >= 0) {
+    return object + default_object;
+  }
+  return default_object;
+}
+DECLARE_XBOXKRNL_EXPORT1(ObGetWaitableObject, kNone, kImplemented);
+
 }  // namespace xboxkrnl
 }  // namespace kernel
 }  // namespace xe

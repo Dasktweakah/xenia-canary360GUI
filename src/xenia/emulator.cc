@@ -43,6 +43,7 @@
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/xam/achievement_manager.h"
+#include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xdbf/spa_info.h"
@@ -1643,6 +1644,7 @@ X_STATUS Emulator::CompleteLaunch(const std::filesystem::path& path,
 
   // Basically360: the console's own xam.xex (--b360_xam_lle) loaded before
   // the title, so the title's imports of its system screens can point at it.
+  kernel::xam::b360::MountSysExt();
   kernel::xam::b360::LoadXamLle();
 
   XELOGI("Loading module {}", module_path);

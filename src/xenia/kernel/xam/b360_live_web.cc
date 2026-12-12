@@ -1330,7 +1330,8 @@ std::string UrlEncode(const std::string& s) {
 }  // namespace
 
 uint32_t WebServiceSize(uint32_t buffer, uint32_t length) {
-  if (!buffer || length < 20) {
+  // (an in-process call: no length given)
+  if (!buffer) {
     return kWsFail;
   }
   auto* args = kernel_state()->memory()->TranslateVirtual<uint8_t*>(buffer);

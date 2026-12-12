@@ -174,16 +174,14 @@ std::optional<std::string> B360LiveHive(const std::string& name) {
   if (it != values.end()) {
     return it->second;
   }
-  // NXE / Kinect: where their online home page (homepage.xml) is. With no
-  // answer they show "Some Xbox LIVE content is temporarily unavailable"
-  // (8b010002) at every start. The pretend web host answers with the
-  // dashboard's own built-in page unless the folder has one.
-  if (b360web::DashHasHomepage()) {
-    if (name == "EpixUriRoot") {
-      return std::string("http://b360.live");
-    }
-    if (name == "EpixManifestUriPath") {
-      return std::string("/nxe-epix/$locale/");
+  // NXE / Kinect / Metro V1: where their online home page (homepage.xml,
+  // dashhome.xml) is. With no answer they show "Some Xbox LIVE content is
+  // temporarily unavailable" (8b010002) at every start. The pretend web host
+  // answers with the dashboard's own built-in page unless the folder has one
+  // (NXE/Kinect: <web root>\nxe-epix\<locale>, Metro V1: metro-v1-epix).
+  if (name == "EpixUriRoot" || name == "EpixManifestUriPath") {
+    if (const char* path = b360web::DashEpixManifestPath()) {
+      return std::string(name == "EpixUriRoot" ? "http://b360.live" : path);
     }
   }
   return std::nullopt;

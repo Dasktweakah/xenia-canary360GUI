@@ -31,9 +31,13 @@ bool Enabled();
 // the file names it.
 std::optional<std::string> HiveOverride(const std::string& name);
 
-// The running dashboard keeps a built-in Epix home page in a "homepage"
-// section (NXE 9199, Kinect 13604), which Serve answers homepage.xml with.
-bool DashHasHomepage();
+// The running dashboard keeps a built-in Epix home page that Serve answers
+// with: NXE 9199 / Kinect 13604 in a "homepage" section (emb_homepage.xml,
+// asked for as homepage.xml), Metro V1 (14699-15574) in its "epix" section
+// (emb_dashhome.xml, asked for as dashhome.xml). The EpixManifestUriPath to
+// give it (under EpixUriRoot http://b360.live), or nullptr if it has none
+// (Metro V2 17502+ asks EpixXMan* instead and has no emb_ page).
+const char* DashEpixManifestPath();
 
 // XHttp. Each returns true when it handled the call (result in *result, last
 // error already set); false lets the caller do its usual thing.

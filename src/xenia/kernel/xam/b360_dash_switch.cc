@@ -498,12 +498,17 @@ struct DashCode {
   uint32_t get_cursel;  // XuiListGetCurSel
   uint8_t this_reg;     // the scene, in the handler
   uint32_t press_none;  // li r3, 0 - "not handled" (the list's own NavPath)
+  uint8_t handled_reg;  // the handler's "handled" out pointer (stw rN, 0(it))
 };
 constexpr DashCode kDashCode[] = {
     {13604, 0x92263B70, 6, 0x92263B78, 0x92263A60, 0x922E1D60, 0x8, 8,
-     0x92A36E00, 0x92263D10, 0x92261150, 27, 0x92263EF8},
+     0x92A36E00, 0x92263D10, 0x92261150, 27, 0x92263EF8, 30},
     {17502, 0x92285558, 7, 0x92285560, 0x922E7EF8, 0x923094D0, 0xC, 9,
-     0x92AE1B00, 0x922856C8, 0x92337E68, 28, 0x922857CC},
+     0x92AE1B00, 0x922856C8, 0x92337E68, 28, 0x922857CC, 30},
+    // Metro V1 15574 (found by 17502's code patterns, 12 Dec): the same
+    // scene code, but its press handler keeps "handled" in r29.
+    {15574, 0x92272A50, 7, 0x92272A58, 0x922784B0, 0x92760E00, 0xC, 9,
+     0x92A78100, 0x92272BC8, 0x9226B618, 28, 0x92272D74, 29},
 };
 
 uint32_t Branch(uint32_t from, uint32_t to, bool link) {
@@ -585,13 +590,14 @@ void PatchDashCode(UserModule* module) {
     const uint32_t p = c.cave + 0x40;
     const uint32_t list_of_this =
         0x80600000u | (uint32_t(c.this_reg) << 16) | c.list_offset;
+    const uint32_t stw_handled = 0x91600000u | (uint32_t(c.handled_reg) << 16);
     const uint32_t press[] = {
         list_of_this,                             // 00 lwz r3, list(this)
         Branch(p + 0x04, c.get_count, true),      // 04 bl XuiListGetItemCount
         0x2C030000u | c.system_rows,              // 08 cmpwi r3, system_rows
         0x41820010u,                              // 0C beq 1C
         0x39600000u,                              // 10 li r11, 0
-        0x917E0000u,                              // 14 stw r11, 0(r30)
+        stw_handled,                              // 14 stw r11, 0(handled)
         Branch(p + 0x18, c.press_none, false),    // 18 b "not handled"
         list_of_this,                             // 1C lwz r3, list(this)
         0x38800000u,                              // 20 li r4, 0

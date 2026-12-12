@@ -367,6 +367,29 @@ dword_result_t XdfLoadXex_entry(lpstring_t name, dword_t overlapped_ptr,
 }
 DECLARE_XAM_EXPORT1(XdfLoadXex, kNone, kImplemented);
 
+// XamVerifyXSignerSignature(buffer, size, payload_offset_ptr, kind, ?, ?):
+// checks Microsoft's signature on a file fetched from Xbox LIVE
+// (Dash.Search.xex checks its searchsettings.xml with it) and gives where the
+// file's own bytes start after the signature. The pretend Xbox LIVE's files are
+// the user's own and carry no signature: they're taken as they are, from their
+// first byte (with no signature at all the search app would only take a file
+// fetched over https://).
+dword_result_t XamVerifyXSignerSignature_entry(lpvoid_t buffer, dword_t size,
+                                               lpdword_t payload_offset_ptr,
+                                               dword_t kind, dword_t unknown1,
+                                               dword_t unknown2) {
+  if (!buffer || !payload_offset_ptr) {
+    return 0x80070057;  // E_INVALIDARG
+  }
+  *payload_offset_ptr = 0;
+  XELOGI(
+      "Basically360: XamVerifyXSignerSignature({} bytes, kind {}) - taken "
+      "as it is",
+      uint32_t(size), uint32_t(kind));
+  return 0;  // S_OK
+}
+DECLARE_XAM_EXPORT1(XamVerifyXSignerSignature, kNone, kImplemented);
+
 // 0x817F5898 XdfCancelRequest(overlapped, ...): requests here are finished
 // at once, so there's never one to cancel.
 dword_result_t XdfCancelRequest_entry(dword_t overlapped_ptr, dword_t unknown) {

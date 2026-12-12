@@ -695,7 +695,7 @@ DECLARE_XAM_EXPORT2(NetDll_WSAGetOverlappedResult, kNetworking, kImplemented,
 
 // Basically360: the pretend Xbox LIVE servers. XNetLogonGetDnsString names
 // them (as an address, so no DNS lookup), and what a title sends there is
-// answered by sending it straight back to the sender's own socket (through
+// answered by sending an answer back to the sender's own socket (through
 // the host's loopback), as Xbox LIVE's test servers answered NXE's Test Xbox
 // LIVE Connection: its MTU probes (1336 and 200 bytes of UDP) need an answer
 // or it reports "Your network doesn't have a sufficient MTU setting".
@@ -720,11 +720,32 @@ static bool EchoIfPretendLive(XSocket* socket, uint8_t* data, uint32_t length,
   back.sin_port = ntohs(self.sin_port);
   const uint32_t own = ntohl(self.sin_addr.s_addr);
   back.sin_addr = own ? own : INADDR_LOOPBACK;
-  socket->SendTo(data, length, 0, &back, sizeof(back));
+  // NXE's probes: an 8-byte header, then "Microsoft Corporation Xbox Live
+  // MTU Test" / "... ICMP Test". The server's answer is as long as the probe
+  // and carries, at 0x1C, the address and port it saw the probe come from
+  // (the same in every answer, or NXE suspects the router), and at 0x24 the
+  // probe's text (dash 9199, 0x9229F9C4 / 0x9229FD40).
+  static const char kProbe[] = "Microsoft Corporation Xbox Live";
+  std::vector<uint8_t> answer(data, data + length);
+  const size_t text_size = length > 8 ? length - 8 : 0;
+  const bool probe = text_size >= sizeof(kProbe) - 1 &&
+                     std::memcmp(data + 8, kProbe, sizeof(kProbe) - 1) == 0;
+  if (probe && length >= 0x24) {
+    const size_t text_len =
+        strnlen(reinterpret_cast<const char*>(data + 8), text_size) + 1;
+    std::fill(answer.begin(), answer.end(), uint8_t(0));
+    xe::store_and_swap<uint32_t>(answer.data() + 0x1C, uint32_t(back.sin_addr));
+    xe::store_and_swap<uint16_t>(answer.data() + 0x20, uint16_t(back.sin_port));
+    std::memcpy(answer.data() + 0x24, data + 8,
+                std::min<size_t>(text_len, length - 0x24));
+  }
+  socket->SendTo(answer.data(), uint32_t(answer.size()), 0, &back,
+                 sizeof(back));
   XELOGI(
       "Basically360 net: {} bytes to the pretend Xbox LIVE server (port {}) "
-      "answered with themselves",
-      length, uint16_t(to->sin_port));
+      "answered{}",
+      length, uint16_t(to->sin_port),
+      probe ? " as Xbox LIVE's MTU / ICMP test server" : " with themselves");
   return true;
 }
 

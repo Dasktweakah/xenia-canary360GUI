@@ -53,6 +53,17 @@ bool CheckDashSwitch(std::string_view guest_path);
 // instructions go in the image's .reloc section, which Xenia never reads.
 void PatchDashCode(UserModule* module);
 
+// The fade to black around a switch, for the window's fade drawer: 0 clear, 1
+// black. The Xenia switching away fades out (b360_dash_fade_ms), then hands
+// its window over to the next one, which starts black and fades in once the
+// new dashboard has drawn (b360_dash_fade_hold_ms after its first frame).
+// Called on the UI thread as each frame is painted.
+float DashFadeLevel();
+
+// The fade drawer painted its first frame (black) in a Xenia taking over from
+// another (b360_fade_from_pid): the one handing over may close now.
+void DashFadeFirstPaint();
+
 }  // namespace b360
 }  // namespace xam
 }  // namespace kernel

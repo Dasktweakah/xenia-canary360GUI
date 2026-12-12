@@ -9,12 +9,16 @@
 
 #include "xenia/kernel/xam/b360_dash_switch.h"
 
+#include <algorithm>
+#include <atomic>
 #include <cctype>
+#include <chrono>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <thread>
 #include <vector>
 
 #include "xenia/base/cvar.h"
@@ -22,6 +26,8 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
 #include "xenia/base/string.h"
+#include "xenia/emulator.h"
+#include "xenia/gpu/graphics_system.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
@@ -29,6 +35,9 @@
 #include "xenia/kernel/util/xex2_info.h"
 #include "xenia/kernel/xam/b360_relaunch.h"
 #include "xenia/memory.h"
+#include "xenia/ui/presenter.h"
+#include "xenia/ui/window.h"
+#include "xenia/ui/windowed_app_context.h"
 
 DEFINE_path(b360_dash_patches, "",
             "Basically360: the folder of patched packages for the 360's own "
@@ -41,6 +50,27 @@ DEFINE_string(b360_dashboards, "",
               "Basically360: the dashboards the Dashboard screen switches "
               "between - build=path of its dash.xex, separated by ; (such as "
               "6770=D:\\...\\6770\\dash.xex;17502=C:\\...\\dash.xex).",
+              "Kernel");
+
+DEFINE_uint32(b360_dash_fade_ms, 500,
+              "Basically360: switching dashboards from the Dashboard screen "
+              "fades the picture to black over this long (milliseconds), the "
+              "next dashboard takes over the same window behind the black, "
+              "and it fades back in over this long once the new dashboard has "
+              "drawn. 0: no fade (Xenia just starts again).",
+              "Kernel");
+
+DEFINE_uint32(b360_dash_fade_hold_ms, 500,
+              "Basically360: after a dashboard switch, how long the picture "
+              "stays black after the new dashboard's first frame before "
+              "fading in (milliseconds).",
+              "Kernel");
+
+DEFINE_uint32(b360_fade_from_pid, 0,
+              "Basically360: set by a dashboard switch - the Xenia (process "
+              "ID) this one takes over from. This one starts black, tells "
+              "that one to close once its window is up, and fades in when "
+              "the dashboard has drawn.",
               "Kernel");
 
 DECLARE_path(b360_dash_support_dir);
@@ -56,6 +86,49 @@ std::mutex mutex_;
 // none there.
 std::map<std::string, std::pair<uint32_t, uint32_t>> sections_;
 bool switching_ = false;
+
+// The fade around a switch (DashFadeLevel), in steady-clock milliseconds:
+// when this one started fading out to switch away (0: not), and when a switch
+// that failed started fading back in (0: not).
+std::atomic<int64_t> fade_out_since_{0};
+std::atomic<int64_t> fade_back_since_{0};
+// Taking over from another Xenia (b360_fade_from_pid) - UI thread only: when
+// the fade drawer first painted, when the dashboard's first frame was seen
+// there, and whether the fade in is over.
+int64_t fade_in_first_paint_ = 0;
+int64_t fade_in_first_frame_ = 0;
+bool fade_in_done_ = false;
+bool fade_in_signalled_ = false;
+
+int64_t NowMs() {
+  return std::chrono::duration_cast<std::chrono::milliseconds>(
+             std::chrono::steady_clock::now().time_since_epoch())
+      .count();
+}
+
+// The window painted again (the fade drawer keeps it going while the fade
+// moves), from any thread.
+void RequestRepaint() {
+  auto* emulator = kernel_state()->emulator();
+  auto* window = emulator ? emulator->display_window() : nullptr;
+  auto* graphics = emulator ? emulator->graphics_system() : nullptr;
+  if (!window || !graphics) {
+    return;
+  }
+  window->app_context().CallInUIThread([graphics]() {
+    if (ui::Presenter* presenter = graphics->presenter()) {
+      presenter->RequestUIPaintFromUIThread();
+    }
+  });
+}
+
+// 0 -> 1 over ms from since.
+float Ramp(int64_t now, int64_t since, uint32_t ms) {
+  if (!ms) {
+    return 1.0f;
+  }
+  return std::clamp(float(now - since) / float(ms), 0.0f, 1.0f);
+}
 
 std::filesystem::path PatchesFolder() {
   if (!cvars::b360_dash_patches.empty()) {
@@ -278,11 +351,83 @@ bool CheckDashSwitch(std::string_view guest_path) {
     }
   }
   XELOGI("Basically360: switching to dashboard {} ({})", build, target);
-  if (!RelaunchXenia(target, "", options)) {
+  bool started;
+  if (cvars::b360_dash_fade_ms) {
+    // Fade to black (the dashboard's other threads keep running meanwhile,
+    // so its select sound plays out), then the next Xenia takes the window
+    // over behind the black and fades in itself.
+    fade_back_since_ = 0;
+    fade_out_since_ = NowMs();
+    RequestRepaint();
+    std::this_thread::sleep_for(
+        std::chrono::milliseconds(cvars::b360_dash_fade_ms + 50));
+    started = HandOffXenia(target, options);
+    if (!started) {
+      // Still here: back to the dashboard that was running.
+      fade_out_since_ = 0;
+      fade_back_since_ = NowMs();
+      RequestRepaint();
+    }
+  } else {
+    started = RelaunchXenia(target, "", options);
+  }
+  if (!started) {
     std::lock_guard<std::mutex> lock(mutex_);
     switching_ = false;
   }
   return true;
+}
+
+float DashFadeLevel() {
+  const int64_t now = NowMs();
+  float level = 0.0f;
+  if (cvars::b360_fade_from_pid && !fade_in_done_) {
+    if (!fade_in_first_paint_) {
+      fade_in_first_paint_ = now;
+    }
+    // Black until the new dashboard draws (or, if it never does, two
+    // minutes), then held a little, then faded in.
+    if (!fade_in_first_frame_ &&
+        (gpu::GraphicsSystem::swap_count.load(std::memory_order_relaxed) ||
+         now - fade_in_first_paint_ > 120000)) {
+      fade_in_first_frame_ = now;
+      XELOGI("Basically360: the new dashboard drew - fading in");
+    }
+    if (!fade_in_first_frame_) {
+      level = 1.0f;
+    } else {
+      const int64_t start =
+          fade_in_first_frame_ + int64_t(cvars::b360_dash_fade_hold_ms);
+      level = now < start ? 1.0f
+                          : 1.0f - Ramp(now, start, cvars::b360_dash_fade_ms);
+      if (level <= 0.0f) {
+        fade_in_done_ = true;
+      }
+    }
+  }
+  const int64_t out = fade_out_since_.load();
+  if (out) {
+    level = std::max(level, Ramp(now, out, cvars::b360_dash_fade_ms));
+  }
+  const int64_t back = fade_back_since_.load();
+  if (back) {
+    const float back_level = 1.0f - Ramp(now, back, cvars::b360_dash_fade_ms);
+    if (back_level <= 0.0f) {
+      fade_back_since_ = 0;
+    }
+    level = std::max(level, back_level);
+  }
+  return level;
+}
+
+void DashFadeFirstPaint() {
+  if (!cvars::b360_fade_from_pid || fade_in_signalled_) {
+    return;
+  }
+  fade_in_signalled_ = true;
+  XELOGI("Basically360: window up and black - Xenia {} can close now",
+         cvars::b360_fade_from_pid);
+  SignalHandOff(cvars::b360_fade_from_pid);
 }
 
 namespace {

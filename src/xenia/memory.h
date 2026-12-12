@@ -213,6 +213,12 @@ class BaseHeap {
   // address.
   bool QueryProtect(uint32_t address, uint32_t* out_protect);
 
+  // Basically360: whether every page in [address, address + size) is
+  // committed and guest-readable. Takes no lock (a stale answer only affects
+  // the caller's choice to read), so it is safe to call from logging while
+  // other threads hold the memory lock. size 0 checks the one page.
+  bool IsRangeReadableNoLock(uint32_t address, uint32_t size) const;
+
   // Queries access across committed pages in the inclusive address range.
   xe::memory::PageAccess QueryRangeAccess(uint32_t low_address,
                                           uint32_t high_address);
@@ -596,6 +602,11 @@ class Memory {
   // Gets the heap for the address space containing the given address.
   XE_NOALIAS
   const BaseHeap* LookupHeap(uint32_t address) const;
+  // Basically360: whether the host can read [address, address + size) of
+  // guest memory without faulting (committed and guest-readable pages).
+  // Lock-free; meant for diagnostics such as the kernel call log.
+  bool IsGuestRangeReadable(uint32_t address, uint32_t size) const;
+
   XE_NOALIAS
   inline BaseHeap* LookupHeap(uint32_t address) {
     return const_cast<BaseHeap*>(

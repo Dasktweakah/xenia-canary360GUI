@@ -480,6 +480,28 @@ const BaseHeap* Memory::LookupHeap(uint32_t address) const {
 }
 #endif
 
+bool Memory::IsGuestRangeReadable(uint32_t address, uint32_t size) const {
+  if (size && uint64_t(address) + size > 0x100000000ull) {
+    return false;
+  }
+  uint32_t last = address + (size ? size - 1 : 0);
+  const BaseHeap* heap = LookupHeap(address);
+  if (!heap) {
+    return false;
+  }
+  // A range can cross into the next heap (for example 0x7F000000).
+  if (LookupHeap(last) != heap) {
+    const BaseHeap* last_heap = LookupHeap(last);
+    if (!last_heap) {
+      return false;
+    }
+    uint32_t split = last_heap->heap_base();
+    return heap->IsRangeReadableNoLock(address, split - address) &&
+           last_heap->IsRangeReadableNoLock(split, last - split + 1);
+  }
+  return heap->IsRangeReadableNoLock(address, size);
+}
+
 xe::memory::PageAccess Memory::QueryRangeAccess(uint32_t address,
                                                 uint32_t length) {
   if (!length || length - 1 > UINT32_MAX - address) {
@@ -1750,6 +1772,31 @@ bool BaseHeap::QueryProtect(uint32_t address, uint32_t* out_protect) {
   auto global_lock = global_critical_region_.Acquire();
   auto page_entry = page_table_[page_number];
   *out_protect = page_entry.current_protect;
+  return true;
+}
+
+bool BaseHeap::IsRangeReadableNoLock(uint32_t address, uint32_t size) const {
+  if (address < heap_base_) {
+    return false;
+  }
+  uint64_t offset = uint64_t(address - heap_base_);
+  uint64_t last = offset + (size ? size - 1 : 0);
+  if (last >= heap_size_) {
+    return false;
+  }
+  uint64_t first_page = offset >> page_size_shift_;
+  uint64_t last_page = last >> page_size_shift_;
+  if (last_page >= page_table_.size()) {
+    return false;
+  }
+  for (uint64_t page = first_page; page <= last_page; ++page) {
+    PageEntry entry;
+    entry.qword = page_table_[size_t(page)].qword;
+    if (!(entry.state & kMemoryAllocationCommit) ||
+        !(entry.current_protect & kMemoryProtectRead)) {
+      return false;
+    }
+  }
   return true;
 }
 

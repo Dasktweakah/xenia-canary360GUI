@@ -257,6 +257,34 @@ uint32_t PatchDashSection(const std::string& name, uint32_t address,
   return it->second.first;
 }
 
+// Starts Xenia again on target (a dash.xex) with options added to this one's
+// command line: faded over (b360_dash_fade_ms) or a plain restart. Doesn't
+// return when that works; false if it couldn't start (still running here).
+static bool StartDashboard(const std::string& target,
+                           const std::vector<std::string>& options) {
+  bool started;
+  if (cvars::b360_dash_fade_ms) {
+    // Fade to black (the dashboard's other threads keep running meanwhile,
+    // so its select sound plays out), then the next Xenia takes the window
+    // over behind the black and fades in itself.
+    fade_back_since_ = 0;
+    fade_out_since_ = NowMs();
+    RequestRepaint();
+    std::this_thread::sleep_for(
+        std::chrono::milliseconds(cvars::b360_dash_fade_ms + 50));
+    started = HandOffXenia(target, options);
+    if (!started) {
+      // Still here: back to the dashboard that was running.
+      fade_out_since_ = 0;
+      fade_back_since_ = NowMs();
+      RequestRepaint();
+    }
+  } else {
+    started = RelaunchXenia(target, "", options);
+  }
+  return started;
+}
+
 bool CheckDashSwitch(std::string_view guest_path) {
   const std::string path = Lower(guest_path);
   size_t at = path.find("b360switch");
@@ -351,29 +379,50 @@ bool CheckDashSwitch(std::string_view guest_path) {
     }
   }
   XELOGI("Basically360: switching to dashboard {} ({})", build, target);
-  bool started;
-  if (cvars::b360_dash_fade_ms) {
-    // Fade to black (the dashboard's other threads keep running meanwhile,
-    // so its select sound plays out), then the next Xenia takes the window
-    // over behind the black and fades in itself.
-    fade_back_since_ = 0;
-    fade_out_since_ = NowMs();
-    RequestRepaint();
-    std::this_thread::sleep_for(
-        std::chrono::milliseconds(cvars::b360_dash_fade_ms + 50));
-    started = HandOffXenia(target, options);
-    if (!started) {
-      // Still here: back to the dashboard that was running.
-      fade_out_since_ = 0;
-      fade_back_since_ = NowMs();
-      RequestRepaint();
-    }
-  } else {
-    started = RelaunchXenia(target, "", options);
-  }
-  if (!started) {
+  if (!StartDashboard(target, options)) {
     std::lock_guard<std::mutex> lock(mutex_);
     switching_ = false;
+  }
+  return true;
+}
+
+bool CheckDashReload(std::string_view module_path) {
+  if (kernel_state()->title_id() != kDashboardID) {
+    return false;
+  }
+  // Only the dashboard itself (xam asks for \SystemRoot\dash.xex).
+  const std::string path = Lower(module_path);
+  const size_t slash = path.find_last_of("\\/");
+  const std::string name =
+      slash == std::string::npos ? path : path.substr(slash + 1);
+  if (name != "dash.xex") {
+    return false;
+  }
+  const std::string target = CommandLineTarget();
+  std::error_code error;
+  if (target.empty() ||
+      !std::filesystem::is_regular_file(xe::to_path(target), error)) {
+    XELOGE(
+        "Basically360: xam asked to start the dashboard again ({}), but this "
+        "Xenia wasn't started on a dash.xex file it can start again",
+        module_path);
+    return false;
+  }
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    if (switching_) {
+      return true;
+    }
+    switching_ = true;
+  }
+  XELOGI(
+      "Basically360: xam asked to start the dashboard again ({}) - Xbox Home: "
+      "starting {} again",
+      module_path, target);
+  if (!StartDashboard(target, {})) {
+    std::lock_guard<std::mutex> lock(mutex_);
+    switching_ = false;
+    return false;
   }
   return true;
 }

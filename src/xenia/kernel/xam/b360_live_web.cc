@@ -310,12 +310,6 @@ bool ComposeDashHome(const std::filesystem::path& folder,
   return true;
 }
 
-// NXE (9199) asks EpixUriRoot + EpixManifestUriPath for its online home page
-// (homepage.xml) and the channel pages it names. When the web folder has no
-// such file, answer with the dashboard's own built-in one from its "homepage"
-// section (homepage.xml is its emb_homepage.xml), read from the dash.xex as
-// it runs - never stored. Without a page NXE shows "Some Xbox LIVE content is
-// temporarily unavailable (8b010002)" at every start.
 // Small files real Xbox LIVE hosts served that every console asked for,
 // answered when the web folder has no copy. With an empty path: whether the
 // host has any. assets.xbox.com/XBOXNCSI.txt is the "can I reach the
@@ -360,15 +354,31 @@ bool BuiltInFile(const std::string& host, const std::string& path,
   return false;
 }
 
+// NXE (9199) asks EpixUriRoot + EpixManifestUriPath for its online home page
+// (homepage.xml) and the channel pages it names; Metro V1 (14699-15574) asks
+// the same two for its dashhome.xml. When the web folder has no such file,
+// answer with the dashboard's own built-in one, read from the dash.xex as it
+// runs - never stored: NXE/Kinect's "homepage" section (homepage.xml is its
+// emb_homepage.xml, other names as they are), Metro V1's "epix" section
+// (dashhome.xml is its emb_dashhome.xml). Without a page they show "Some Xbox
+// LIVE content is temporarily unavailable (8b010002)" at every start.
 bool DashHomepageFile(const std::string& name, std::vector<uint8_t>* body) {
   std::string text;
-  const std::string want =
-      Lower(name) == "homepage.xml" ? "emb_homepage.xml" : name;
-  if (!DashEpixFile(want, &text, "homepage")) {
+  const std::string lower = Lower(name);
+  std::string want = name;
+  const char* section = "homepage";
+  if (lower == "homepage.xml") {
+    want = "emb_homepage.xml";
+  } else if (lower == "dashhome.xml") {
+    want = "emb_dashhome.xml";
+    section = "epix";
+  }
+  if (!DashEpixFile(want, &text, section)) {
     return false;
   }
   body->assign(text.begin(), text.end());
-  XELOGI("Basically360 web: {} is the dashboard's own built-in {}", name, want);
+  XELOGI("Basically360 web: {} is the dashboard's own built-in {} ({})", name,
+         want, section);
   return true;
 }
 
@@ -687,9 +697,15 @@ bool Enabled() {
   return cvars::b360_local_live && kernel_state()->title_id() == kDashboardID;
 }
 
-bool DashHasHomepage() {
+const char* DashEpixManifestPath() {
   std::string text;
-  return DashEpixFile("emb_homepage.xml", &text, "homepage");
+  if (DashEpixFile("emb_homepage.xml", &text, "homepage")) {
+    return "/nxe-epix/$locale/";
+  }
+  if (DashEpixFile("emb_dashhome.xml", &text, "epix")) {
+    return "/metro-v1-epix/$locale/";
+  }
+  return nullptr;
 }
 
 std::optional<std::string> HiveOverride(const std::string& name) {

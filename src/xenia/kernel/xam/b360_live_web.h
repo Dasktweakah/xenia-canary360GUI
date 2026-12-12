@@ -31,6 +31,10 @@ bool Enabled();
 // the file names it.
 std::optional<std::string> HiveOverride(const std::string& name);
 
+// The running dashboard keeps a built-in Epix home page in a "homepage"
+// section (NXE 9199, Kinect 13604), which Serve answers homepage.xml with.
+bool DashHasHomepage();
+
 // XHttp. Each returns true when it handled the call (result in *result, last
 // error already set); false lets the caller do its usual thing.
 bool Open(uint32_t flags, uint32_t* result);

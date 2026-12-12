@@ -171,10 +171,22 @@ std::optional<std::string> B360LiveHive(const std::string& name) {
       {"GameImageAssetUriRoot", "http://b360.live/global"},
   };
   auto it = values.find(name);
-  if (it == values.end()) {
-    return std::nullopt;
+  if (it != values.end()) {
+    return it->second;
   }
-  return it->second;
+  // NXE / Kinect: where their online home page (homepage.xml) is. With no
+  // answer they show "Some Xbox LIVE content is temporarily unavailable"
+  // (8b010002) at every start. The pretend web host answers with the
+  // dashboard's own built-in page unless the folder has one.
+  if (b360web::DashHasHomepage()) {
+    if (name == "EpixUriRoot") {
+      return std::string("http://b360.live");
+    }
+    if (name == "EpixManifestUriPath") {
+      return std::string("/nxe-epix/$locale/");
+    }
+  }
+  return std::nullopt;
 }
 
 dword_result_t XamQueryLiveHiveA_entry(
@@ -237,8 +249,11 @@ dword_result_t XamGetLiveHiveValueA_entry(
   auto thread = kernel::XThread::GetCurrentThread();
   auto ctx = thread->thread_state()->context();
   auto type = xboxkrnl::xeKeGetCurrentProcessType(ctx);
+  // Basically360: the old dashboards (NXE 9199) ask from their own (title)
+  // process, not a system one, so with b360_local_live any dashboard asking
+  // is answered.
   if (unk == -1 && kernel_state()->emulator()->title_id() == kDashboardID &&
-      type == 2) {
+      (type == 2 || cvars::b360_local_live)) {
     return XamQueryLiveHiveA_entry(feature_name, value_ptr, value_buffer_size,
                                    overlapped_ptr);
   }
@@ -301,8 +316,11 @@ dword_result_t XamGetLiveHiveValueW_entry(
   auto thread = kernel::XThread::GetCurrentThread();
   auto ctx = thread->thread_state()->context();
   auto type = xboxkrnl::xeKeGetCurrentProcessType(ctx);
+  // Basically360: the old dashboards (NXE 9199) ask from their own (title)
+  // process, not a system one, so with b360_local_live any dashboard asking
+  // is answered.
   if (unk == -1 && kernel_state()->emulator()->title_id() == kDashboardID &&
-      type == 2) {
+      (type == 2 || cvars::b360_local_live)) {
     return XamQueryLiveHiveW_entry(feature_name, value_ptr, value_buffer_size,
                                    overlapped_ptr);
   }
@@ -1544,6 +1562,39 @@ dword_result_t XamPushBackURI_entry(lpstring_t uri) {
   return X_ERROR_SUCCESS;
 }
 DECLARE_XAM_EXPORT1(XamPushBackURI, kNone, kStub);
+
+// Ordinal 0x807. In today's xam (17559) it is XuiClassDerivesFrom(class,
+// base): walk the class's base chain (+0x28) looking for base. NXE (9199) is
+// the only caller seen, and calls it with no arguments when its home screen is
+// made, keeping a non-zero answer as "a device needs an update": it then shows
+// "Device Detected - Update required. Insert the disc that came with your
+// device." at every start. Basically360: the dashboard is told no; anyone else
+// gets the real walk.
+dword_result_t XuiClassDerivesFrom_entry(dword_t class_ptr, dword_t base_ptr) {
+  if (kernel_state()->title_id() == kDashboardID) {
+    // Only the dashboard's own code (xam's other modules keep the real one).
+    auto module = kernel_state()->GetExecutableModule();
+    const uint32_t lr =
+        uint32_t(XThread::GetCurrentThread()->thread_state()->context()->lr);
+    if (module && module->xex_module() &&
+        module->xex_module()->ContainsAddress(lr)) {
+      return 0;
+    }
+  }
+  uint32_t c = class_ptr;
+  if (c == base_ptr) {
+    return 1;
+  }
+  auto memory = kernel_state()->memory();
+  for (int guard = 0; c && guard < 256; ++guard) {
+    c = xe::load_and_swap<uint32_t>(memory->TranslateVirtual(c + 0x28));
+    if (c && c == base_ptr) {
+      return 1;
+    }
+  }
+  return 0;
+}
+DECLARE_XAM_EXPORT1(XuiClassDerivesFrom, kUI, kSketchy);
 
 }  // namespace xam
 }  // namespace kernel

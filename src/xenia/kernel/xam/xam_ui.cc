@@ -505,7 +505,8 @@ dword_result_t XamShowMessageBoxUI_entry(
                          overlapped.guest_address()};
       const uint32_t result = uint32_t(kernel_state()->processor()->Execute(
           thread->thread_state(), real, args, xe::countof(args)));
-      XELOGI("Basically360 xam: the console's message box answered {:08X}",
+      XELOGI("Basically360 xam: message box \"{}\" -> the real xam says {:08X}",
+             title_ptr ? xe::to_utf8(title_ptr.value()) : std::string(),
              result);
       return result;
     }
@@ -535,8 +536,12 @@ dword_result_t XamShowMessageBoxUIEx_entry(
                          unknown_unused.value(),
                          result_ptr.guest_address(),
                          overlapped.guest_address()};
-      return uint32_t(kernel_state()->processor()->Execute(
+      const uint32_t result = uint32_t(kernel_state()->processor()->Execute(
           thread->thread_state(), real, args, xe::countof(args)));
+      XELOGI("Basically360 xam: message box \"{}\" -> the real xam says {:08X}",
+             title_ptr ? xe::to_utf8(title_ptr.value()) : std::string(),
+             result);
+      return result;
     }
   }
   return XamShowMessageBoxUi(user_index, title_ptr, text_ptr, button_count,

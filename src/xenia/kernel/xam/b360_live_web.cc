@@ -50,6 +50,9 @@ constexpr uint32_t kStatusHandleClosing = 0x00000800;
 constexpr uint32_t kStatusHeadersAvailable = 0x00020000;
 constexpr uint32_t kStatusReadComplete = 0x00080000;
 constexpr uint32_t kStatusSendRequestComplete = 0x00400000;
+constexpr uint32_t kStatusRequestError = 0x00200000;
+constexpr uint32_t kApiSendRequest = 5;  // WINHTTP_ASYNC_RESULT.dwResult
+constexpr uint32_t kErrorCannotConnect = 12029;
 constexpr uint32_t kErrorInsufficientBuffer = 122;
 constexpr uint32_t kErrorInvalidHandle = 6;
 constexpr uint32_t kErrorIncorrectHandleState = 12019;
@@ -69,6 +72,10 @@ struct Handle {
   uint32_t notify_flags = 0;
   uint32_t context = 0;
   std::string host;
+  // Another host with no folder of its own: nothing answers it. Like a real
+  // console with no route there, connecting works and the request fails
+  // when it's sent (the old dashboards break if XHttpConnect itself fails).
+  bool unreachable = false;
   std::string verb;
   std::string object;
   std::string request_headers;
@@ -88,6 +95,8 @@ struct Pending {
   uint32_t info;  // guest address, or 0
   uint32_t info_length;
   bool info_is_handle;  // info: a pointer to the handle (allocated on delivery)
+  uint32_t error = 0;   // kStatusRequestError: info = a WINHTTP_ASYNC_RESULT
+                        // {kApiSendRequest, error} (allocated on delivery)
 };
 
 std::mutex mutex_;
@@ -162,13 +171,16 @@ std::string ContentType(const std::filesystem::path& p) {
 
 // A file from the running dashboard's "epix" section (an XUIZ archive of its
 // page layouts and built-in pages), read from its memory.
-bool DashEpixFile(const std::string& name, std::string* out) {
+// A file from one of the running dashboard's XUIZ resource sections ("epix"
+// for Metro; NXE 9199 keeps its home page in "homepage", with UTF-16 names).
+bool DashEpixFile(const std::string& name, std::string* out,
+                  const char* section = "epix") {
   auto module = kernel_state()->GetExecutableModule();
   if (!module) {
     return false;
   }
   uint32_t address = 0, size = 0;
-  if (XFAILED(module->GetSection("epix", &address, &size)) || size < 22) {
+  if (XFAILED(module->GetSection(section, &address, &size)) || size < 22) {
     return false;
   }
   const uint8_t* d =
@@ -185,8 +197,17 @@ bool DashEpixFile(const std::string& name, std::string* out) {
   for (uint32_t i = 0; i < count && p + 9 <= data; ++i) {
     const uint32_t file_size = u32(p), offset = u32(p + 4);
     const uint8_t length = d[p + 8];
-    std::string entry(reinterpret_cast<const char*>(d + p + 9), length);
-    p += 9 + length;
+    std::string entry;
+    // Old packages (NXE) store names as UTF-16: the first byte is then 0.
+    if (length && p + 9 + 2 * size_t(length) <= data && d[p + 9] == 0) {
+      for (uint8_t c = 0; c < length; ++c) {
+        entry += char(d[p + 10 + 2 * c]);
+      }
+      p += 9 + 2 * size_t(length);
+    } else {
+      entry.assign(reinterpret_cast<const char*>(d + p + 9), length);
+      p += 9 + length;
+    }
     if (Lower(entry) == Lower(name)) {
       if (data + offset + file_size > size) {
         return false;
@@ -286,6 +307,45 @@ bool ComposeDashHome(const std::filesystem::path& folder,
       "Basically360 web: dashhome.xml made from the dashboard's own page "
       "and {}",
       xe::path_to_utf8(channels));
+  return true;
+}
+
+// NXE (9199) asks EpixUriRoot + EpixManifestUriPath for its online home page
+// (homepage.xml) and the channel pages it names. When the web folder has no
+// such file, answer with the dashboard's own built-in one from its "homepage"
+// section (homepage.xml is its emb_homepage.xml), read from the dash.xex as
+// it runs - never stored. Without a page NXE shows "Some Xbox LIVE content is
+// temporarily unavailable (8b010002)" at every start.
+// Small files real Xbox LIVE hosts served that every console asked for,
+// answered when the web folder has no copy. With an empty path: whether the
+// host has any. assets.xbox.com/XBOXNCSI.txt is the "can I reach the
+// Internet?" probe of Test Xbox LIVE Connection (NXE 9199): without it the
+// test stops at "Can't access the Internet".
+bool BuiltInFile(const std::string& host, const std::string& path,
+                 std::vector<uint8_t>* body) {
+  if (Lower(host) != "assets.xbox.com") {
+    return false;
+  }
+  if (path.empty()) {
+    return true;
+  }
+  if (Lower(path) != "/xboxncsi.txt") {
+    return false;
+  }
+  static const char kNcsi[] = "XBOX NCSI";
+  body->assign(kNcsi, kNcsi + sizeof(kNcsi) - 1);
+  return true;
+}
+
+bool DashHomepageFile(const std::string& name, std::vector<uint8_t>* body) {
+  std::string text;
+  const std::string want =
+      Lower(name) == "homepage.xml" ? "emb_homepage.xml" : name;
+  if (!DashEpixFile(want, &text, "homepage")) {
+    return false;
+  }
+  body->assign(text.begin(), text.end());
+  XELOGI("Basically360 web: {} is the dashboard's own built-in {}", name, want);
   return true;
 }
 
@@ -500,7 +560,9 @@ void Serve(Handle& r) {
     }
     start = end + 1;
   }
-  std::filesystem::path file = Root() / rel;
+  // b360.live is the folder itself; another host its own folder in it.
+  std::filesystem::path file =
+      (r.host == kHost ? Root() : Root() / xe::to_path(r.host)) / rel;
   std::error_code ec;
   std::string keyword_feed;
   if (!bad && std::filesystem::is_directory(file, ec) && !query.empty() &&
@@ -536,6 +598,12 @@ void Serve(Handle& r) {
              ComposeDashHome(file.parent_path(), &r.body)) {
     r.status = 200;
     r.content_type = "text/xml";
+  } else if (!bad && BuiltInFile(r.host, path, &r.body)) {
+    r.status = 200;
+    r.content_type = "text/plain";
+  } else if (!bad && DashHomepageFile(file.filename().string(), &r.body)) {
+    r.status = 200;
+    r.content_type = ContentType(file);
   } else {
     r.status = 404;
     r.content_type = "text/plain";
@@ -596,6 +664,11 @@ bool Enabled() {
   return cvars::b360_local_live && kernel_state()->title_id() == kDashboardID;
 }
 
+bool DashHasHomepage() {
+  std::string text;
+  return DashEpixFile("emb_homepage.xml", &text, "homepage");
+}
+
 std::optional<std::string> HiveOverride(const std::string& name) {
   if (!Enabled()) {
     return std::nullopt;
@@ -650,18 +723,27 @@ bool Connect(uint32_t session, const std::string& server, uint32_t port,
   if (!s) {
     return false;
   }
-  if (Lower(server) != kHost) {
-    // Some other host: nothing to reach (as before).
-    XELOGI("Basically360 web: XHttpConnect({}:{}) -> not here", server, port);
-    XThread::SetLastError(12029);  // ERROR_WINHTTP_CANNOT_CONNECT
-    *result = 0;
-    return true;
-  }
   Handle h{Kind::kConnect};
   h.session = s->session;
   h.parent = session;
   h.async = s->async;
   h.host = Lower(server);
+  if (h.host != kHost) {
+    // Another host (notice.xbox.com...): served from its own folder in the
+    // web folder when there is one, else nothing answers it - but the
+    // connection is still made, as on a console (WinHTTP connects only when
+    // a request is sent). NXE's Network Settings page crashes when
+    // XHttpConnect fails straight away.
+    std::error_code ec;
+    h.unreachable =
+        h.host.empty() || h.host.find_first_of("/\\:") != std::string::npos ||
+        h.host.find("..") != std::string::npos ||
+        (!std::filesystem::is_directory(Root() / xe::to_path(h.host), ec) &&
+         !BuiltInFile(h.host, "", nullptr));
+    XELOGI("Basically360 web: XHttpConnect({}:{}) -> {}", server, port,
+           h.unreachable ? "not here (requests will fail)"
+                         : "its folder in the web folder");
+  }
   *result = NewHandle(std::move(h));
   XThread::SetLastError(0);
   return true;
@@ -695,6 +777,7 @@ bool OpenRequest(uint32_t connect, const std::string& verb,
   h.parent = connect;
   h.async = c->async;
   h.host = c->host;
+  h.unreachable = c->unreachable;
   h.verb = verb.empty() ? "GET" : verb;
   h.object = object.empty() ? "/" : object;
   if (h.object[0] != '/') {
@@ -742,6 +825,25 @@ bool SendRequest(uint32_t request, uint32_t context, uint32_t headers,
     r->context = context;
   }
   Inherit(*r);
+  if (r->unreachable) {
+    XELOGI("Basically360 web: {} http://{}{} -> can't connect", r->verb,
+           r->host, r->object);
+    if (r->async) {
+      // Accepted; the failure comes through the callback (when it asks
+      // for errors).
+      if (r->callback && (r->notify_flags & kStatusRequestError)) {
+        Pending p{request, r->session, kStatusRequestError, 0, 8, false};
+        p.error = kErrorCannotConnect;
+        pending_.push_back(p);
+      }
+      XThread::SetLastError(0);
+      *result = 1;
+    } else {
+      XThread::SetLastError(kErrorCannotConnect);
+      *result = 0;
+    }
+    return true;
+  }
   Serve(*r);
   r->sent = true;
   Queue(*r, request, kStatusSendRequestComplete, 0, 0);
@@ -1016,11 +1118,16 @@ bool DoWork(uint32_t session, uint32_t* result) {
     if (p.info_is_handle) {
       info = memory->SystemHeapAlloc(4);
       *memory->TranslateVirtual<xe::be<uint32_t>*>(info) = p.handle;
+    } else if (p.error) {
+      info = memory->SystemHeapAlloc(8);
+      auto async_result = memory->TranslateVirtual<xe::be<uint32_t>*>(info);
+      async_result[0] = kApiSendRequest;
+      async_result[1] = p.error;
     }
     uint64_t args[] = {p.handle, context, p.status, info, p.info_length};
     kernel_state()->processor()->Execute(thread->thread_state(), callback, args,
                                          xe::countof(args));
-    if (p.info_is_handle) {
+    if (p.info_is_handle || p.error) {
       memory->SystemHeapFree(info);
     }
   }

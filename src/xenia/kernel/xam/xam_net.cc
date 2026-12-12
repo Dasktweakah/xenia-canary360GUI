@@ -2158,6 +2158,157 @@ dword_result_t NetDll_XNetReplaceKey_entry(dword_t caller, lpvoid_t old_key_id,
 }
 DECLARE_XAM_EXPORT1(NetDll_XNetReplaceKey, kNetworking, kStub);
 
+// Basically360: the console's own network setup (Xnp*) and UPnP (Upnp*)
+// calls, used by the dashboards' Network Settings pages (NXE 9199, Kinect
+// 13604, Blades 6770...). Xenia's network is the PC's: there is no settings
+// block to load or save, no raw Ethernet to intercept and no UPnP media
+// server to find. Before these were here the calls were missing; a missing
+// call hands back its first argument (1, the caller type) without filling
+// anything, which the pages read as success and then used the empty
+// results.
+
+// The dashboard clears the block (0x1EC bytes in NXE) before loading it;
+// left cleared = automatic (DHCP) settings.
+dword_result_t NetDll_XnpLoadConfigParams_entry(dword_t caller,
+                                                lpvoid_t params) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XnpLoadConfigParams, kNetworking, kStub);
+
+dword_result_t NetDll_XnpSaveConfigParams_entry(dword_t caller,
+                                                lpvoid_t params) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XnpSaveConfigParams, kNetworking, kStub);
+
+dword_result_t NetDll_XnpConfig_entry(dword_t caller, lpvoid_t params,
+                                      dword_t flags) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XnpConfig, kNetworking, kStub);
+
+// The connection test's state machine reads the first word as flags: 1 =
+// finished, 4 = the network answered; 0x80000000 and 0x100-0x1000 are
+// failures. Answered "finished, network fine" (the PC's network is up).
+// The network stack's state, as Network Settings' tests read it: 0x3A bytes.
+// From the console's xam (17559, 0x8175C450): +0 flags, +4 / +8 two words,
+// +0x0C 16 bytes, +0x1C 16 bytes, +0x2C / +0x30 a length and pointer, +0x34
+// a flag, +0x38 a 16-bit value. NXE's Test Xbox LIVE Connection (9199,
+// 0x92294B50) passes the IP step only with flag 1 set and a non-zero word at
+// +0x1C or +0x20, else it says the network failed. Basically360: with
+// xnet_online, a home network's numbers - address 192.168.1.100, mask
+// 255.255.255.0, gateway and DNS 192.168.1.1 (or this copy's own address).
+dword_result_t NetDll_XnpGetConfigStatus_entry(dword_t caller,
+                                               lpvoid_t status) {
+  if (!status) {
+    return 0;
+  }
+  auto p = status.as<uint8_t*>();
+  std::memset(p, 0, 0x3A);
+  xe::store_and_swap<uint32_t>(p + 0x00, 0x00000005);
+  if (cvars::xnet_online) {
+    const uint32_t own = XSocket::InstanceAddress();
+    const uint32_t ip = own ? own : 0xC0A80164;  // 192.168.1.100
+    const uint32_t gateway = (ip & 0xFFFFFF00) | 1;
+    xe::store_and_swap<uint32_t>(p + 0x04, ip);
+    xe::store_and_swap<uint32_t>(p + 0x08, 0xFFFFFF00);
+    xe::store_and_swap<uint32_t>(p + 0x0C, gateway);
+    xe::store_and_swap<uint32_t>(p + 0x1C, gateway);
+  }
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XnpGetConfigStatus, kNetworking, kStub);
+
+// Raw Ethernet frames the page builds itself: accepted and dropped (no
+// replies ever come back through its receive callback).
+dword_result_t NetDll_XnpEthernetInterceptSetCallbacks_entry(
+    dword_t caller, dword_t context, dword_t receive_callback,
+    dword_t transmit_callback) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XnpEthernetInterceptSetCallbacks, kNetworking,
+                    kStub);
+
+dword_result_t NetDll_XnpEthernetInterceptSetExtendedReceiveCallback_entry(
+    dword_t caller, dword_t callback, dword_t context) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XnpEthernetInterceptSetExtendedReceiveCallback,
+                    kNetworking, kStub);
+
+dword_result_t NetDll_XnpEthernetInterceptXmit_entry(dword_t caller,
+                                                     lpvoid_t frame,
+                                                     dword_t length) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XnpEthernetInterceptXmit, kNetworking, kStub);
+
+dword_result_t NetDll_XnpEthernetInterceptXmitAsIp_entry(dword_t caller,
+                                                         lpvoid_t frame,
+                                                         dword_t length) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_XnpEthernetInterceptXmitAsIp, kNetworking, kStub);
+
+// UPnP (finding Windows Media Center PCs and media servers): started fine,
+// but every search or description fails straight away, so the pages show
+// "no computers" instead of waiting on results that never come.
+constexpr uint32_t kUpnpFail = 0x80004005;  // E_FAIL
+
+dword_result_t NetDll_UpnpStartup_entry(dword_t caller) { return 0; }
+DECLARE_XAM_EXPORT1(NetDll_UpnpStartup, kNetworking, kStub);
+
+dword_result_t NetDll_UpnpCleanup_entry(dword_t caller) { return 0; }
+DECLARE_XAM_EXPORT1(NetDll_UpnpCleanup, kNetworking, kStub);
+
+// NXE passes its handle's address last (the 8th argument).
+dword_result_t NetDll_UpnpSearchCreate_entry(dword_t caller, dword_t a1,
+                                             dword_t a2, dword_t a3, dword_t a4,
+                                             dword_t a5, dword_t a6,
+                                             lpdword_t handle_ptr) {
+  if (handle_ptr) {
+    *handle_ptr = 0;
+  }
+  return kUpnpFail;
+}
+DECLARE_XAM_EXPORT1(NetDll_UpnpSearchCreate, kNetworking, kStub);
+
+dword_result_t NetDll_UpnpSearchGetDevices_entry(dword_t caller, dword_t handle,
+                                                 lpvoid_t devices,
+                                                 lpdword_t count_ptr) {
+  if (count_ptr) {
+    *count_ptr = 0;
+  }
+  return kUpnpFail;
+}
+DECLARE_XAM_EXPORT1(NetDll_UpnpSearchGetDevices, kNetworking, kStub);
+
+dword_result_t NetDll_UpnpDescribeCreate_entry(dword_t caller, dword_t a1,
+                                               dword_t a2, dword_t a3,
+                                               dword_t a4, dword_t a5) {
+  return kUpnpFail;
+}
+DECLARE_XAM_EXPORT1(NetDll_UpnpDescribeCreate, kNetworking, kStub);
+
+dword_result_t NetDll_UpnpDescribeGetResults_entry(dword_t caller,
+                                                   dword_t handle, dword_t a2,
+                                                   dword_t a3, dword_t a4,
+                                                   dword_t a5) {
+  return kUpnpFail;
+}
+DECLARE_XAM_EXPORT1(NetDll_UpnpDescribeGetResults, kNetworking, kStub);
+
+dword_result_t NetDll_UpnpDoWork_entry(dword_t caller, dword_t handle,
+                                       dword_t a2) {
+  return kUpnpFail;
+}
+DECLARE_XAM_EXPORT1(NetDll_UpnpDoWork, kNetworking, kStub);
+
+dword_result_t NetDll_UpnpCloseHandle_entry(dword_t caller, dword_t handle) {
+  return 0;
+}
+DECLARE_XAM_EXPORT1(NetDll_UpnpCloseHandle, kNetworking, kStub);
+
 }  // namespace xam
 }  // namespace kernel
 }  // namespace xe

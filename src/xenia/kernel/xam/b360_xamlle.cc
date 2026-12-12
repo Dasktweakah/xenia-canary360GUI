@@ -565,6 +565,15 @@ constexpr char kConsoleWindowsCalls[] =
     "816e6618!,8168b920!,816fed30!,816ff008!,81699df0:816fee80!,816ba650!,"
     "816c9ea0!,816a17b8!,816a95a0!,8167ed90!,816c0698!,816a45f8!,816db788!,"
     "816f44d0!,81696808!,81696280!,81710d18!,81778f68!,816bb468!,"
+    "816bde90:1!,816e0400:815f4c04:815f4c18!,816cebd8!,816e6870!,~3000";
+// The list before 816E6870 (xam's title memory heap, which it makes when it
+// starts a title - Xenia starts them itself, so the heap was never made and
+// every message box xam was asked for answered "out of memory", 0xE: NXE's
+// boxes never showed). A config that was written with it gets the new one.
+constexpr char kOldConsoleWindowsCalls[] =
+    "816e6618!,8168b920!,816fed30!,816ff008!,81699df0:816fee80!,816ba650!,"
+    "816c9ea0!,816a17b8!,816a95a0!,8167ed90!,816c0698!,816a45f8!,816db788!,"
+    "816f44d0!,81696808!,81696280!,81710d18!,81778f68!,816bb468!,"
     "816bde90:1!,816e0400:815f4c04:815f4c18!,816cebd8!,~3000";
 constexpr char kConsoleWindowsPatches[] = "816b7fb0=ret:0";
 // The ordinals the console's xam runs Xenia's own code for, with its windows:
@@ -603,7 +612,8 @@ void ApplyConsoleWindowsPreset() {
   }
   OVERRIDE_bool(b360_xam_lle, true);
   OVERRIDE_bool(b360_xam_lle_forward, true);
-  if (cvars::b360_xam_lle_calls.empty()) {
+  if (cvars::b360_xam_lle_calls.empty() ||
+      cvars::b360_xam_lle_calls == kOldConsoleWindowsCalls) {
     OVERRIDE_string(b360_xam_lle_calls, kConsoleWindowsCalls);
   }
   if (cvars::b360_xam_lle_patches.empty()) {

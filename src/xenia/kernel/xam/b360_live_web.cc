@@ -1532,7 +1532,7 @@ uint32_t WebServiceStart(uint32_t buffer, uint32_t length) {
 // 0x5806A: the same call with the answer read into the caller's own layout
 // (Lua's Xbox.WebService.CallWebService, EDSHelper.lua's field and rating
 // tokens; the search app's Bing suggestions): {user, url template, method,
-// buffer, buffer size, flags, params, params size, request desc, &handle,
+// buffer, buffer size, flags, params, params size, request desc, &HTTP status,
 // response, response size, response desc, relying party}. The response
 // descriptor maps the answer's XML onto the response block:
 //   body{t:item,offset:0,size:N,loc:body}[?{t:item,...,loc:dom}[
@@ -1821,15 +1821,12 @@ uint32_t WebServiceCall(uint32_t buffer, uint32_t length) {
   }
   XELOGI("Basically360 web: web service call {}{} -> {}{}", r.host, r.object,
          r.status, filled ? " (read into the caller's layout)" : "");
-  const uint32_t handle_out = arg(0x24);
+  // +0x24: where the answer's HTTP status goes (the search app takes < 300
+  // as an answer; Dash.Search.xex 0x9AD694C4).
+  const uint32_t status_out = arg(0x24);
   const uint32_t status = r.status;
-  uint32_t id;
-  {
-    std::lock_guard<std::mutex> lock(mutex_);
-    id = NewHandle(std::move(r));
-  }
-  if (handle_out) {
-    xe::store_and_swap<uint32_t>(memory->TranslateVirtual(handle_out), id);
+  if (status_out) {
+    xe::store_and_swap<uint32_t>(memory->TranslateVirtual(status_out), status);
   }
   return status == 200 && filled ? kWsOk : kWsFail;
 }

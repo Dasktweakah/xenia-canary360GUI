@@ -335,10 +335,7 @@ X_HRESULT XmpApp::XMPGetTitlePlaylistBufferSize(apu::XMP_CLIENT xmp_client,
 
 // Basically360 (testing): fills the media object enumerator whose private
 // block is at `block` with b360_xmp_test_items.
-void XmpApp::FillTestMediaObjects(uint32_t block) {
-  if (cvars::b360_xmp_test_items.empty()) {
-    return;
-  }
+XStaticUntypedEnumerator* XmpApp::FindMediaObjectEnumerator(uint32_t block) {
   XStaticUntypedEnumerator* target = nullptr;
   auto enums = kernel_state_->object_table()->GetObjectsByType<XEnumerator>();
   for (auto& e : enums) {
@@ -351,6 +348,14 @@ void XmpApp::FillTestMediaObjects(uint32_t block) {
       target = static_cast<XStaticUntypedEnumerator*>(e.get());
     }
   }
+  return target;
+}
+
+void XmpApp::FillTestMediaObjects(uint32_t block) {
+  if (cvars::b360_xmp_test_items.empty()) {
+    return;
+  }
+  XStaticUntypedEnumerator* target = FindMediaObjectEnumerator(block);
   if (!target) {
     XELOGW("XMP 7001C: no media object enumerator at {:08X}", block);
     return;
@@ -853,6 +858,23 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       }
       return X_E_SUCCESS;
     }
+    case 0x0007002A: {
+      // Basically360: {xmp client, media object enumerator's private block,
+      // count ptr} - how many items the enumerator holds in all (the dash
+      // sizes its lists with it before paging through XamEnumerate).
+      if (buffer && buffer_length >= 0xC) {
+        const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
+        auto e = FindMediaObjectEnumerator(args[1]);
+        const uint32_t count = e ? uint32_t(e->item_count()) : 0;
+        if (args[2]) {
+          xe::store_and_swap<uint32_t>(memory_->TranslateVirtual(args[2]),
+                                       count);
+        }
+        XELOGI("XMP 7002A media object count({:08X}) = {}", uint32_t(args[1]),
+               count);
+      }
+      return X_E_SUCCESS;
+    }
     case 0x0007004A: {
       // Basically360: sent (async, no overlapped) by the Kinect dashboard on
       // picking a category of a media source (Albums, Songs, ...): {xmp
@@ -882,6 +904,13 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       "Unimplemented XMP message app={:08X}, msg={:08X}, arg1={:08X}, "
       "arg2={:08X}",
       app_id(), message, buffer_ptr, buffer_length);
+  if (buffer && buffer_length && buffer_length <= 0x40) {
+    std::string words;
+    for (uint32_t i = 0; i + 4 <= buffer_length; i += 4) {
+      words += fmt::format(" {:08X}", xe::load_and_swap<uint32_t>(buffer + i));
+    }
+    XELOGE("  XMP {:08X} args:{}", message, words);
+  }
   return X_E_FAIL;
 }
 

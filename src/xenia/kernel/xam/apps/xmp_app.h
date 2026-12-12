@@ -12,6 +12,7 @@
 
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/app_manager.h"
+#include "xenia/kernel/xenumerator.h"
 
 namespace xe {
 namespace apu {
@@ -327,6 +328,7 @@ class XmpApp : public App {
                                 uint32_t buffer_length) override;
 
  private:
+  XStaticUntypedEnumerator* FindMediaObjectEnumerator(uint32_t block);
   void FillTestMediaObjects(uint32_t block);
 
   xe::global_critical_region global_critical_region_;

@@ -362,6 +362,7 @@ class XmpApp : public App {
   // Per playlist storage: {song handle, record address} of what's playing.
   std::map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> media_records_;
   bool media_device_registered_ = false;
+  uint32_t visualizer_levels_ = 0;
 
   xe::global_critical_region global_critical_region_;
 

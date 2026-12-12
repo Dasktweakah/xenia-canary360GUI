@@ -1463,7 +1463,24 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       }
       return X_E_SUCCESS;
     }
-    case 0x00070033:
+    case 0x00070033: {
+      // Basically360: {client, out pointer} - where the Now Playing
+      // visualizer reads 24 floats of sound levels each frame (an
+      // in-process call). Left unset it read guest address 0 and crashed the
+      // dash on Play Song. Zeros: a flat, quiet visualizer.
+      if (buffer) {
+        const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
+        if (!visualizer_levels_) {
+          visualizer_levels_ = memory_->SystemHeapAlloc(0x100, 0x10);
+          std::memset(memory_->TranslateVirtual(visualizer_levels_), 0, 0x100);
+        }
+        if (args[1]) {
+          xe::store_and_swap<uint32_t>(memory_->TranslateVirtual(args[1]),
+                                       visualizer_levels_);
+        }
+      }
+      return X_E_SUCCESS;
+    }
     case 0x00070051:
     case 0x00070052: {
       // Basically360: status / notification calls the Kinect dashboard

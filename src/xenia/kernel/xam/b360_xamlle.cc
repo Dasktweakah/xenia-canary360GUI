@@ -626,9 +626,15 @@ bool XamLleUiActive() {
     return false;
   }
   // xam 17559's own XamIsUIActive (0x816C7D78): the word at 0x81AA2188.
-  return xe::load_and_swap<uint32_t>(
-             kernel_state()->memory()->TranslateVirtual<uint8_t*>(
-                 0x81AA2188)) != 0;
+  const uint32_t active = xe::load_and_swap<uint32_t>(
+      kernel_state()->memory()->TranslateVirtual<uint8_t*>(0x81AA2188));
+  // (Logged when it changes: a screen of xam's that never lets go of the keys
+  // shows up here.)
+  static std::atomic<uint32_t> last_active{0};
+  if (last_active.exchange(active) != active) {
+    XELOGI("Basically360 xam: UI active word {:08X}", active);
+  }
+  return active != 0;
 }
 
 bool XamLleCallerIsSystem() {

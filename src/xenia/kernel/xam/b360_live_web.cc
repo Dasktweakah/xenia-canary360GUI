@@ -327,11 +327,6 @@ bool DashHomepageFile(const std::string& name, std::vector<uint8_t>* body) {
   return true;
 }
 
-bool DashHasHomepage() {
-  std::string text;
-  return DashEpixFile("emb_homepage.xml", &text, "homepage");
-}
-
 // The ?query's name=value pairs (names lower-case, values decoded).
 std::map<std::string, std::string> QueryParams(const std::string& query) {
   std::map<std::string, std::string> out;
@@ -513,6 +508,11 @@ std::string RawHeaders(const Handle& r) {
 // Only the dashboard: games keep the old behaviour (see xam_net.cc).
 bool Enabled() {
   return cvars::b360_local_live && kernel_state()->title_id() == kDashboardID;
+}
+
+bool DashHasHomepage() {
+  std::string text;
+  return DashEpixFile("emb_homepage.xml", &text, "homepage");
 }
 
 std::optional<std::string> HiveOverride(const std::string& name) {

@@ -32,6 +32,10 @@ DEFINE_string(
     "hard drive. Empty: no sources.",
     "Kernel");
 
+DEFINE_string(b360_xmp_test_accept, "",
+              "Basically360 (testing): unknown XMP messages that succeed "
+              "instead of failing - hex ids separated by commas, or *.",
+              "Kernel");
 DEFINE_string(b360_xmp_test_songs, "",
               "Basically360 (testing): like b360_xmp_test_items, for the song "
               "enumerator XMP 0x70014 opens (items 0x3D8 bytes).",
@@ -948,6 +952,15 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       words += fmt::format(" {:08X}", xe::load_and_swap<uint32_t>(buffer + i));
     }
     XELOGE("  XMP {:08X} args:{}", message, words);
+  }
+  const std::string& accept = cvars::b360_xmp_test_accept;
+  if (accept == "*") {
+    return X_E_SUCCESS;
+  }
+  for (const auto& id : xe::utf8::split(accept, ",")) {
+    if (std::strtoul(std::string(id).c_str(), nullptr, 16) == message) {
+      return X_E_SUCCESS;
+    }
   }
   return X_E_FAIL;
 }

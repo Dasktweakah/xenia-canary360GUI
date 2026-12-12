@@ -617,6 +617,51 @@ bool ComposeEdsQuery(const std::filesystem::path& dir, const std::string& query,
                         : "");
     }
   }
+  if (!want.empty()) {
+    // A search's totals per media group and type, as the search app reads
+    // them (Totals/ResultCounter{Name, Count, MediaItemTypes}); replaces any
+    // in the file.
+    for (std::string* part : {&head, &tail}) {
+      const size_t a = part->find("<Totals>");
+      const size_t b = part->find("</Totals>");
+      if (a != std::string::npos && b != std::string::npos && b > a) {
+        part->erase(a, b + 9 - a);
+      }
+    }
+    std::vector<std::pair<std::string, std::vector<std::string>>> groups;
+    std::map<std::string, size_t> group_counts, type_counts;
+    for (const auto& item : hits) {
+      const std::string group = Element(item, "MediaGroup");
+      const std::string type = Element(item, "MediaItemType");
+      auto g = std::find_if(groups.begin(), groups.end(),
+                            [&](const auto& e) { return e.first == group; });
+      if (g == groups.end()) {
+        groups.push_back({group, {}});
+        g = groups.end() - 1;
+      }
+      if (std::find(g->second.begin(), g->second.end(), type) ==
+          g->second.end()) {
+        g->second.push_back(type);
+      }
+      group_counts[group]++;
+      type_counts[group + "/" + type]++;
+    }
+    std::string totals = "<Totals>";
+    for (const auto& [group, group_types] : groups) {
+      totals += "<ResultCounter><Name>" + group + "</Name><Count>" +
+                std::to_string(group_counts[group]) +
+                "</Count><MediaItemTypes>";
+      for (const auto& type : group_types) {
+        totals += "<ResultCounter><Name>" + type + "</Name><Count>" +
+                  std::to_string(type_counts[group + "/" + type]) +
+                  "</Count></ResultCounter>";
+      }
+      totals += "</MediaItemTypes></ResultCounter>";
+    }
+    totals += "</Totals>";
+    const size_t items_end = tail.find("</Items>");
+    tail.insert(items_end == std::string::npos ? 0 : items_end + 8, totals);
+  }
   *out = head;
   for (size_t i = from; i < to; i++) {
     *out += hits[i];
@@ -681,6 +726,11 @@ bool ComposeSuggestions(const std::filesystem::path& dir,
 void Serve(Handle& r) {
   std::string path = r.object;
   size_t q = path.find_first_of("?#");
+  if (q == std::string::npos) {
+    // The search app adds "&format=jpg" to an image's ResizeUrl as if it
+    // already had a query ("...boxartlg.jpg&format=jpg").
+    q = path.find('&');
+  }
   std::string query;
   if (q != std::string::npos) {
     query = path.substr(q);

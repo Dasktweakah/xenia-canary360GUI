@@ -403,6 +403,42 @@ void XmpApp::FillTestMediaObjects(uint32_t block, const std::string& spec,
   XELOGI("XMP 7001C: {} test items", count);
 }
 
+// Basically360: writes the index'th source of b360_media_sources as the
+// 0xB4-byte record the Kinect dashboard (13604) reads: 0x00 a 0x28-byte id it
+// matches sources by between calls, 0x28 the source type (0: hard drive;
+// 1-3: portable devices; 4: disc; 6-7: computers), 0x2C flags (0x400: a
+// camera), 0x30 a kind (5: usable). False if there is no such source.
+bool XmpApp::WriteMediaSource(uint32_t index, uint32_t guest_address) {
+  uint32_t n = 0;
+  for (const auto& item : xe::utf8::split(cvars::b360_media_sources, ",")) {
+    uint32_t words[3] = {0, 0, 0};
+    size_t field = 0;
+    for (const auto& part : xe::utf8::split(item, ":")) {
+      if (field < 3) {
+        words[field++] = static_cast<uint32_t>(
+            std::strtoul(std::string(part).c_str(), nullptr, 0));
+      }
+    }
+    if (!field) {
+      continue;
+    }
+    if (n++ != index) {
+      continue;
+    }
+    uint8_t* entry = memory_->TranslateVirtual<uint8_t*>(guest_address);
+    std::memset(entry, 0, 0xB4);
+    const std::string id = fmt::format("b360src{}", index);
+    std::memcpy(entry, id.data(), id.size());
+    xe::store_and_swap<uint32_t>(entry + 0x28, words[0]);
+    xe::store_and_swap<uint32_t>(entry + 0x2C, words[1]);
+    xe::store_and_swap<uint32_t>(entry + 0x30, words[2]);
+    XELOGI("XMP media source {}: type {} flags {:08X} kind {}", index, words[0],
+           words[1], words[2]);
+    return true;
+  }
+  return false;
+}
+
 X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
                                       uint32_t buffer_length) {
   // NOTE: buffer_length may be zero or valid.
@@ -694,31 +730,9 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       // 0x28 the source type (0: hard drive; 1-3: portable devices; 4: disc;
       // 6-7: computers), 0x2C flags (0x400: a camera), 0x30 a kind.
       uint32_t count = 0;
-      for (const auto& item : xe::utf8::split(cvars::b360_media_sources, ",")) {
-        if (count >= kMaxSourcesForMediaPlayer) {
-          break;
-        }
-        uint32_t words[3] = {0, 0, 0};
-        size_t field = 0;
-        for (const auto& part : xe::utf8::split(item, ":")) {
-          if (field < 3) {
-            words[field++] = static_cast<uint32_t>(
-                std::strtoul(std::string(part).c_str(), nullptr, 0));
-          }
-        }
-        if (!field) {
-          continue;
-        }
-        uint8_t* entry = kernel_state_->memory()->TranslateVirtual<uint8_t*>(
-            args->media_resources_ptr.get() + count * 0xB4);
-        std::memset(entry, 0, 0xB4);
-        const std::string id = fmt::format("b360src{}", count);
-        std::memcpy(entry, id.data(), id.size());
-        xe::store_and_swap<uint32_t>(entry + 0x28, words[0]);
-        xe::store_and_swap<uint32_t>(entry + 0x2C, words[1]);
-        xe::store_and_swap<uint32_t>(entry + 0x30, words[2]);
-        XELOGI("XMPGetMediaSources: source {} type {} flags {:08X} kind {}",
-               count, words[0], words[1], words[2]);
+      while (count < kMaxSourcesForMediaPlayer &&
+             WriteMediaSource(count,
+                              args->media_resources_ptr.get() + count * 0xB4)) {
         ++count;
       }
 
@@ -825,16 +839,18 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       XMP_GET_MEDIA_SOURCE* args =
           reinterpret_cast<XMP_GET_MEDIA_SOURCE*>(buffer);
 
-      XELOGD(
-          "XMPGetMediaSource({:08X}, {:08X}, {:08X}), "
-          "unimplemented",
-          uint32_t(args->xmp_client.get()), args->unk1.get(),
-          args->media_resources_ptr.get());
+      XELOGD("XMPGetMediaSource({:08X}, {:08X}, {:08X})",
+             uint32_t(args->xmp_client.get()), args->unk1.get(),
+             args->media_resources_ptr.get());
       if (!args->media_resources_ptr) {
         return X_E_INVALIDARG;
       }
-      // Until valid source information provided
-      return X_E_FAIL;  // X_E_SUCCESS
+      // Basically360: the source the media player uses - the first of
+      // b360_media_sources (the Kinect dash asks before Play Song).
+      if (!WriteMediaSource(0, args->media_resources_ptr.get())) {
+        return X_E_FAIL;
+      }
+      return X_E_SUCCESS;
     }
     case 0x0007001C: {
       // Basically360: opens a media object enumerator that the caller made

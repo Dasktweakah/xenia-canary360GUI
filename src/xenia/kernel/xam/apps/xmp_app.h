@@ -328,6 +328,7 @@ class XmpApp : public App {
                                 uint32_t buffer_length) override;
 
  private:
+  bool WriteMediaSource(uint32_t index, uint32_t guest_address);
   XStaticUntypedEnumerator* FindMediaObjectEnumerator(uint32_t block);
   void FillTestMediaObjects(uint32_t block, const std::string& spec,
                             uint32_t size);

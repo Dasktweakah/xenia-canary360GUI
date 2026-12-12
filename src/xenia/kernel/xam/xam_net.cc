@@ -528,18 +528,32 @@ void DeliverPacket(Memory* memory,
 }
 }  // namespace
 
-dword_result_t NetDll_WSARecvFrom_entry(
-    dword_t caller, dword_t socket_handle, pointer_t<XWSABUF> buffers_ptr,
-    dword_t buffer_count, lpdword_t num_bytes_recv, lpdword_t flags_ptr,
-    pointer_t<XSOCKADDR_IN> from_ptr, lpdword_t from_len_ptr,
-    pointer_t<XWSAOVERLAPPED> overlapped_ptr, lpvoid_t completion_routine_ptr) {
+// WSARecvFrom and WSARecv (which is WSARecvFrom with no from address).
+static uint32_t RecvFromImpl(uint32_t socket_handle, uint32_t buffers_guest,
+                             uint32_t buffer_count, uint32_t num_bytes_guest,
+                             uint32_t flags_guest, uint32_t from_guest,
+                             uint32_t from_len_guest,
+                             uint32_t overlapped_guest) {
+  Memory* memory = kernel_memory();
+  auto buffers_ptr = memory->TranslateVirtual<XWSABUF*>(buffers_guest);
+  auto num_bytes_recv =
+      num_bytes_guest
+          ? memory->TranslateVirtual<xe::be<uint32_t>*>(num_bytes_guest)
+          : nullptr;
+  auto flags_ptr =
+      flags_guest ? memory->TranslateVirtual<xe::be<uint32_t>*>(flags_guest)
+                  : nullptr;
+  auto overlapped_ptr =
+      overlapped_guest
+          ? memory->TranslateVirtual<XWSAOVERLAPPED*>(overlapped_guest)
+          : nullptr;
   auto socket =
       kernel_state()->object_table()->LookupObject<XSocket>(socket_handle);
   if (!socket) {
     XThread::SetLastError(uint32_t(X_WSAError::X_WSAENOTSOCK));
     return -1;
   }
-  if (!buffers_ptr || !buffer_count) {
+  if (!buffers_guest || !buffer_count) {
     XThread::SetLastError(uint32_t(X_WSAError::X_WSAEFAULT));
     return -1;
   }
@@ -549,9 +563,6 @@ dword_result_t NetDll_WSARecvFrom_entry(
     buffers.emplace_back(buffers_ptr[i].buf_ptr, buffers_ptr[i].len);
     total += buffers_ptr[i].len;
   }
-  Memory* memory = kernel_memory();
-  const uint32_t from_guest = from_ptr.guest_address();
-  const uint32_t from_len_guest = from_len_ptr.guest_address();
 
   // A packet already waiting is received now.
   std::vector<uint8_t> data(std::max<uint32_t>(total, 1));
@@ -584,7 +595,6 @@ dword_result_t NetDll_WSARecvFrom_entry(
 
   // Otherwise the receive completes when a packet arrives: the OVERLAPPED
   // gets its status and length, and its event is set.
-  const uint32_t overlapped_guest = overlapped_ptr.guest_address();
   overlapped_ptr->internal = X_STATUS_PENDING;
   overlapped_ptr->internal_high = 0;
   const uint32_t event_handle = overlapped_ptr->event_handle;
@@ -614,8 +624,32 @@ dword_result_t NetDll_WSARecvFrom_entry(
   XThread::SetLastError(kWsaIoPending);
   return -1;
 }
+
+dword_result_t NetDll_WSARecvFrom_entry(
+    dword_t caller, dword_t socket_handle, pointer_t<XWSABUF> buffers_ptr,
+    dword_t buffer_count, lpdword_t num_bytes_recv, lpdword_t flags_ptr,
+    pointer_t<XSOCKADDR_IN> from_ptr, lpdword_t from_len_ptr,
+    pointer_t<XWSAOVERLAPPED> overlapped_ptr, lpvoid_t completion_routine_ptr) {
+  return RecvFromImpl(socket_handle, buffers_ptr.guest_address(), buffer_count,
+                      num_bytes_recv.guest_address(), flags_ptr.guest_address(),
+                      from_ptr.guest_address(), from_len_ptr.guest_address(),
+                      overlapped_ptr.guest_address());
+}
 DECLARE_XAM_EXPORT2(NetDll_WSARecvFrom, kNetworking, kImplemented,
                     kHighFrequency);
+
+// Basically360: NXE's Test Xbox LIVE Connection receives its MTU probes'
+// answers with WSARecv (overlapped). It had no handler, so it returned its
+// first argument and nothing was ever received.
+dword_result_t NetDll_WSARecv_entry(
+    dword_t caller, dword_t socket_handle, pointer_t<XWSABUF> buffers_ptr,
+    dword_t buffer_count, lpdword_t num_bytes_recv, lpdword_t flags_ptr,
+    pointer_t<XWSAOVERLAPPED> overlapped_ptr, lpvoid_t completion_routine_ptr) {
+  return RecvFromImpl(socket_handle, buffers_ptr.guest_address(), buffer_count,
+                      num_bytes_recv.guest_address(), flags_ptr.guest_address(),
+                      0, 0, overlapped_ptr.guest_address());
+}
+DECLARE_XAM_EXPORT2(NetDll_WSARecv, kNetworking, kImplemented, kHighFrequency);
 
 // Basically360: the result of an overlapped receive (see WSARecvFrom).
 dword_result_t NetDll_WSAGetOverlappedResult_entry(
@@ -659,6 +693,54 @@ dword_result_t NetDll_WSAGetOverlappedResult_entry(
 DECLARE_XAM_EXPORT2(NetDll_WSAGetOverlappedResult, kNetworking, kImplemented,
                     kHighFrequency);
 
+// Basically360: the pretend Xbox LIVE servers. XNetLogonGetDnsString names
+// them (as an address, so no DNS lookup), and what a title sends there is
+// answered by sending it straight back to the sender's own socket (through
+// the host's loopback), as Xbox LIVE's test servers answered NXE's Test Xbox
+// LIVE Connection: its MTU probes (1336 and 200 bytes of UDP) need an answer
+// or it reports "Your network doesn't have a sufficient MTU setting".
+// 192.0.2.36 is in TEST-NET-1 (RFC 5737), which no network routes.
+static constexpr uint32_t kPretendLiveServer = 0xC0000224;  // 192.0.2.36
+constexpr char kPretendLiveServerText[] = "192.0.2.36";
+
+static bool EchoIfPretendLive(XSocket* socket, uint8_t* data, uint32_t length,
+                              const XSOCKADDR_IN* to) {
+  if (!cvars::xnet_online || !to ||
+      uint32_t(to->sin_addr) != kPretendLiveServer) {
+    return false;
+  }
+  sockaddr_in self = {};
+  int self_len = sizeof(self);
+  if (XFAILED(
+          socket->GetSockName(reinterpret_cast<uint8_t*>(&self), &self_len))) {
+    return true;  // nowhere to answer: dropped, as an unreachable server
+  }
+  N_XSOCKADDR_IN back = {};
+  back.sin_family = 2;  // AF_INET
+  back.sin_port = ntohs(self.sin_port);
+  const uint32_t own = ntohl(self.sin_addr.s_addr);
+  back.sin_addr = own ? own : INADDR_LOOPBACK;
+  socket->SendTo(data, length, 0, &back, sizeof(back));
+  XELOGI(
+      "Basically360 net: {} bytes to the pretend Xbox LIVE server (port {}) "
+      "answered with themselves",
+      length, uint16_t(to->sin_port));
+  return true;
+}
+
+dword_result_t XNetLogonGetDnsString_entry(dword_t index, lpstring_t buffer,
+                                           dword_t size) {
+  if (!buffer || !size) {
+    return X_E_INVALIDARG;
+  }
+  const std::string text = cvars::xnet_online ? kPretendLiveServerText : "";
+  const uint32_t count = std::min<uint32_t>(uint32_t(text.size()), size - 1);
+  std::memcpy(buffer.host_address(), text.data(), count);
+  buffer.host_address()[count] = 0;
+  return 0;
+}
+DECLARE_XAM_EXPORT1(XNetLogonGetDnsString, kNetworking, kSketchy);
+
 // If the socket is a VDP socket, buffer 0 is the game data length, and buffer 1
 // is the unencrypted game data.
 dword_result_t NetDll_WSASendTo_entry(
@@ -666,7 +748,6 @@ dword_result_t NetDll_WSASendTo_entry(
     dword_t num_buffers, lpdword_t num_bytes_sent, dword_t flags,
     pointer_t<XSOCKADDR_IN> to_ptr, dword_t to_len,
     pointer_t<XWSAOVERLAPPED> overlapped, lpvoid_t completion_routine) {
-  assert(!overlapped);
   assert(!completion_routine);
 
   auto socket =
@@ -693,10 +774,22 @@ dword_result_t NetDll_WSASendTo_entry(
   }
 
   N_XSOCKADDR_IN native_to(to_ptr);
-  socket->SendTo(combined_buffer_mem.data(), combined_buffer_size, flags,
-                 &native_to, to_len);
-
-  // TODO: Instantly complete overlapped
+  if (!EchoIfPretendLive(socket.get(), combined_buffer_mem.data(),
+                         combined_buffer_size, to_ptr)) {
+    socket->SendTo(combined_buffer_mem.data(), combined_buffer_size, flags,
+                   &native_to, to_len);
+  }
+  if (num_bytes_sent) {
+    *num_bytes_sent = combined_buffer_size;
+  }
+  // A UDP send is done at once: an OVERLAPPED is complete straight away.
+  if (overlapped) {
+    overlapped->internal = X_STATUS_SUCCESS;
+    overlapped->internal_high = combined_buffer_size;
+    if (overlapped->event_handle) {
+      xboxkrnl::xeNtSetEvent(overlapped->event_handle, nullptr);
+    }
+  }
 
   return 0;
 }
@@ -2081,6 +2174,10 @@ dword_result_t NetDll_sendto_entry(dword_t caller, dword_t socket_handle,
     return -1;
   }
 
+  if (EchoIfPretendLive(socket.get(), buf_ptr.as<uint8_t*>(), buf_len,
+                        to_ptr)) {
+    return int32_t(buf_len);
+  }
   N_XSOCKADDR_IN native_to(to_ptr);
   int ret = socket->SendTo(buf_ptr, buf_len, flags, &native_to, to_len);
   if (ret < 0) {

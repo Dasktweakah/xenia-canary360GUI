@@ -146,6 +146,12 @@ DEFINE_string(b360_xam_lle_later, "",
               "w=text (a pointer to that text, UTF-16) or b=size (a pointer "
               "to that many zero bytes).",
               "Kernel");
+DEFINE_bool(b360_xam_lle_sys_ui, true,
+            "Basically360: with b360_xam_lle, tell the title XN_SYS_UI when "
+            "one of xam.xex's own screens (message box, Sign In, keyboard, "
+            "Guide) comes up or goes away, as the console does. Blades waits "
+            "for it after a message box.",
+            "Kernel");
 DEFINE_bool(b360_xam_lle_guide, false,
             "Basically360: with b360_xam_lle, also call xam.xex's "
             "XamShowGuideUI when the Guide button goes down (always on with "
@@ -1043,6 +1049,30 @@ void StartGuideWatch() {
     }
   }).detach();
 }
+// The console's own screens (its message boxes, Sign In, the keyboard, the
+// Guide) mark themselves in xam's UI-active word, and xam tells only its own
+// listeners. Titles listen through Xenia, so each change is passed on as
+// XN_SYS_UI. Blades 6770 waits for XN_SYS_UI = false after a message box
+// before it reads the answer, and took no more presses until it came.
+void StartUiWatch() {
+  if (!cvars::b360_xam_lle_sys_ui) {
+    return;
+  }
+  std::thread([]() {
+    bool was_active = false;
+    for (;;) {
+      std::this_thread::sleep_for(std::chrono::milliseconds(30));
+      const bool active = XamLleUiActive();
+      if (active == was_active) {
+        continue;
+      }
+      was_active = active;
+      XELOGI("Basically360 xam: XN_SYS_UI {}", active);
+      kernel_state()->BroadcastNotification(kXNotificationSystemUI,
+                                            active ? 1 : 0);
+    }
+  }).detach();
+}
 }  // namespace
 
 bool StartXamLle() {
@@ -1056,6 +1086,7 @@ bool StartXamLle() {
   TestInputStart();
   StartThreadDumps();
   StartGuideWatch();
+  StartUiWatch();
 
   // xam's \SystemRoot (huduiskin.xex, signin.xex...): the dashboard's folder,
   // as Xenia links it after the launch - needed now, before the title runs.

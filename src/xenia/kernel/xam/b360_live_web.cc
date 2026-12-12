@@ -10,17 +10,21 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdlib>
+#include <cstring>
 #include <deque>
 #include <filesystem>
 #include <fstream>
 #include <map>
 #include <mutex>
+#include <optional>
 #include <unordered_map>
 #include <vector>
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/string.h"
 #include "xenia/base/string_util.h"
+#include "xenia/base/utf8.h"
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/title_id_utils.h"
@@ -40,6 +44,10 @@ DEFINE_path(b360_live_web_root, "",
 namespace xe {
 namespace kernel {
 namespace xam {
+
+// xam_info.cc: the LiveHive values Basically360 answers.
+std::optional<std::string> B360LiveHive(const std::string& name);
+
 namespace b360web {
 
 namespace {
@@ -86,6 +94,7 @@ struct Handle {
   std::string content_type;
   std::vector<uint8_t> body;
   size_t read_pos = 0;
+  bool ws_stream = false;  // a web service call whose answer is a stream
 };
 
 struct Pending {
@@ -556,10 +565,255 @@ bool ComposeKeywordSearch(const std::filesystem::path& dir,
   return true;
 }
 
+// The text of the first <tag>...</tag> in xml (empty if none).
+std::string Element(const std::string& xml, const std::string& tag) {
+  const size_t a = xml.find("<" + tag + ">");
+  if (a == std::string::npos) {
+    return "";
+  }
+  const size_t from = a + tag.size() + 2;
+  const size_t b = xml.find("</" + tag + ">", from);
+  return b == std::string::npos ? "" : xml.substr(from, b - from);
+}
+
+// An element's text as it reads (A&amp;E is "A&E").
+std::string XmlText(std::string t) {
+  static const std::pair<const char*, const char*> entities[] = {
+      {"&lt;", "<"},   {"&gt;", ">"},  {"&quot;", "\""},
+      {"&apos;", "'"}, {"&#39;", "'"}, {"&amp;", "&"}};
+  for (const auto& e : entities) {
+    size_t p = 0;
+    while ((p = t.find(e.first, p)) != std::string::npos) {
+      t.replace(p, std::strlen(e.first), e.second);
+      p += std::strlen(e.second);
+    }
+  }
+  return t;
+}
+
+// "a.b.c" or "a,b,c" as lower-case parts.
+std::vector<std::string> ListParam(const std::string& value) {
+  std::vector<std::string> out;
+  std::string part;
+  for (char c : value + ".") {
+    if (c == '.' || c == ',') {
+      if (!part.empty()) {
+        out.push_back(Lower(part));
+      }
+      part.clear();
+    } else if (c != ' ') {
+      part += c;
+    }
+  }
+  return out;
+}
+
+// The search app's media searches (EDS, Entertainment Discovery Services:
+// <SearchDataURL>/<locale>/crossMediaGroupSearch?q=..., /browse, /details?
+// ids=..., /related): answered from the folder's "items.xml" - an EDS answer
+// listing every item, which Basically360 writes - keeping the <Item>s that
+// fit the query: q (in the Name, any case), ids (the ID), desiredMediaItemTypes
+// / mediaItemType (the MediaItemType), then maxItems from continuationToken
+// (a plain item count here). The rest of items.xml stays as it is.
+bool ComposeEdsQuery(const std::filesystem::path& dir, const std::string& query,
+                     std::string* out) {
+  auto params = QueryParams(query);
+  std::error_code ec;
+  const auto index = dir / "items.xml";
+  if (!std::filesystem::is_regular_file(index, ec)) {
+    return false;
+  }
+  std::ifstream in(index, std::ios::binary);
+  std::string all((std::istreambuf_iterator<char>(in)),
+                  std::istreambuf_iterator<char>());
+  const size_t first = all.find("<Item>");
+  const size_t last = all.rfind("</Item>");
+  if (first == std::string::npos || last == std::string::npos || last < first) {
+    *out = all;
+    return true;
+  }
+  const size_t end = last + 7;
+  std::string want;
+  if (auto q = params.find("q"); q != params.end()) {
+    want = Lower(q->second);
+  }
+  std::vector<std::string> ids, types;
+  for (const char* name : {"ids", "id"}) {
+    if (auto v = params.find(name); v != params.end()) {
+      ids = ListParam(v->second);
+    }
+  }
+  for (const char* name : {"desiredmediaitemtypes", "mediaitemtype"}) {
+    if (auto v = params.find(name); v != params.end() && types.empty()) {
+      types = ListParam(v->second);
+    }
+  }
+  std::vector<std::string> hits;
+  size_t at = first;
+  while (at != std::string::npos && at < end) {
+    size_t close = all.find("</Item>", at);
+    if (close == std::string::npos) {
+      break;
+    }
+    close += 7;
+    std::string item = all.substr(at, close - at);
+    at = all.find("<Item>", close);
+    if (!want.empty() &&
+        Lower(XmlText(Element(item, "Name"))).find(want) == std::string::npos &&
+        Lower(XmlText(Element(item, "ReducedName"))).find(want) ==
+            std::string::npos) {
+      continue;
+    }
+    if (!ids.empty() && std::find(ids.begin(), ids.end(),
+                                  Lower(Element(item, "ID"))) == ids.end()) {
+      continue;
+    }
+    if (!types.empty() &&
+        std::find(types.begin(), types.end(),
+                  Lower(Element(item, "MediaItemType"))) == types.end()) {
+      continue;
+    }
+    hits.push_back(std::move(item));
+  }
+  size_t skip = 0, count = hits.size();
+  if (auto t = params.find("continuationtoken"); t != params.end()) {
+    skip = std::strtoul(t->second.c_str(), nullptr, 10);
+  }
+  if (auto t = params.find("skipitems"); t != params.end()) {
+    skip = std::strtoul(t->second.c_str(), nullptr, 10);
+  }
+  if (auto m = params.find("maxitems"); m != params.end()) {
+    count = std::max<size_t>(1, std::strtoul(m->second.c_str(), nullptr, 10));
+  }
+  const size_t from = std::min(skip, hits.size());
+  const size_t to = std::min(hits.size(), from + count);
+  std::string head = all.substr(0, first), tail = all.substr(end);
+  // The next page's token, or none.
+  for (std::string* part : {&head, &tail}) {
+    const size_t a = part->find("<ContinuationToken>");
+    const size_t b = part->find("</ContinuationToken>");
+    if (a != std::string::npos && b != std::string::npos && b > a) {
+      part->replace(a, b + 20 - a,
+                    to < hits.size()
+                        ? "<ContinuationToken>" + std::to_string(to) +
+                              "</ContinuationToken>"
+                        : "");
+    }
+  }
+  if (!want.empty()) {
+    // A search's totals per media group and type, as the search app reads
+    // them (Totals/ResultCounter{Name, Count, MediaItemTypes}); replaces any
+    // in the file.
+    for (std::string* part : {&head, &tail}) {
+      const size_t a = part->find("<Totals>");
+      const size_t b = part->find("</Totals>");
+      if (a != std::string::npos && b != std::string::npos && b > a) {
+        part->erase(a, b + 9 - a);
+      }
+    }
+    std::vector<std::pair<std::string, std::vector<std::string>>> groups;
+    std::map<std::string, size_t> group_counts, type_counts;
+    for (const auto& item : hits) {
+      const std::string group = Element(item, "MediaGroup");
+      const std::string type = Element(item, "MediaItemType");
+      auto g = std::find_if(groups.begin(), groups.end(),
+                            [&](const auto& e) { return e.first == group; });
+      if (g == groups.end()) {
+        groups.push_back({group, {}});
+        g = groups.end() - 1;
+      }
+      if (std::find(g->second.begin(), g->second.end(), type) ==
+          g->second.end()) {
+        g->second.push_back(type);
+      }
+      group_counts[group]++;
+      type_counts[group + "/" + type]++;
+    }
+    std::string totals = "<Totals>";
+    for (const auto& [group, group_types] : groups) {
+      totals += "<ResultCounter><Name>" + group + "</Name><Count>" +
+                std::to_string(group_counts[group]) +
+                "</Count><MediaItemTypes>";
+      for (const auto& type : group_types) {
+        totals += "<ResultCounter><Name>" + type + "</Name><Count>" +
+                  std::to_string(type_counts[group + "/" + type]) +
+                  "</Count></ResultCounter>";
+      }
+      totals += "</MediaItemTypes></ResultCounter>";
+    }
+    totals += "</Totals>";
+    const size_t items_end = tail.find("</Items>");
+    tail.insert(items_end == std::string::npos ? 0 : items_end + 8, totals);
+  }
+  *out = head;
+  for (size_t i = from; i < to; i++) {
+    *out += hits[i];
+  }
+  *out += tail;
+  XELOGI("Basically360 web: EDS {} - {} matched, {} to {}", query, hits.size(),
+         from, to);
+  return true;
+}
+
+// The search app's Bing word suggestions as you type (<SearchAutosuggestURL>
+// ?q=...&ds=bbxcomplete): names from the same items.xml that hold the typed
+// text, the ones that start with it first, up to 6 - as the app reads Bing's
+// answer: AS/Results/Suggests/Txt.
+bool ComposeSuggestions(const std::filesystem::path& dir,
+                        const std::string& query, std::string* out) {
+  auto params = QueryParams(query);
+  std::error_code ec;
+  const auto index = dir / "items.xml";
+  if (!std::filesystem::is_regular_file(index, ec)) {
+    return false;
+  }
+  std::ifstream in(index, std::ios::binary);
+  std::string all((std::istreambuf_iterator<char>(in)),
+                  std::istreambuf_iterator<char>());
+  std::string want;
+  if (auto q = params.find("q"); q != params.end()) {
+    want = Lower(q->second);
+  }
+  std::vector<std::string> starts, contains;
+  size_t at = all.find("<Item>");
+  while (at != std::string::npos && !want.empty()) {
+    size_t close = all.find("</Item>", at);
+    if (close == std::string::npos) {
+      break;
+    }
+    const std::string name = Element(all.substr(at, close - at), "Name");
+    at = all.find("<Item>", close);
+    const size_t hit = Lower(XmlText(name)).find(want);
+    if (name.empty() || hit == std::string::npos) {
+      continue;
+    }
+    auto& list = hit == 0 ? starts : contains;
+    if (std::find(list.begin(), list.end(), name) == list.end()) {
+      list.push_back(name);
+    }
+  }
+  starts.insert(starts.end(), contains.begin(), contains.end());
+  if (starts.size() > 6) {
+    starts.resize(6);
+  }
+  *out = "<Response><AS><FullResults>1</FullResults><Results><Type>AS</Type>";
+  for (const auto& name : starts) {
+    *out += "<Suggests><Txt>" + name + "</Txt><Type>AS</Type></Suggests>";
+  }
+  *out += "</Results></AS></Response>";
+  XELOGI("Basically360 web: suggestions for \"{}\" - {}", want, starts.size());
+  return true;
+}
+
 // Fills in a request's response from the web folder.
 void Serve(Handle& r) {
   std::string path = r.object;
   size_t q = path.find_first_of("?#");
+  if (q == std::string::npos) {
+    // The search app adds "&format=jpg" to an image's ResizeUrl as if it
+    // already had a query ("...boxartlg.jpg&format=jpg").
+    q = path.find('&');
+  }
   std::string query;
   if (q != std::string::npos) {
     query = path.substr(q);
@@ -588,6 +842,32 @@ void Serve(Handle& r) {
       (r.host == kHost ? Root() : Root() / xe::to_path(r.host)) / rel;
   std::error_code ec;
   std::string keyword_feed;
+  // (an EDS endpoint - crossMediaGroupSearch, details, browse, related - is
+  // a name in the folder that has items.xml)
+  const bool eds_endpoint =
+      !bad && !std::filesystem::exists(file, ec) &&
+      std::filesystem::is_regular_file(file.parent_path() / "items.xml", ec);
+  if (eds_endpoint && Lower(file.filename().string()) == "qsonhs.aspx" &&
+      ComposeSuggestions(file.parent_path(), query, &keyword_feed)) {
+    r.body.assign(keyword_feed.begin(), keyword_feed.end());
+    r.read_pos = 0;
+    r.status = 200;
+    r.content_type = "application/xml";
+    return;
+  }
+  if (!bad && (eds_endpoint || std::filesystem::is_directory(file, ec)) &&
+      ComposeEdsQuery(eds_endpoint ? file.parent_path() : file, query,
+                      &keyword_feed)) {
+    file = eds_endpoint ? file.parent_path() : file;
+    r.body.assign(keyword_feed.begin(), keyword_feed.end());
+    r.read_pos = 0;
+    r.status = 200;
+    r.content_type = "application/xml";
+    XELOGI("Basically360 web: {} http://{}{} -> 200 ({} bytes) [{}]", r.verb,
+           r.host, r.object, r.body.size(),
+           xe::path_to_utf8(file / "items.xml"));
+    return;
+  }
   if (!bad && std::filesystem::is_directory(file, ec) && !query.empty() &&
       ComposeKeywordSearch(file, query, &keyword_feed)) {
     r.body.assign(keyword_feed.begin(), keyword_feed.end());
@@ -1157,6 +1437,651 @@ bool DoWork(uint32_t session, uint32_t* result) {
   XThread::SetLastError(0);
   *result = 1;
   return true;
+}
+
+// ---------------------------------------------------------------------------
+// Xbox LIVE web service calls (XLIVEBASE 0x58072, 0x5806B, 0x5806D..F), as the
+// 17559 search app (Dash.Search.xex) and Home's Bing tile (Dash.Search.lex)
+// make them. Worked out from the app's own wrappers (Dash.Search.xex
+// 0x9AD70BB0..0x9AD70F48) and their callers:
+//   0x58072 (sync)  {url template, request desc, response desc, flags,
+//                    &size}: the working buffer the call needs.
+//   0x5806B (async) {user, url template, method, buffer, buffer size, flags,
+//                    params, params size, request desc, 0, 0, response desc,
+//                    relying party, &handle}: send.
+//   0x5806D (async) {handle, &http status, response, response size}: the
+//                    answer; a "t:stream" response is a dword: the body's
+//                    length, read with 0x5806E.
+//   0x5806E (async) {handle, buffer, size}: the next size bytes of the body.
+//   0x5806F (async) {handle}: done.
+// A descriptor lists the params: name{t:str|wstr|uint|bool,offset:N,size:N,
+// loc:url|qs|hdr,max:N,opt:N} (opt: a dword at N that says it's there). The
+// url template has {LiveHive:Name} and {param} parts; loc:qs params are the
+// query. Only http://b360.live/... is answered (from the web folder); nothing
+// goes to the network.
+// ---------------------------------------------------------------------------
+namespace {
+
+constexpr uint32_t kWsOk = 0;
+constexpr uint32_t kWsFail = 0x80004005;
+
+std::string GuestString(uint32_t address, size_t max = 0x1000) {
+  if (!address) {
+    return "";
+  }
+  auto p = kernel_state()->memory()->TranslateVirtual<const char*>(address);
+  size_t n = 0;
+  while (n < max && p[n]) {
+    n++;
+  }
+  return std::string(p, n);
+}
+
+struct WsField {
+  std::string name, type, loc;
+  uint32_t offset = 0, size = 0, opt = 0;
+  bool has_opt = false;
+};
+
+std::vector<WsField> ParseDescriptor(const std::string& desc) {
+  std::vector<WsField> out;
+  size_t at = 0;
+  while (at < desc.size()) {
+    const size_t brace = desc.find('{', at);
+    if (brace == std::string::npos) {
+      break;
+    }
+    const size_t close = desc.find('}', brace);
+    if (close == std::string::npos) {
+      break;
+    }
+    WsField f;
+    f.name = desc.substr(at, brace - at);
+    while (!f.name.empty() &&
+           (f.name.front() == ',' || f.name.front() == ' ')) {
+      f.name.erase(0, 1);
+    }
+    std::string body = desc.substr(brace + 1, close - brace - 1);
+    size_t s0 = 0;
+    while (s0 <= body.size()) {
+      size_t comma = body.find(',', s0);
+      if (comma == std::string::npos) {
+        comma = body.size();
+      }
+      const std::string kv = body.substr(s0, comma - s0);
+      const size_t colon = kv.find(':');
+      if (colon != std::string::npos) {
+        const std::string k = kv.substr(0, colon), v = kv.substr(colon + 1);
+        const uint32_t n = uint32_t(std::strtoul(v.c_str(), nullptr, 10));
+        if (k == "t") {
+          f.type = v;
+        } else if (k == "loc") {
+          f.loc = v;
+        } else if (k == "offset") {
+          f.offset = n;
+        } else if (k == "size") {
+          f.size = n;
+        } else if (k == "opt") {
+          f.opt = n;
+          f.has_opt = true;
+        }
+      }
+      s0 = comma + 1;
+    }
+    out.push_back(std::move(f));
+    at = close + 1;
+  }
+  return out;
+}
+
+// A param's value from the params block, or nullopt when it isn't there.
+std::optional<std::string> FieldValue(const WsField& f, const uint8_t* params,
+                                      uint32_t params_size) {
+  if (f.offset + std::max<uint32_t>(f.size, 1) > params_size) {
+    return std::nullopt;
+  }
+  if (f.has_opt) {
+    if (f.opt + 4 > params_size ||
+        !xe::load_and_swap<uint32_t>(params + f.opt)) {
+      return std::nullopt;
+    }
+  }
+  const uint8_t* p = params + f.offset;
+  if (f.type == "str") {
+    size_t n = 0;
+    while (n < f.size && p[n]) {
+      n++;
+    }
+    return std::string(reinterpret_cast<const char*>(p), n);
+  }
+  if (f.type == "wstr") {
+    std::u16string w;
+    for (uint32_t i = 0; i + 1 < f.size; i += 2) {
+      const char16_t c = char16_t((p[i] << 8) | p[i + 1]);
+      if (!c) {
+        break;
+      }
+      w += c;
+    }
+    return xe::to_utf8(w);
+  }
+  if (f.type == "uint") {
+    return std::to_string(xe::load_and_swap<uint32_t>(p));
+  }
+  if (f.type == "bool") {
+    return std::string(xe::load_and_swap<uint32_t>(p) ? "true" : "false");
+  }
+  return std::nullopt;
+}
+
+std::string UrlEncode(const std::string& s) {
+  static const char hex[] = "0123456789ABCDEF";
+  std::string out;
+  for (unsigned char c : s) {
+    if (std::isalnum(c) || c == '-' || c == '_' || c == '.' || c == '~') {
+      out += char(c);
+    } else {
+      out += '%';
+      out += hex[c >> 4];
+      out += hex[c & 15];
+    }
+  }
+  return out;
+}
+
+}  // namespace
+
+uint32_t WebServiceSize(uint32_t buffer, uint32_t length) {
+  // (an in-process call: no length given)
+  if (!buffer) {
+    return kWsFail;
+  }
+  auto* args = kernel_state()->memory()->TranslateVirtual<uint8_t*>(buffer);
+  const uint32_t out = xe::load_and_swap<uint32_t>(args + 16);
+  XELOGI("Basically360 web: web service size, url {}",
+         GuestString(xe::load_and_swap<uint32_t>(args + 0)));
+  if (out) {
+    xe::store_and_swap<uint32_t>(
+        kernel_state()->memory()->TranslateVirtual(out), 0x1000);
+  }
+  return kWsOk;
+}
+
+// Builds and answers a web service request: its address from the url
+// template and the request descriptor's params, then the web folder.
+Handle WebServiceRequest(const std::string& url, const std::string& method,
+                         uint32_t params_ptr, uint32_t params_size,
+                         const std::string& req_desc) {
+  auto* memory = kernel_state()->memory();
+  const uint8_t* params =
+      params_ptr ? memory->TranslateVirtual<const uint8_t*>(params_ptr)
+                 : nullptr;
+  const auto fields = ParseDescriptor(req_desc);
+  std::string built;
+  bool ok = true;
+  size_t at = 0;
+  while (at < url.size()) {
+    const size_t a = url.find('{', at);
+    if (a == std::string::npos) {
+      built += url.substr(at);
+      break;
+    }
+    built += url.substr(at, a - at);
+    const size_t b = url.find('}', a);
+    if (b == std::string::npos) {
+      built += url.substr(a);
+      break;
+    }
+    const std::string name = url.substr(a + 1, b - a - 1);
+    std::optional<std::string> v;
+    if (name.rfind("LiveHive:", 0) == 0) {
+      v = B360LiveHive(name.substr(9));
+    } else if (params) {
+      for (const auto& f : fields) {
+        if (f.name == name) {
+          v = FieldValue(f, params, params_size);
+        }
+      }
+    }
+    if (!v) {
+      XELOGW("Basically360 web: web service url {} - no value for {{{}}}", url,
+             name);
+      ok = false;
+    } else {
+      built += *v;
+    }
+    at = b + 1;
+  }
+  std::string query, headers;
+  if (params) {
+    for (const auto& f : fields) {
+      auto v = FieldValue(f, params, params_size);
+      if (!v) {
+        continue;
+      }
+      if (f.loc == "qs") {
+        query += (query.empty() ? "?" : "&") + f.name + "=" + UrlEncode(*v);
+      } else if (f.loc == "hdr") {
+        headers += f.name + ": " + *v + " | ";
+      }
+    }
+  }
+  Handle r;
+  r.kind = Kind::kRequest;
+  r.verb = method.empty() ? "GET" : method;
+  std::string full = built + query;
+  const size_t scheme = full.find("://");
+  if (scheme != std::string::npos) {
+    const size_t slash = full.find('/', scheme + 3);
+    r.host = full.substr(scheme + 3, slash == std::string::npos
+                                         ? std::string::npos
+                                         : slash - scheme - 3);
+    r.object = slash == std::string::npos ? "/" : full.substr(slash);
+  }
+  r.request_headers = headers;
+  if (ok && Lower(r.host) == kHost) {
+    Serve(r);
+  } else {
+    r.status = 404;
+    XELOGI(
+        "Basically360 web: web service {} {} - not answered (only "
+        "http://{}/...)",
+        r.verb, full, kHost);
+  }
+  return r;
+}
+
+uint32_t WebServiceStart(uint32_t buffer, uint32_t length) {
+  if (!buffer || length < 0x38) {
+    return kWsFail;
+  }
+  auto* memory = kernel_state()->memory();
+  auto* args = memory->TranslateVirtual<uint8_t*>(buffer);
+  auto arg = [args](uint32_t o) {
+    return xe::load_and_swap<uint32_t>(args + o);
+  };
+  const std::string resp_desc = GuestString(arg(0x2C), 0x2000);
+  Handle r = WebServiceRequest(GuestString(arg(0x04), 0x800),
+                               GuestString(arg(0x08), 16), arg(0x18), arg(0x1C),
+                               GuestString(arg(0x20), 0x2000));
+  r.ws_stream = resp_desc.find("t:stream") != std::string::npos;
+  if (!r.ws_stream && r.status == 200) {
+    // (0x5806A is the call whose answer is read into the caller's layout)
+    XELOGW(
+        "Basically360 web: web service {}{} wants its answer as {} - not "
+        "done",
+        r.host, r.object, resp_desc.substr(0, 120));
+    r.status = 503;
+  }
+  const uint32_t handle_out = arg(0x34);
+  uint32_t id;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    id = NewHandle(std::move(r));
+  }
+  if (handle_out) {
+    xe::store_and_swap<uint32_t>(memory->TranslateVirtual(handle_out), id);
+  }
+  return kWsOk;
+}
+
+// 0x5806A: the same call with the answer read into the caller's own layout
+// (Lua's Xbox.WebService.CallWebService, EDSHelper.lua's field and rating
+// tokens; the search app's Bing suggestions): {user, url template, method,
+// buffer, buffer size, flags, params, params size, request desc, &HTTP status,
+// response, response size, response desc, relying party}. The response
+// descriptor maps the answer's XML onto the response block:
+//   body{t:item,offset:0,size:N,loc:body}[?{t:item,...,loc:dom}[
+//     Fields{t:str,offset:0,size:1024,loc:dom,max:1024}]]
+// "?" is the document's root element, a name is a child element (a/b: a
+// path), and an item with max/itemsize/countoffset/countsize is a list of
+// up to max such elements, its count at countoffset.
+namespace {
+
+struct XmlNode {
+  std::string name, text;
+  std::vector<XmlNode> children;
+};
+
+// A small XML reader: elements, text, entities; no DTDs.
+bool ParseXml(const std::string& xml, XmlNode* root) {
+  std::vector<XmlNode*> stack;
+  XmlNode doc;
+  stack.push_back(&doc);
+  size_t at = 0;
+  auto unescape = [](std::string t) {
+    static const std::pair<const char*, const char*> entities[] = {
+        {"&lt;", "<"},   {"&gt;", ">"},  {"&quot;", "\""},
+        {"&apos;", "'"}, {"&#39;", "'"}, {"&amp;", "&"}};
+    for (const auto& e : entities) {
+      size_t p = 0;
+      while ((p = t.find(e.first, p)) != std::string::npos) {
+        t.replace(p, std::strlen(e.first), e.second);
+        p += std::strlen(e.second);
+      }
+    }
+    return t;
+  };
+  while (at < xml.size()) {
+    const size_t lt = xml.find('<', at);
+    const std::string text =
+        xml.substr(at, (lt == std::string::npos ? xml.size() : lt) - at);
+    if (!text.empty() && stack.size() > 1) {
+      stack.back()->text += unescape(text);
+    }
+    if (lt == std::string::npos) {
+      break;
+    }
+    if (xml.compare(lt, 4, "<!--") == 0) {
+      const size_t e = xml.find("-->", lt);
+      at = e == std::string::npos ? xml.size() : e + 3;
+      continue;
+    }
+    if (xml.compare(lt, 9, "<![CDATA[") == 0) {
+      const size_t e = xml.find("]]>", lt);
+      if (stack.size() > 1) {
+        stack.back()->text += xml.substr(lt + 9, e - lt - 9);
+      }
+      at = e == std::string::npos ? xml.size() : e + 3;
+      continue;
+    }
+    const size_t gt = xml.find('>', lt);
+    if (gt == std::string::npos) {
+      return false;
+    }
+    std::string tag = xml.substr(lt + 1, gt - lt - 1);
+    at = gt + 1;
+    if (tag.empty() || tag[0] == '?' || tag[0] == '!') {
+      continue;
+    }
+    if (tag[0] == '/') {
+      if (stack.size() > 1) {
+        stack.pop_back();
+      }
+      continue;
+    }
+    const bool empty = tag.back() == '/';
+    if (empty) {
+      tag.pop_back();
+    }
+    std::string name = tag.substr(0, tag.find_first_of(" \t\r\n"));
+    const size_t colon = name.find(':');
+    if (colon != std::string::npos) {
+      name = name.substr(colon + 1);  // (the namespace prefix doesn't matter)
+    }
+    stack.back()->children.push_back({name, "", {}});
+    if (!empty) {
+      stack.push_back(&stack.back()->children.back());
+    }
+  }
+  if (doc.children.empty()) {
+    return false;
+  }
+  *root = std::move(doc.children.front());
+  return true;
+}
+
+struct DescNode {
+  std::string name;
+  std::map<std::string, std::string> props;
+  std::vector<DescNode> children;
+  uint32_t Num(const char* key, uint32_t def = 0) const {
+    auto it = props.find(key);
+    return it == props.end()
+               ? def
+               : uint32_t(std::strtoul(it->second.c_str(), nullptr, 10));
+  }
+  std::string Prop(const char* key) const {
+    auto it = props.find(key);
+    return it == props.end() ? "" : it->second;
+  }
+};
+
+// name{k:v,...}[child,child] lists.
+std::vector<DescNode> ParseDescTree(const std::string& d, size_t& at) {
+  std::vector<DescNode> out;
+  while (at < d.size() && d[at] != ']') {
+    if (d[at] == ',' || d[at] == ' ') {
+      at++;
+      continue;
+    }
+    DescNode n;
+    const size_t brace = d.find('{', at);
+    if (brace == std::string::npos) {
+      at = d.size();
+      break;
+    }
+    n.name = d.substr(at, brace - at);
+    const size_t close = d.find('}', brace);
+    if (close == std::string::npos) {
+      at = d.size();
+      break;
+    }
+    const std::string body = d.substr(brace + 1, close - brace - 1);
+    size_t s0 = 0;
+    while (s0 <= body.size()) {
+      size_t comma = body.find(',', s0);
+      if (comma == std::string::npos) {
+        comma = body.size();
+      }
+      const std::string kv = body.substr(s0, comma - s0);
+      const size_t c = kv.find(':');
+      if (c != std::string::npos) {
+        n.props[kv.substr(0, c)] = kv.substr(c + 1);
+      }
+      s0 = comma + 1;
+    }
+    at = close + 1;
+    if (at < d.size() && d[at] == '[') {
+      at++;
+      n.children = ParseDescTree(d, at);
+      if (at < d.size() && d[at] == ']') {
+        at++;
+      }
+    }
+    out.push_back(std::move(n));
+  }
+  return out;
+}
+
+// The elements a (path) name reaches from an element.
+std::vector<const XmlNode*> Reach(const XmlNode& from,
+                                  const std::string& path) {
+  std::vector<const XmlNode*> level = {&from};
+  size_t start = 0;
+  while (start <= path.size()) {
+    size_t slash = path.find('/', start);
+    if (slash == std::string::npos) {
+      slash = path.size();
+    }
+    const std::string part = path.substr(start, slash - start);
+    std::vector<const XmlNode*> next;
+    for (const XmlNode* n : level) {
+      for (const auto& c : n->children) {
+        if (xe::utf8::equal_case(c.name, part)) {
+          next.push_back(&c);
+        }
+      }
+    }
+    level = std::move(next);
+    start = slash + 1;
+  }
+  return level;
+}
+
+void WriteLeaf(const DescNode& d, const XmlNode& e, uint8_t* base,
+               uint32_t limit) {
+  const uint32_t off = d.Num("offset"), size = d.Num("size");
+  if (off >= limit) {
+    return;
+  }
+  const uint32_t room = std::min(size, limit - off);
+  uint8_t* p = base + off;
+  const std::string type = d.Prop("t");
+  std::string text = e.text;
+  while (!text.empty() && std::isspace(uint8_t(text.back()))) {
+    text.pop_back();
+  }
+  while (!text.empty() && std::isspace(uint8_t(text.front()))) {
+    text.erase(0, 1);
+  }
+  if (type == "str") {
+    if (!room) {
+      return;
+    }
+    const size_t n = std::min<size_t>(text.size(), room - 1);
+    std::memcpy(p, text.data(), n);
+    p[n] = 0;
+  } else if (type == "wstr") {
+    const std::u16string w = xe::to_utf16(text);
+    const size_t n = std::min<size_t>(w.size(), room / 2 ? room / 2 - 1 : 0);
+    for (size_t i = 0; i < n; i++) {
+      xe::store_and_swap<uint16_t>(p + i * 2, uint16_t(w[i]));
+    }
+    if (room >= 2) {
+      xe::store_and_swap<uint16_t>(p + n * 2, 0);
+    }
+  } else if ((type == "uint" || type == "int") && room >= 4) {
+    xe::store_and_swap<uint32_t>(
+        p, uint32_t(std::strtoll(text.c_str(), nullptr, 10)));
+  } else if (type == "bool" && room >= 4) {
+    xe::store_and_swap<uint32_t>(p, Lower(text) == "true" || text == "1");
+  }
+}
+
+void FillItem(const DescNode& d, const XmlNode& e, uint8_t* base,
+              uint32_t limit) {
+  for (const auto& c : d.children) {
+    const bool list = c.props.count("max") && c.props.count("itemsize");
+    std::vector<const XmlNode*> found;
+    if (c.name == "?") {
+      found = {&e};
+    } else {
+      found = Reach(e, c.name);
+    }
+    if (c.Prop("t") == "item" && list) {
+      const uint32_t max = c.Num("max"), item = c.Num("itemsize");
+      const uint32_t off = c.Num("offset");
+      const uint32_t n = std::min<uint32_t>(max, uint32_t(found.size()));
+      const uint32_t count_at = c.Num("countoffset");
+      if (count_at + 4 <= limit) {
+        xe::store_and_swap<uint32_t>(base + count_at, n);
+      }
+      for (uint32_t i = 0; i < n; i++) {
+        const uint32_t at = off + i * item;
+        if (at >= limit) {
+          break;
+        }
+        FillItem(c, *found[i], base + at, std::min(item, limit - at));
+      }
+    } else if (c.Prop("t") == "item") {
+      if (!found.empty() && c.Num("offset") < limit) {
+        FillItem(c, *found[0], base + c.Num("offset"), limit - c.Num("offset"));
+      }
+    } else if (!found.empty()) {
+      WriteLeaf(c, *found[0], base, limit);
+    }
+  }
+}
+
+}  // namespace
+
+uint32_t WebServiceCall(uint32_t buffer, uint32_t length) {
+  if (!buffer || length < 0x38) {
+    return kWsFail;
+  }
+  auto* memory = kernel_state()->memory();
+  auto* args = memory->TranslateVirtual<uint8_t*>(buffer);
+  auto arg = [args](uint32_t o) {
+    return xe::load_and_swap<uint32_t>(args + o);
+  };
+  const std::string resp_desc = GuestString(arg(0x30), 0x4000);
+  Handle r = WebServiceRequest(GuestString(arg(0x04), 0x800),
+                               GuestString(arg(0x08), 16), arg(0x18), arg(0x1C),
+                               GuestString(arg(0x20), 0x4000));
+  const uint32_t out = arg(0x28), out_size = arg(0x2C);
+  bool filled = false;
+  if (r.status == 200 && out && out_size) {
+    XmlNode root;
+    size_t at = 0;
+    auto tree = ParseDescTree(resp_desc, at);
+    if (ParseXml(std::string(r.body.begin(), r.body.end()), &root) &&
+        !tree.empty()) {
+      uint8_t* p = memory->TranslateVirtual<uint8_t*>(out);
+      std::memset(p, 0, out_size);
+      // body{...}[?{...}[...]]: the root element fills the response block.
+      FillItem(tree[0], root, p + tree[0].Num("offset"),
+               out_size - std::min(out_size, tree[0].Num("offset")));
+      filled = true;
+    }
+  }
+  XELOGI("Basically360 web: web service call {}{} -> {}{}", r.host, r.object,
+         r.status, filled ? " (read into the caller's layout)" : "");
+  // +0x24: where the answer's HTTP status goes (the search app takes < 300
+  // as an answer; Dash.Search.xex 0x9AD694C4).
+  const uint32_t status_out = arg(0x24);
+  const uint32_t status = r.status;
+  if (status_out) {
+    xe::store_and_swap<uint32_t>(memory->TranslateVirtual(status_out), status);
+  }
+  return status == 200 && filled ? kWsOk : kWsFail;
+}
+
+uint32_t WebServiceResponse(uint32_t buffer, uint32_t length) {
+  if (!buffer || length < 16) {
+    return kWsFail;
+  }
+  auto* memory = kernel_state()->memory();
+  auto* args = memory->TranslateVirtual<uint8_t*>(buffer);
+  const uint32_t id = xe::load_and_swap<uint32_t>(args + 0);
+  const uint32_t status_ptr = xe::load_and_swap<uint32_t>(args + 4);
+  const uint32_t out = xe::load_and_swap<uint32_t>(args + 8);
+  const uint32_t out_size = xe::load_and_swap<uint32_t>(args + 12);
+  std::lock_guard<std::mutex> lock(mutex_);
+  Handle* r = Find(id);
+  if (!r) {
+    return kWsFail;
+  }
+  if (status_ptr) {
+    xe::store_and_swap<uint32_t>(memory->TranslateVirtual(status_ptr),
+                                 r->status);
+  }
+  if (out && out_size >= 4 && r->ws_stream) {
+    xe::store_and_swap<uint32_t>(memory->TranslateVirtual(out),
+                                 uint32_t(r->body.size()));
+  }
+  return kWsOk;
+}
+
+uint32_t WebServiceRead(uint32_t buffer, uint32_t length) {
+  if (!buffer || length < 12) {
+    return kWsFail;
+  }
+  auto* memory = kernel_state()->memory();
+  auto* args = memory->TranslateVirtual<uint8_t*>(buffer);
+  const uint32_t id = xe::load_and_swap<uint32_t>(args + 0);
+  const uint32_t out = xe::load_and_swap<uint32_t>(args + 4);
+  const uint32_t size = xe::load_and_swap<uint32_t>(args + 8);
+  std::lock_guard<std::mutex> lock(mutex_);
+  Handle* r = Find(id);
+  if (!r || !out) {
+    return kWsFail;
+  }
+  const size_t n = std::min<size_t>(size, r->body.size() - r->read_pos);
+  std::memcpy(memory->TranslateVirtual(out), r->body.data() + r->read_pos, n);
+  r->read_pos += n;
+  return kWsOk;
+}
+
+uint32_t WebServiceClose(uint32_t buffer, uint32_t length) {
+  if (!buffer || length < 4) {
+    return kWsFail;
+  }
+  const uint32_t id = xe::load_and_swap<uint32_t>(
+      kernel_state()->memory()->TranslateVirtual<uint8_t*>(buffer));
+  std::lock_guard<std::mutex> lock(mutex_);
+  handles_.erase(id);
+  return kWsOk;
 }
 
 }  // namespace b360web

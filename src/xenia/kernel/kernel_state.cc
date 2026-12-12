@@ -336,6 +336,17 @@ void KernelState::RegisterModule(XModule* module) {}
 
 void KernelState::UnregisterModule(XModule* module) {}
 
+object_ref<UserModule> KernelState::GetUserModuleByAddress(uint32_t address) {
+  auto lock = global_critical_region_.Acquire();
+  for (auto& user_module : user_modules_) {
+    if (user_module->xex_module() &&
+        user_module->xex_module()->ContainsAddress(address)) {
+      return user_module;
+    }
+  }
+  return nullptr;
+}
+
 bool KernelState::RegisterUserModule(object_ref<UserModule> module) {
   auto lock = global_critical_region_.Acquire();
 

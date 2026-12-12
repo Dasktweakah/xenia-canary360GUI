@@ -11,6 +11,7 @@
 #ifndef XENIA_KERNEL_XAM_B360_RELAUNCH_H_
 #define XENIA_KERNEL_XAM_B360_RELAUNCH_H_
 
+#include <cstdint>
 #include <string>
 #include <vector>
 
@@ -31,6 +32,21 @@ std::string CommandLineTarget();
 // closes. Returns only if the new one couldn't be started.
 bool RelaunchXenia(const std::string& target, const std::string& return_to,
                    const std::vector<std::string>& options = {});
+
+// RelaunchXenia for a dashboard switch, with no window closing and opening
+// in view (the picture is already faded to black): this one pauses, starts
+// the next one with --b360_fade_from_pid (it starts black), on the same spot
+// (full screen or the same window placement), and waits for it to say its
+// window is up (SignalHandOff) - up to a minute - before closing. Returns
+// only if the next one couldn't be started or closed before taking over; this
+// one is running again then.
+bool HandOffXenia(const std::string& target,
+                  const std::vector<std::string>& options);
+
+// In the Xenia taking over: tells the one with process ID from_pid (waiting
+// in HandOffXenia) that it may close, and brings this one's window to the
+// front.
+void SignalHandOff(uint32_t from_pid);
 
 // (--b360_dash_resident) The 360's own dashboard starting a game: the game
 // runs in a second Xenia (target "": the title in the loader data) set to just

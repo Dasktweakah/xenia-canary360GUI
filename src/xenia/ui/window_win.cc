@@ -20,6 +20,7 @@
 #include "xenia/ui/virtual_key.h"
 #include "xenia/ui/windowed_app_context_win.h"
 
+#include <cstdio>
 #include <cstdlib>
 #include <cwchar>
 
@@ -36,6 +37,13 @@ DEFINE_string(
     "player), each gets its own part of the screen. Empty, the default, fills "
     "the monitor.",
     "Display");
+
+DEFINE_string(b360_window_placement, "",
+              "Basically360: where the (not full screen) window opens, as "
+              "x,y,width,height of the whole window in desktop pixels, or "
+              "\"max\" for maximized. Set by a dashboard switch so the next "
+              "dashboard's window takes the old one's place.",
+              "UI");
 
 DEFINE_bool(b360_hide_from_taskbar, false,
             "Basically360: Xenia's window never shows on the taskbar or in "
@@ -249,6 +257,26 @@ bool Win32Window::OpenImpl() {
                  reinterpret_cast<LPARAM>(icon_));
   }
 
+  // Basically360: the window of the Xenia a dashboard switch came from.
+  bool show_maximized = false;
+  if (!cvars::b360_window_placement.empty()) {
+    if (cvars::b360_window_placement == "max") {
+      show_maximized = true;
+    } else {
+      long placement[4];
+      if (std::sscanf(cvars::b360_window_placement.c_str(), "%ld,%ld,%ld,%ld",
+                      &placement[0], &placement[1], &placement[2],
+                      &placement[3]) == 4 &&
+          placement[2] > 0 && placement[3] > 0) {
+        SetWindowPos(hwnd_, nullptr, placement[0], placement[1], placement[2],
+                     placement[3], SWP_NOZORDER | SWP_NOACTIVATE);
+      } else {
+        XELOGE("b360_window_placement \"{}\" is not x,y,width,height",
+               cvars::b360_window_placement);
+      }
+    }
+  }
+
   if (IsFullscreen()) {
     // Go fullscreen after setting up everything related to the placement of the
     // non-fullscreen window.
@@ -266,7 +294,8 @@ bool Win32Window::OpenImpl() {
   // Finally show the window (unless it's a split screen copy waiting for its
   // player).
   if (!split_screen_placement_set_ || split_screen_visible_) {
-    ShowWindow(hwnd_, SW_SHOWNORMAL);
+    ShowWindow(hwnd_, (show_maximized && !IsFullscreen()) ? SW_SHOWMAXIMIZED
+                                                          : SW_SHOWNORMAL);
   }
 
   // Report the initial actual state after opening, messages for which might

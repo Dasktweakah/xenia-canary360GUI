@@ -127,9 +127,14 @@ static std::wstring NextCommandLine(
   // The options as they were (they use --name=value), not the target, the
   // profile slots or where to go back.
   for (const auto& a : Arguments()) {
+    // (Nor the hand-over options of a dashboard switch, which are for that
+    // start only, nor full screen, which follows the window as it is now.)
     if (!IsOption(a) || StartsWith(a, L"--logged_profile_slot_") ||
         StartsWith(a, L"--b360_return_to") ||
-        StartsWith(a, L"--b360_prior_title")) {
+        StartsWith(a, L"--b360_prior_title") ||
+        StartsWith(a, L"--b360_fade_from_pid") ||
+        StartsWith(a, L"--b360_window_placement") || a == L"--fullscreen" ||
+        StartsWith(a, L"--fullscreen=")) {
       continue;
     }
     bool given = false;
@@ -177,6 +182,19 @@ static std::wstring NextCommandLine(
       continue;
     }
     command_line += L" " + Quote(a);
+  }
+  // Full screen as the window is now (the user may have changed it since
+  // this one started), unless given.
+  bool fullscreen_given = false;
+  for (const auto& name : names) {
+    fullscreen_given = fullscreen_given || StartsWith(name, L"--fullscreen");
+  }
+  if (!fullscreen_given) {
+    auto* window = kernel_state()->emulator()->display_window();
+    if (window) {
+      command_line += window->IsFullscreen() ? L" --fullscreen=true"
+                                             : L" --fullscreen=false";
+    }
   }
   for (const auto& option : replaced) {
     command_line += L" " + Quote(option);
@@ -235,6 +253,111 @@ static HWND DisplayWindow() {
   return win32 ? win32->hwnd() : nullptr;
 }
 
+static std::wstring HandOffEventName(uint32_t pid) {
+  return L"Local\\Basically360DashHandOff" + std::to_wstring(pid);
+}
+
+bool HandOffXenia(const std::string& target,
+                  const std::vector<std::string>& options_given) {
+  auto* emulator = kernel_state()->emulator();
+  std::vector<std::string> options = options_given;
+  options.push_back("--b360_fade_from_pid=" +
+                    std::to_string(GetCurrentProcessId()));
+  // The same spot: full screen, or the window where it is now.
+  HWND hwnd = DisplayWindow();
+  auto* window = emulator->display_window();
+  const bool fullscreen = window && window->IsFullscreen();
+  options.push_back(std::string("--fullscreen=") +
+                    (fullscreen ? "true" : "false"));
+  if (hwnd && !fullscreen) {
+    RECT rect;
+    if (IsZoomed(hwnd)) {
+      options.push_back("--b360_window_placement=max");
+    } else if (GetWindowRect(hwnd, &rect)) {
+      options.push_back(fmt::format("--b360_window_placement={},{},{},{}",
+                                    rect.left, rect.top, rect.right - rect.left,
+                                    rect.bottom - rect.top));
+    }
+  }
+  std::wstring command_line = NextCommandLine(target, "", false, options);
+  XELOGI("Basically360: handing over to the next Xenia: {}",
+         xe::to_utf8(std::u16string(command_line.begin(), command_line.end())));
+
+  HANDLE ready = CreateEventW(nullptr, TRUE, FALSE,
+                              HandOffEventName(GetCurrentProcessId()).c_str());
+  // Quiet and still while the next one starts (the picture is black).
+  emulator->Pause();
+  config::SaveConfig();
+  xe::FlushLog();
+
+  wchar_t directory[MAX_PATH] = {};
+  GetCurrentDirectoryW(MAX_PATH, directory);
+  STARTUPINFOW startup_info = {};
+  startup_info.cb = sizeof(startup_info);
+  PROCESS_INFORMATION process_info = {};
+  if (!CreateProcessW(nullptr, command_line.data(), nullptr, nullptr, FALSE, 0,
+                      nullptr, directory, &startup_info, &process_info)) {
+    XELOGE("Basically360: couldn't start the next Xenia ({})", GetLastError());
+    if (ready) {
+      CloseHandle(ready);
+    }
+    emulator->Resume();
+    return false;
+  }
+  CloseHandle(process_info.hThread);
+  // Its window may take the front from this one.
+  AllowSetForegroundWindow(process_info.dwProcessId);
+
+  DWORD wait = WAIT_TIMEOUT;
+  if (ready) {
+    HANDLE handles[2] = {ready, process_info.hProcess};
+    wait = WaitForMultipleObjects(2, handles, FALSE, 60000);
+    CloseHandle(ready);
+  } else {
+    // (No event: just give it a few seconds, unless it closes.)
+    wait = WaitForSingleObject(process_info.hProcess, 5000) == WAIT_OBJECT_0
+               ? WAIT_OBJECT_0 + 1
+               : WAIT_TIMEOUT;
+  }
+  if (wait == WAIT_OBJECT_0 + 1) {
+    DWORD exit_code = 0;
+    GetExitCodeProcess(process_info.hProcess, &exit_code);
+    CloseHandle(process_info.hProcess);
+    XELOGE(
+        "Basically360: the next Xenia closed ({:08X}) before taking over - "
+        "staying on this dashboard",
+        exit_code);
+    emulator->Resume();
+    return false;
+  }
+  CloseHandle(process_info.hProcess);
+  if (wait == WAIT_OBJECT_0) {
+    XELOGI("Basically360: the next Xenia's window is up - closing this one");
+    // A moment for its black frame to reach the screen.
+    Sleep(150);
+  } else {
+    XELOGW(
+        "Basically360: the next Xenia didn't say its window was up within a "
+        "minute - closing this one anyway");
+  }
+  xe::FlushLog();
+  TerminateProcess(GetCurrentProcess(), 0);
+  return true;
+}
+
+void SignalHandOff(uint32_t from_pid) {
+  HANDLE ready =
+      OpenEventW(EVENT_MODIFY_STATE, FALSE, HandOffEventName(from_pid).c_str());
+  if (ready) {
+    SetEvent(ready);
+    CloseHandle(ready);
+  }
+  HWND hwnd = DisplayWindow();
+  if (hwnd) {
+    SetForegroundWindow(hwnd);
+  }
+}
+
 bool RunGameBeside(const std::string& target) {
   std::wstring command_line = NextCommandLine(target, "resident", true);
   XELOGI("Basically360: the game in a second Xenia, the dashboard waiting: {}",
@@ -284,6 +407,15 @@ bool RunGameBeside(const std::string& target) {
 #else
 
 std::string CommandLineTarget() { return ""; }
+
+bool HandOffXenia(const std::string& target,
+                  const std::vector<std::string>& options) {
+  (void)target;
+  (void)options;
+  return false;
+}
+
+void SignalHandOff(uint32_t from_pid) { (void)from_pid; }
 
 bool RunGameBeside(const std::string& target) {
   (void)target;

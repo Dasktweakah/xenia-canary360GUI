@@ -321,20 +321,43 @@ bool ComposeDashHome(const std::filesystem::path& folder,
 // host has any. assets.xbox.com/XBOXNCSI.txt is the "can I reach the
 // Internet?" probe of Test Xbox LIVE Connection (NXE 9199): without it the
 // test stops at "Can't access the Internet".
+// notice.xbox.com/xml/<lang>-<country>/servicestatus.xml is Xbox LIVE's list
+// of service alerts, which NXE fetches at start and after the test: a
+// NewDataSet of <Table> elements, each with a <MessageText>. The built-in one
+// has no alerts (every service up); a copy in the web folder's
+// notice.xbox.com folder can post pretend ones.
 bool BuiltInFile(const std::string& host, const std::string& path,
                  std::vector<uint8_t>* body) {
-  if (Lower(host) != "assets.xbox.com") {
-    return false;
-  }
-  if (path.empty()) {
+  const std::string h = Lower(host);
+  const std::string p = Lower(path);
+  if (h == "assets.xbox.com") {
+    if (path.empty()) {
+      return true;
+    }
+    if (p != "/xboxncsi.txt") {
+      return false;
+    }
+    static const char kNcsi[] = "XBOX NCSI";
+    body->assign(kNcsi, kNcsi + sizeof(kNcsi) - 1);
     return true;
   }
-  if (Lower(path) != "/xboxncsi.txt") {
-    return false;
+  if (h == "notice.xbox.com") {
+    if (path.empty()) {
+      return true;
+    }
+    static const char kSuffix[] = "/servicestatus.xml";
+    const size_t n = sizeof(kSuffix) - 1;
+    if (p.compare(0, 5, "/xml/") != 0 || p.size() <= 5 + n ||
+        p.compare(p.size() - n, n, kSuffix) != 0) {
+      return false;
+    }
+    static const char kNoAlerts[] =
+        "<?xml version=\"1.0\" standalone=\"yes\"?>\r\n"
+        "<NewDataSet>\r\n</NewDataSet>\r\n";
+    body->assign(kNoAlerts, kNoAlerts + sizeof(kNoAlerts) - 1);
+    return true;
   }
-  static const char kNcsi[] = "XBOX NCSI";
-  body->assign(kNcsi, kNcsi + sizeof(kNcsi) - 1);
-  return true;
+  return false;
 }
 
 bool DashHomepageFile(const std::string& name, std::vector<uint8_t>* body) {
@@ -600,7 +623,7 @@ void Serve(Handle& r) {
     r.content_type = "text/xml";
   } else if (!bad && BuiltInFile(r.host, path, &r.body)) {
     r.status = 200;
-    r.content_type = "text/plain";
+    r.content_type = ContentType(file);
   } else if (!bad && DashHomepageFile(file.filename().string(), &r.body)) {
     r.status = 200;
     r.content_type = ContentType(file);

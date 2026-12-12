@@ -20,6 +20,7 @@
 #include "xenia/hid/input_system.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xam/stats_store.h"
 #include "xenia/kernel/xam/user_profile.h"
 #include "xenia/kernel/xam/user_settings.h"
@@ -1340,9 +1341,16 @@ dword_result_t XamUserLogonEx_entry(pointer_t<X_PROFILEENUMRESULT> profile_ptr,
   if (slot >= XUserMaxUserCount) {
     slot = 0;
   }
+  // The console's own Sign In (signin.xex, run by the real xam.xex when a
+  // title asks for Sign In - the Blades dashboard's Initial Setup, for one)
+  // signs the picked profile in here and closes. The title then checks for
+  // the sign-in change as soon as the pop-up has gone (XN_SYS_UI), so it's
+  // announced at once, as the console's xam does - held back, Blades' Initial
+  // Setup asked for a profile again.
+  const bool console_signin = b360::XamLleCallerIsSysApp();
 
-  auto run = [xuid, flags, slot](uint32_t& extended_error,
-                                 uint32_t& length) -> X_RESULT {
+  auto run = [xuid, flags, slot, console_signin](uint32_t& extended_error,
+                                                 uint32_t& length) -> X_RESULT {
     auto const profile_manager = kernel_state()->xam_state()->profile_manager();
     const uint32_t f = flags;
 
@@ -1354,6 +1362,12 @@ dword_result_t XamUserLogonEx_entry(pointer_t<X_PROFILEENUMRESULT> profile_ptr,
       }
     } else if (!profile_manager->GetAccount(xuid)) {
       XELOGW("XamUserLogonEx: no profile {:016X}", xuid);
+    } else if (console_signin) {
+      XELOGI(
+          "XamUserLogonEx: {:016X} on controller {} (flags {:08X}) by the "
+          "console's Sign In, announced now",
+          xuid, slot, f);
+      profile_manager->Login(xuid, static_cast<uint8_t>(slot), true);
     } else if (kernel_state()->title_id() == kDashboardID) {
       // The dashboard: signed in now, announced later. Its sign-in thread
       // waits for this to complete and then asks for Sign In

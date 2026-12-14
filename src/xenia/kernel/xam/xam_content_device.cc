@@ -9,14 +9,22 @@
 
 #include "xenia/kernel/xam/xam_content_device.h"
 
+#include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/math.h"
+#include "xenia/base/string.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xenumerator.h"
 #include "xenia/vfs/devices/stfs_xbox.h"
 #include "xenia/xbox.h"
+
+DEFINE_string(b360_hdd_name, "Supe's XBox HDrive",
+              "Basically360: the hard drive's name in every dashboard (its "
+              "Memory / Storage pages, Select Storage Device...). Up to 27 "
+              "characters; empty for the console's own \"Hard Drive\".",
+              "Kernel");
 
 namespace xe {
 namespace kernel {
@@ -60,6 +68,24 @@ const DummyDeviceInfo* GetDummyDeviceInfo(uint32_t device_id) {
   return it == end ? nullptr : *it;
 }
 
+std::u16string GetDeviceDisplayName(const DummyDeviceInfo* device_info) {
+  if (!device_info) {
+    return std::u16string();
+  }
+  if (device_info->device_type == DeviceType::HDD) {
+    std::u16string name = xe::to_utf16(cvars::b360_hdd_name);
+    if (name.empty()) {
+      name = u"Hard Drive";
+    }
+    // X_CONTENT_DEVICE_DATA holds 27 characters and the terminator.
+    if (name.size() > 27) {
+      name.resize(27);
+    }
+    return name;
+  }
+  return std::u16string(device_info->name);
+}
+
 std::vector<const DummyDeviceInfo*> ListStorageDevices(bool include_readonly) {
   // FIXME: Should probably check content flags here instead.
   std::vector<const DummyDeviceInfo*> devices;
@@ -81,7 +107,7 @@ dword_result_t XamContentGetDeviceName_entry(dword_t device_id,
   if (device_info == nullptr) {
     return X_ERROR_DEVICE_NOT_CONNECTED;
   }
-  auto name = std::u16string(device_info->name);
+  auto name = GetDeviceDisplayName(device_info);
   if (name_capacity < name.size() + 1) {
     return X_ERROR_INSUFFICIENT_BUFFER;
   }
@@ -147,7 +173,7 @@ dword_result_t XamContentGetDeviceData_entry(
           ? kernel_state()->content_manager()->GetContentFreeSpace()
           : device_info->free_bytes;
   xe::string_util::copy_and_swap_truncating(
-      device_data->name_chars, device_info->name,
+      device_data->name_chars, GetDeviceDisplayName(device_info),
       xe::countof(device_data->name_chars));
   return X_ERROR_SUCCESS;
 }
@@ -181,11 +207,13 @@ dword_result_t XamContentGetLocalizedDeviceData_entry(
       device_info->device_type == DeviceType::HDD
           ? kernel_state()->content_manager()->GetContentFreeSpace()
           : device_info->free_bytes;
-  // enforces name by device type
-  const std::u16string_view device_name =
-      XDeviceTypeMap.contains(device_info->device_type)
-          ? XDeviceTypeMap.at(device_info->device_type)
-          : u"Storage Device";
+  // enforces name by device type (the hard drive's is b360_hdd_name)
+  const std::u16string device_name =
+      device_info->device_type == DeviceType::HDD
+          ? GetDeviceDisplayName(device_info)
+          : std::u16string(XDeviceTypeMap.contains(device_info->device_type)
+                               ? XDeviceTypeMap.at(device_info->device_type)
+                               : u"Storage Device");
 
   xe::string_util::copy_and_swap_truncating(
       device_data->name_chars, device_name,
@@ -235,7 +263,7 @@ dword_result_t XamContentCreateDeviceEnumerator_entry(dword_t content_type,
               ? kernel_state()->content_manager()->GetContentFreeSpace()
               : device_info->free_bytes;
       xe::string_util::copy_and_swap_truncating(
-          device_data->name_chars, device_info->name,
+          device_data->name_chars, GetDeviceDisplayName(device_info),
           xe::countof(device_data->name_chars));
     }
   }

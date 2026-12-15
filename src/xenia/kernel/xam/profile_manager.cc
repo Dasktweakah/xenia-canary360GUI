@@ -16,6 +16,7 @@
 #include "xenia/emulator.h"
 #include "xenia/hid/input_system.h"
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/xam/b360_startup_hold.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_crypt.h"
 #include "xenia/vfs/devices/host_path_device.h"
 
@@ -130,6 +131,12 @@ ProfileManager::ProfileManager(KernelState* kernel_state,
       XELOGW("Profile {:016X} is saved on more than one slot - slot {} skipped",
              xuid, slot);
       UpdateConfig(0, slot);
+      continue;
+    }
+    // Basically360 (b360_startup_signin = profile): signs in once the
+    // dashboard's loading screen is done, as a console's auto sign-in.
+    if (b360::DeferringProfileSignIn()) {
+      b360::DeferSignIn(slot, xuid);
       continue;
     }
     Login(xuid, slot);

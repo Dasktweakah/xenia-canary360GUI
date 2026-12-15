@@ -13,6 +13,7 @@
 #include "xenia/base/cvar.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_startup_hold.h"
 #include "xenia/kernel/xam/xdbf/gpd_info.h"
 
 DEFINE_bool(xam_signin_live, false,
@@ -30,7 +31,10 @@ namespace kernel {
 namespace xam {
 
 uint32_t UserProfile::signin_state() const {
-  return static_cast<uint32_t>(cvars::xam_signin_live
+  // Basically360: at start-up, signed in to Xbox LIVE only once the
+  // dashboard's loading screen is done (b360_startup_hold).
+  return static_cast<uint32_t>(cvars::xam_signin_live &&
+                                       !b360::HoldingLiveSignIn()
                                    ? SignInState::SignedInToLive
                                    : SignInState::SignedInLocally);
 }

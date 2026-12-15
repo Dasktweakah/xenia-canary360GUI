@@ -18,6 +18,7 @@
 #include <thread>
 #include <vector>
 
+#include "xenia/base/clock.h"
 #include "xenia/base/cvar.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
@@ -41,6 +42,15 @@ DEFINE_string(
     "dashboard switch or Xbox Home (the screen fades over instead).",
     "Kernel");
 
+DEFINE_uint32(
+    b360_boot_animation_ms, 12000,
+    "Basically360: how long the boot animation may hold its last pose "
+    "before the dashboard takes over, counted (in milliseconds of the "
+    "360's own time) from its first frame. The Kinect and Metro ones end by "
+    "themselves sooner; the original (Blades/NXE) one holds its logo until "
+    "told.",
+    "Kernel");
+
 DECLARE_uint32(b360_fade_from_pid);
 
 namespace xe {
@@ -52,9 +62,8 @@ namespace {
 
 using Clock = std::chrono::steady_clock;
 
-// Longest the animation may take (real time) before it's told to stop at
-// once - a console's is about 10 seconds; slow software rendering is slower.
-constexpr auto kMaxAnimation = std::chrono::seconds(120);
+// Longest the animation may take in real time, whatever the guest clock says.
+constexpr auto kMaxAnimation = std::chrono::seconds(300);
 // Longest to wait for its first frame before telling it to finish.
 constexpr auto kMaxFirstFrame = std::chrono::seconds(60);
 
@@ -210,14 +219,22 @@ bool StartBootAnimation(const object_ref<UserModule>& dash,
       CallExport(finish, 0, std::chrono::seconds(5), "Boot animation - finish");
     }
 
-    const auto left = kMaxAnimation - (Clock::now() - start);
-    if (xe::threading::Wait(
-            anim_thread->thread(), false,
-            std::max(
-                std::chrono::duration_cast<std::chrono::milliseconds>(left),
-                std::chrono::milliseconds(0))) !=
-        xe::threading::WaitResult::kSuccess) {
-      XELOGW("Basically360: the boot animation ran too long - stopping it");
+    // The 2010 animations (Kinect, Metro) end by themselves; the original
+    // one can keep holding its logo, so it's told to stop once it has had
+    // its length (guest time, so a slow PC doesn't cut it short).
+    const uint32_t guest_start = xe::Clock::QueryGuestUptimeMillis();
+    bool over = false;
+    while (!(over = xe::threading::Wait(anim_thread->thread(), false,
+                                        std::chrono::milliseconds(50)) ==
+                    xe::threading::WaitResult::kSuccess)) {
+      if (xe::Clock::QueryGuestUptimeMillis() - guest_start >=
+              cvars::b360_boot_animation_ms ||
+          Clock::now() - start >= kMaxAnimation) {
+        break;
+      }
+    }
+    if (!over) {
+      XELOGI("Basically360: boot animation at its end - stopping it");
       if (finish) {
         CallExport(finish, 1, std::chrono::seconds(5), "Boot animation - stop");
       }

@@ -855,6 +855,25 @@ void Serve(Handle& r) {
       (r.host == kHost ? Root() : Root() / xe::to_path(r.host)) / rel;
   std::error_code ec;
   std::string keyword_feed;
+  // The Store's own EDS calls (a pinned app's page: /media/en-us/Details?
+  // ids=...&mediaGroup=AppType) are the search app's under eds\media.
+  if (!bad && r.host == kHost && !std::filesystem::exists(file, ec) &&
+      Lower(path).rfind("/media/", 0) == 0) {
+    std::vector<std::filesystem::path> parts(rel.begin(), rel.end());
+    const std::filesystem::path locale_dir =
+        parts.size() == 3 ? parts[1] : std::filesystem::path();
+    const auto eds_dir = Root() / "eds" / "media";
+    std::filesystem::path match;
+    for (const auto& e : std::filesystem::directory_iterator(eds_dir, ec)) {
+      if (xe::utf8::equal_case(xe::path_to_utf8(e.path().filename()),
+                               xe::path_to_utf8(locale_dir))) {
+        match = e.path();
+      }
+    }
+    if (!match.empty() && !locale_dir.empty()) {
+      file = match / rel.filename();
+    }
+  }
   // (an EDS endpoint - crossMediaGroupSearch, details, browse, related - is
   // a name in the folder that has items.xml)
   const bool eds_endpoint =

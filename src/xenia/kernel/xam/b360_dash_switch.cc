@@ -517,25 +517,33 @@ uint32_t Branch(uint32_t from, uint32_t to, bool link) {
 }  // namespace
 
 namespace {
-// Blades' gamercard (seen in 1888 and 6770): a message handler of its
-// gamercard element loads the scene GamerCard.xur (XamBuildGamercardResource-
-// Locator, then XuiSceneCreate) and, without checking that it loaded, calls a
-// method of the scene object it keeps at [element+0xC]. The only gamercard
-// layout around is 17559 xam's, an XUI v8 scene the Blades XUI (v5) can't
-// read, so the load fails, [element+0xC] stays 0 and 1888 crashes at boot
-// (6770 the first time it shows a gamercard). Each such call gets a check:
-// with no scene, the handler returns its own "can't" error (the path it
-// already takes for an element it can't find) instead of crashing.
+// Blades' gamercard (seen in 1888 and 6770). Its XuiGamerCard element loads
+// the scene GamerCard.xur (XamBuildGamercardResourceLocator, then
+// XuiSceneCreate) and keeps the scene's object at [element+0xC]. The only
+// gamercard layout around is 17559 xam's, an XUI v8 scene the Blades XUI (v5)
+// can't read, so the load always fails, and then:
+//  - creating the element fails (its create handler returns the load's
+//    error), which makes every signed-in blade page (they all hold a
+//    gamercard) come up empty;
+//  - its message and property handlers use [element+0xC] without checking
+//    it, so 1888 crashed at boot (PC 921A5C14).
+// When the load fails, the loader now gives the element a stand-in scene
+// object - a vtable whose methods all return S_OK, and zero properties - and
+// returns S_OK. The blades then show their pages, without a gamercard.
 //
-//   lwz r11, 0(r31)         ; the message
-//   cmpwi cr6, r11, N
-//   bne cr6, +0x2C          ; -> error (lis r3, 0x8007; ori r3, r3, 0x57)
-//   bl LoadGamerCardScene   ; -> b cave
-//   lwz r11, 0x50(r1)       ; the element
-//   lwz r4, 4(r31)
-//   lwz r11, 0xC(r11)       ; its scene - 0 if it didn't load
-//   addi r3, r11, 8
-//   lwz r11, 0(r3)          ; crash
+// The loader's tail (r29 = the element, r30 = &[element+8], the handle):
+//   addi r4, r29, 0xC       ; XuiObjectFromHandle(handle, &[element+0xC])
+//   lwz r3, 0(r30)
+//   bl XuiObjectFromHandle
+//   or. r31, r3, r3
+//   bge +0x14
+//   lwz r3, 0(r30)          ; failed: destroy the scene
+//   bl XuiDestroyObject
+//   li r11, 0
+//   stw r11, 0(r30)
+//   mr r3, r31
+//   addi r1, r1, frame      ; <- every path out of the loader (r3 < 0: failed)
+//   b __restgprlr
 void GuardGamercardScene(UserModule* module, uint32_t build) {
   auto* memory = kernel_state()->memory();
   const uint32_t base = module->xex_module()->base_address();
@@ -583,65 +591,74 @@ void GuardGamercardScene(UserModule* module, uint32_t build) {
   if (!text_start || next_start <= text_end) {
     return;
   }
-  const uint32_t kPattern[] = {0x81610050u, 0x809F0004u, 0x816B000Cu,
-                               0x386B0008u, 0x81630000u};
-  constexpr uint32_t kCaveWords = 8;
-  uint32_t cave = xe::round_up(text_end, 16u);
-  uint32_t guarded = 0;
-  for (uint32_t at = text_start + 12; at + 24 <= text_end; at += 4) {
-    if (word(at + 4) != kPattern[0] || word(at - 12) != 0x817F0000u ||
-        (word(at - 8) & 0xFFFF0000u) != 0x2F0B0000u ||
-        word(at - 4) != 0x409A002Cu ||
-        (word(at) & 0xFC000003u) != 0x48000001u) {
-      continue;
-    }
+  struct Word {
+    uint32_t value, mask;
+  };
+  const Word kTail[] = {
+      {0x389D000Cu, 0xFFFFFFFFu}, {0x807E0000u, 0xFFFFFFFFu},
+      {0x48000001u, 0xFC000003u}, {0x7C7F1B79u, 0xFFFFFFFFu},
+      {0x40800014u, 0xFFFFFFFFu}, {0x807E0000u, 0xFFFFFFFFu},
+      {0x48000001u, 0xFC000003u}, {0x39600000u, 0xFFFFFFFFu},
+      {0x917E0000u, 0xFFFFFFFFu}, {0x7FE3FB78u, 0xFFFFFFFFu},
+      {0x38210000u, 0xFFFF0000u}, {0x48000000u, 0xFC000003u},
+  };
+  constexpr uint32_t kCaveBytes = 0x50;
+  const uint32_t cave = xe::round_up(text_end, 16u);
+  for (uint32_t at = text_start; at + sizeof(kTail) <= text_end; at += 4) {
     bool match = true;
-    for (uint32_t i = 1; i < xe::countof(kPattern); ++i) {
-      match &= word(at + 4 + i * 4) == kPattern[i];
+    for (uint32_t i = 0; match && i < xe::countof(kTail); ++i) {
+      match = (word(at + i * 4) & kTail[i].mask) == kTail[i].value;
     }
     if (!match) {
       continue;
     }
-    if (cave + kCaveWords * 4 > next_start) {
-      XELOGW(
-          "Basically360: dashboard {}: no room left for the gamercard check "
-          "at {:08X}",
-          build, at);
-      break;
+    if (cave + kCaveBytes > next_start) {
+      XELOGW("Basically360: dashboard {}: no room for the gamercard stand-in",
+             build);
+      return;
     }
-    bool free = true;
-    for (uint32_t i = 0; i < kCaveWords; ++i) {
-      free &= word(cave + i * 4) == 0;
+    for (uint32_t i = 0; i < kCaveBytes; i += 4) {
+      if (word(cave + i) != 0) {
+        return;
+      }
     }
-    if (!free) {
-      break;
-    }
-    // bl's target, sign-extended from its 26-bit field.
-    const int32_t offset = int32_t((word(at) & 0x03FFFFFCu) << 6) >> 6;
-    const uint32_t load = at + uint32_t(offset);
-    const uint32_t error = at - 4 + 0x2C;
-    const uint32_t code[kCaveWords] = {
-        Branch(cave + 0x00, load, true),     // bl LoadGamerCardScene
-        0x81610050u,                         // lwz r11, 0x50(r1)
-        0x816B000Cu,                         // lwz r11, 0xC(r11)
-        0x2B0B0000u,                         // cmplwi cr6, r11, 0
-        0x409A0008u,                         // bne cr6, +8
-        Branch(cave + 0x14, error, false),   // b error (no scene)
-        Branch(cave + 0x18, at + 4, false),  // b back (as before)
-        0x4E800020u,  // blr (never reached; ends the code for Xenia's scan)
+    const uint32_t exit = at + 0x28;  // addi r1, r1, frame
+    // The stand-in object (o): its methods (one "li r3, 0; blr") at o+0,
+    // its vtable pointer at o+8, the vtable at o+0x10, and zero properties
+    // up to o+0x30 (the handlers read o+0x20 and o+0x24).
+    const uint32_t o = cave + 0x20;
+    const uint32_t code[] = {
+        0x2C030000u,                           // 00 cmpwi r3, 0
+        0x40800014u,                           // 04 bge 18 (loaded)
+        0x3D600000u | (o >> 16),               // 08 lis r11, o@h
+        0x616B0000u | (o & 0xFFFF),            // 0C ori r11, r11, o@l
+        0x917D000Cu,                           // 10 stw r11, 0xC(r29)
+        0x38600000u,                           // 14 li r3, 0
+        word(exit),                            // 18 addi r1, r1, frame
+        Branch(cave + 0x1C, exit + 4, false),  // 1C b __restgprlr
+        0x38600000u,                           // 20 (o) li r3, 0
+        0x4E800020u,                           // 24     blr
+        o + 0x10,                              // 28 o+8: vtable
+        0,                                     // 2C
+        o,
+        o,
+        o,
+        o,  // 30 vtable
+        0,
+        0,
+        0,
+        0,  // 40 o+0x20...
     };
-    for (uint32_t i = 0; i < kCaveWords; ++i) {
+    static_assert(sizeof(code) == kCaveBytes);
+    for (uint32_t i = 0; i < xe::countof(code); ++i) {
       write(cave + i * 4, code[i]);
     }
-    write(at, Branch(at, cave, false));
-    cave += kCaveWords * 4;
-    ++guarded;
-  }
-  if (guarded) {
+    write(exit, Branch(exit, cave, false));
     XELOGI(
-        "Basically360: dashboard {}: {} gamercard handler(s) now check that "
-        "GamerCard.xur loaded",
-        build, guarded);
+        "Basically360: dashboard {}: the gamercard gets a stand-in when "
+        "GamerCard.xur can't load (loader at {:08X})",
+        build, at);
+    return;
   }
 }
 }  // namespace

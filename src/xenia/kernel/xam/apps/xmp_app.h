@@ -349,6 +349,7 @@ class XmpApp : public App {
   X_HRESULT PlayQueue(uint32_t storage_ptr, uint32_t first);
   int MediaSourceIndexAt(uint32_t guest_address);
   void FillPictures(uint32_t block);
+  void FillVideos(uint32_t block);
   X_HRESULT OpenPictureStream(uint32_t item_ptr, uint32_t what,
                               uint32_t out_stream_ptr);
 

@@ -112,12 +112,20 @@ class XStaticUntypedEnumerator : public XEnumerator {
 
   uint8_t* AppendItem();
 
+  // What WriteItems returns once every item has been handed out
+  // (X_ERROR_NO_MORE_FILES unless set). Basically360: the media player's
+  // (XMP) enumerators end with X_ERROR_NO_MORE_ITEMS on the console, and the
+  // Kinect dashboard's picture and video pages treat anything else as a
+  // failure and drop the list.
+  void set_end_result(uint32_t result) { end_result_ = result; }
+
   uint32_t WriteItems(uint8_t* buffer_data, uint32_t buffer_size,
                       uint32_t* written_count) override;
 
  private:
   size_t item_count_;
   size_t current_item_;
+  uint32_t end_result_ = X_ERROR_NO_MORE_FILES;
   std::vector<uint8_t> buffer_;
 };
 

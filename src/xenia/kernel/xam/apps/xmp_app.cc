@@ -30,6 +30,9 @@
 #include "xenia/apu/b360_media_library.h"
 #include "xenia/vfs/devices/host_path_device.h"
 
+#include "third_party/stb/stb_image.h"
+#include "third_party/stb/stb_image_write.h"
+
 DEFINE_string(
     b360_media_sources, "0:0xFFFFFBFF:5",
     "Basically360: media sources XMPGetMediaSources reports to the dashboards' "
@@ -41,12 +44,13 @@ DEFINE_string(
     "Kernel");
 
 DEFINE_string(
-    b360_media_picture_source, "",
-    "Basically360 (work in progress): a source (type:flags:kind, as in "
-    "b360_media_sources) for the dashboards' Picture Library to show "
-    "b360\\Media\\Pictures on, after b360_media_sources. The 360's Picture "
-    "Library has no Hard Drive; \"1:0xFFFFFBCF:5\" lights up Portable Device "
-    "on the Kinect dash, but picking it does nothing yet. Empty: none.",
+    b360_media_picture_source, "2:0xFFFFFBCF:5",
+    "Basically360: a source (type:flags:kind, as in b360_media_sources) the "
+    "dashboards' Picture and Video Libraries show b360\\Media\\Pictures and "
+    "b360\\Media\\Videos on, after b360_media_sources. Their Hard Drive rows "
+    "aren't for your own files (the Picture Library has none, the Video "
+    "Library's is Downloaded Videos), so the files sit on a USB device (type "
+    "2), which lights up Portable Device on the Kinect dash. Empty: none.",
     "Kernel");
 
 DEFINE_string(b360_xmp_test_accept, "",
@@ -729,7 +733,8 @@ X_HRESULT XmpApp::PlayQueue(uint32_t storage_ptr, uint32_t first) {
 // Read(buffer, length, &read) - the slots the Kinect dash's own stream
 // wrapper calls.
 namespace {
-constexpr uint32_t kMediaTypePicture = 0x10;  // our ref type, not the dash's
+constexpr uint32_t kMediaTypePicture = 0x10;  // our ref types, not the dash's
+constexpr uint32_t kMediaTypeVideo = 0x11;
 constexpr uint32_t kStreamVtableSlots = 0x20;
 
 struct HostStream {
@@ -802,6 +807,33 @@ void StreamNotImplemented(cpu::ppc::PPCContext* ctx,
 }
 }  // namespace
 
+namespace {
+// Decodes a PNG, BMP, GIF (first frame), TGA... and encodes it as a baseline
+// JPEG in place. False if the picture couldn't be decoded.
+bool ConvertPictureToJpeg(std::vector<uint8_t>& data) {
+  int width = 0, height = 0, channels = 0;
+  stbi_uc* pixels = stbi_load_from_memory(data.data(), int(data.size()), &width,
+                                          &height, &channels, 3);
+  if (!pixels) {
+    return false;
+  }
+  std::vector<uint8_t> jpeg;
+  const int ok = stbi_write_jpg_to_func(
+      [](void* context, void* bytes, int size) {
+        auto* out = static_cast<std::vector<uint8_t>*>(context);
+        auto* p = static_cast<const uint8_t*>(bytes);
+        out->insert(out->end(), p, p + size);
+      },
+      &jpeg, width, height, 3, pixels, 92);
+  stbi_image_free(pixels);
+  if (!ok || jpeg.empty()) {
+    return false;
+  }
+  data = std::move(jpeg);
+  return true;
+}
+}  // namespace
+
 void XmpApp::FillPictures(uint32_t block) {
   XStaticUntypedEnumerator* target = FindMediaObjectEnumerator(block);
   if (!target) {
@@ -821,6 +853,30 @@ void XmpApp::FillPictures(uint32_t block) {
     xe::store_and_swap<uint32_t>(item + 0x32C, 0x40);
   }
   XELOGI("XMP 7001F: {} pictures", target->item_count());
+}
+
+// Basically360: videos. 0x70022 fills a video enumerator with 0x3A4-byte
+// items: the common header, the name at +0x23C (the Kinect dash shows up to
+// 0x28 characters) and two dwords at +0x37C / +0x380 it copies into each
+// list row (not known yet; left 0).
+void XmpApp::FillVideos(uint32_t block) {
+  XStaticUntypedEnumerator* target = FindMediaObjectEnumerator(block);
+  if (!target) {
+    XELOGW("XMP 70022: no video enumerator at {:08X}", block);
+    return;
+  }
+  RefreshMediaLibrary();
+  auto& library = apu::b360::MediaLibrary::Get();
+  std::lock_guard<std::mutex> lock(library.mutex());
+  const auto& videos = library.videos();
+  for (uint32_t i = 0; i < videos.size(); ++i) {
+    uint8_t* item = target->AppendItem();
+    std::memset(item, 0, 0x3A4);
+    WriteMediaRef(item, kMediaTypeVideo, i);
+    xe::store_and_swap<uint32_t>(item + 0x28, 3);
+    WriteMediaName(item + 0x23C, videos[i].name);
+  }
+  XELOGI("XMP 70022: {} videos", target->item_count());
 }
 
 X_HRESULT XmpApp::OpenPictureStream(uint32_t item_ptr, uint32_t what,
@@ -848,6 +904,16 @@ X_HRESULT XmpApp::OpenPictureStream(uint32_t item_ptr, uint32_t what,
     }
     stream.data.assign(std::istreambuf_iterator<char>(file),
                        std::istreambuf_iterator<char>());
+  }
+  // The dashboard decodes pictures with its own libjpeg (a PNG stopped it at
+  // "not a JPEG file", and its error exit raises an exception Xenia can't
+  // unwind, so it looped on it). Hand it every other format as a JPEG.
+  if (stream.data.size() < 2 || stream.data[0] != 0xFF ||
+      stream.data[1] != 0xD8) {
+    if (!ConvertPictureToJpeg(stream.data)) {
+      XELOGW("XMP 7002C: can't read {} as a picture", xe::path_to_utf8(path));
+      return X_E_FAIL;
+    }
   }
   if (!host_stream_vtable) {
     auto krnl = kernel_state_->GetKernelModule("xboxkrnl.exe");
@@ -1510,8 +1576,10 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
           } else {
             FillPictures(args[6]);
           }
-        } else {
+        } else if (!cvars::b360_xmp_test_videos.empty()) {
           FillTestMediaObjects(args[6], cvars::b360_xmp_test_videos, 0x3A4);
+        } else {
+          FillVideos(args[6]);
         }
       }
       return X_E_SUCCESS;

@@ -110,8 +110,12 @@ void Release(const char* why, int64_t held_ms) {
     return;
   }
   if (mode == Mode::kLive) {
-    const uint32_t slots =
-        static_cast<uint32_t>(profiles->GetUsedUserSlots().to_ulong());
+    uint32_t slots = 0;
+    for (uint32_t i = 0; i < XUserMaxUserCount; ++i) {
+      if (kernel_state()->xam_state()->IsUserSignedIn(i)) {
+        slots |= 1u << i;
+      }
+    }
     if (slots) {
       kernel_state()->BroadcastNotification(kXNotificationSystemSignInChanged,
                                             slots);

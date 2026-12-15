@@ -44,12 +44,13 @@ DEFINE_string(
     "Kernel");
 
 DEFINE_string(
-    b360_media_picture_source, "",
-    "Basically360 (work in progress): a source (type:flags:kind, as in "
-    "b360_media_sources) for the dashboards' Picture Library to show "
-    "b360\\Media\\Pictures on, after b360_media_sources. The 360's Picture "
-    "Library has no Hard Drive; \"1:0xFFFFFBCF:5\" lights up Portable Device "
-    "on the Kinect dash, but picking it does nothing yet. Empty: none.",
+    b360_media_picture_source, "2:0xFFFFFBCF:5",
+    "Basically360: a source (type:flags:kind, as in b360_media_sources) the "
+    "dashboards' Picture and Video Libraries show b360\\Media\\Pictures and "
+    "b360\\Media\\Videos on, after b360_media_sources. Their Hard Drive rows "
+    "aren't for your own files (the Picture Library has none, the Video "
+    "Library's is Downloaded Videos), so the files sit on a USB device (type "
+    "2), which lights up Portable Device on the Kinect dash. Empty: none.",
     "Kernel");
 
 DEFINE_string(b360_xmp_test_accept, "",

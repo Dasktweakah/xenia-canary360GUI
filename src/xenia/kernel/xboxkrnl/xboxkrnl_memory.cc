@@ -8,6 +8,8 @@
  */
 
 #include "xenia/kernel/xboxkrnl/xboxkrnl_memory.h"
+
+#include <algorithm>
 #include "xenia/base/logging.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
@@ -175,8 +177,15 @@ dword_result_t NtAllocateVirtualMemory_entry(lpdword_t base_addr_ptr,
   } else {
     bool top_down = !!(alloc_type & X_MEM_TOP_DOWN);
     heap = kernel_memory()->LookupHeapByType(false, page_size);
-    heap->Alloc(adjusted_size, page_size, allocation_type, protect, top_down,
-                &address);
+    // Like NT, the console hands out new regions on 64 KB boundaries even in
+    // the 4 KB page range (the size is already rounded to 64 KB above). The
+    // system heap code relies on it: the 17559 boot animation's
+    // RtlCreateHeap reserves 0x300000 bytes, and on teardown it writes the
+    // header of the block after its last 64 KB chunk, which falls just past
+    // the region when the base is only 4 KB aligned (3FCFF000 -> write at
+    // 3FFFF002, crash).
+    heap->Alloc(adjusted_size, std::max(page_size, 64u * 1024u),
+                allocation_type, protect, top_down, &address);
   }
   if (!address) {
     // Failed - assume no memory available.

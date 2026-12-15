@@ -30,6 +30,9 @@
 #include "xenia/apu/b360_media_library.h"
 #include "xenia/vfs/devices/host_path_device.h"
 
+#include "third_party/stb/stb_image.h"
+#include "third_party/stb/stb_image_write.h"
+
 DEFINE_string(
     b360_media_sources, "0:0xFFFFFBFF:5",
     "Basically360: media sources XMPGetMediaSources reports to the dashboards' "
@@ -803,6 +806,33 @@ void StreamNotImplemented(cpu::ppc::PPCContext* ctx,
 }
 }  // namespace
 
+namespace {
+// Decodes a PNG, BMP, GIF (first frame), TGA... and encodes it as a baseline
+// JPEG in place. False if the picture couldn't be decoded.
+bool ConvertPictureToJpeg(std::vector<uint8_t>& data) {
+  int width = 0, height = 0, channels = 0;
+  stbi_uc* pixels = stbi_load_from_memory(data.data(), int(data.size()), &width,
+                                          &height, &channels, 3);
+  if (!pixels) {
+    return false;
+  }
+  std::vector<uint8_t> jpeg;
+  const int ok = stbi_write_jpg_to_func(
+      [](void* context, void* bytes, int size) {
+        auto* out = static_cast<std::vector<uint8_t>*>(context);
+        auto* p = static_cast<const uint8_t*>(bytes);
+        out->insert(out->end(), p, p + size);
+      },
+      &jpeg, width, height, 3, pixels, 92);
+  stbi_image_free(pixels);
+  if (!ok || jpeg.empty()) {
+    return false;
+  }
+  data = std::move(jpeg);
+  return true;
+}
+}  // namespace
+
 void XmpApp::FillPictures(uint32_t block) {
   XStaticUntypedEnumerator* target = FindMediaObjectEnumerator(block);
   if (!target) {
@@ -873,6 +903,16 @@ X_HRESULT XmpApp::OpenPictureStream(uint32_t item_ptr, uint32_t what,
     }
     stream.data.assign(std::istreambuf_iterator<char>(file),
                        std::istreambuf_iterator<char>());
+  }
+  // The dashboard decodes pictures with its own libjpeg (a PNG stopped it at
+  // "not a JPEG file", and its error exit raises an exception Xenia can't
+  // unwind, so it looped on it). Hand it every other format as a JPEG.
+  if (stream.data.size() < 2 || stream.data[0] != 0xFF ||
+      stream.data[1] != 0xD8) {
+    if (!ConvertPictureToJpeg(stream.data)) {
+      XELOGW("XMP 7002C: can't read {} as a picture", xe::path_to_utf8(path));
+      return X_E_FAIL;
+    }
   }
   if (!host_stream_vtable) {
     auto krnl = kernel_state_->GetKernelModule("xboxkrnl.exe");

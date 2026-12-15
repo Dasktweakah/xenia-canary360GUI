@@ -21,6 +21,7 @@
 #include "xenia/hid/input_system.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_boot_anim.h"
 #include "xenia/kernel/xam/b360_dash_switch.h"
 #include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_memory.h"
@@ -514,6 +515,10 @@ object_ref<XThread> KernelState::LaunchModule(object_ref<UserModule> module) {
     XELOGE("Could not create launch thread: {:08X}", result);
     return nullptr;
   }
+
+  // Basically360: the console's boot animation first, before a dashboard
+  // (holds this thread until it's over).
+  xam::b360::StartBootAnimation(module, thread);
 
   // Waits for a debugger client, if desired.
   emulator()->processor()->PreLaunch();

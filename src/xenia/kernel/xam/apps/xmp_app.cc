@@ -729,7 +729,8 @@ X_HRESULT XmpApp::PlayQueue(uint32_t storage_ptr, uint32_t first) {
 // Read(buffer, length, &read) - the slots the Kinect dash's own stream
 // wrapper calls.
 namespace {
-constexpr uint32_t kMediaTypePicture = 0x10;  // our ref type, not the dash's
+constexpr uint32_t kMediaTypePicture = 0x10;  // our ref types, not the dash's
+constexpr uint32_t kMediaTypeVideo = 0x11;
 constexpr uint32_t kStreamVtableSlots = 0x20;
 
 struct HostStream {
@@ -821,6 +822,30 @@ void XmpApp::FillPictures(uint32_t block) {
     xe::store_and_swap<uint32_t>(item + 0x32C, 0x40);
   }
   XELOGI("XMP 7001F: {} pictures", target->item_count());
+}
+
+// Basically360: videos. 0x70022 fills a video enumerator with 0x3A4-byte
+// items: the common header, the name at +0x23C (the Kinect dash shows up to
+// 0x28 characters) and two dwords at +0x37C / +0x380 it copies into each
+// list row (not known yet; left 0).
+void XmpApp::FillVideos(uint32_t block) {
+  XStaticUntypedEnumerator* target = FindMediaObjectEnumerator(block);
+  if (!target) {
+    XELOGW("XMP 70022: no video enumerator at {:08X}", block);
+    return;
+  }
+  RefreshMediaLibrary();
+  auto& library = apu::b360::MediaLibrary::Get();
+  std::lock_guard<std::mutex> lock(library.mutex());
+  const auto& videos = library.videos();
+  for (uint32_t i = 0; i < videos.size(); ++i) {
+    uint8_t* item = target->AppendItem();
+    std::memset(item, 0, 0x3A4);
+    WriteMediaRef(item, kMediaTypeVideo, i);
+    xe::store_and_swap<uint32_t>(item + 0x28, 3);
+    WriteMediaName(item + 0x23C, videos[i].name);
+  }
+  XELOGI("XMP 70022: {} videos", target->item_count());
 }
 
 X_HRESULT XmpApp::OpenPictureStream(uint32_t item_ptr, uint32_t what,
@@ -1510,8 +1535,10 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
           } else {
             FillPictures(args[6]);
           }
-        } else {
+        } else if (!cvars::b360_xmp_test_videos.empty()) {
           FillTestMediaObjects(args[6], cvars::b360_xmp_test_videos, 0x3A4);
+        } else {
+          FillVideos(args[6]);
         }
       }
       return X_E_SUCCESS;

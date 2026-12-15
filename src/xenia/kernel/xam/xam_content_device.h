@@ -11,6 +11,7 @@
 #define XENIA_KERNEL_XAM_XAM_CONTENT_DEVICE_H_
 
 #include <cstdint>
+#include <string>
 #include <string_view>
 #include <vector>
 
@@ -43,6 +44,9 @@ struct DummyDeviceInfo {
 };
 
 const DummyDeviceInfo* GetDummyDeviceInfo(uint32_t device_id);
+// The name the console shows for the device: the hard drive's comes from
+// b360_hdd_name (Basically360), the rest are the dummy names.
+std::u16string GetDeviceDisplayName(const DummyDeviceInfo* device_info);
 std::vector<const DummyDeviceInfo*> ListStorageDevices(
     bool include_readonly = false);
 

@@ -77,6 +77,24 @@ jobs:
         # GitHub's machines have it on PATH. On the self-hosted runner use an all-users
         # install if there is one, otherwise a private copy (NuGet package, no installer).
         run: |-
+          # 7-Zip for packaging: on PATH on GitHub's machines, Program Files on the self-hosted
+          # one, otherwise a private copy of 7-Zip's standalone 7zr.exe (named 7z.exe).
+          # Checked first: the Python check below can end the step early.
+          if (-not (Get-Command 7z -ErrorAction SilentlyContinue)) {
+            if (Test-Path "$env:ProgramFiles\7-Zip\7z.exe") {
+              echo "$env:ProgramFiles\7-Zip" >> $env:GITHUB_PATH
+            } else {
+              $zdir = Join-Path $env:RUNNER_TOOL_CACHE "7zr-2409"
+              if (-not (Test-Path "$zdir\7z.exe")) {
+                New-Item -ItemType Directory -Force -Path $zdir | Out-Null
+                Invoke-WebRequest -Uri "https://github.com/ip7z/7zip/releases/download/24.09/7zr.exe" -OutFile "$zdir\7z.exe"
+              }
+              if (-not (Test-Path "$zdir\7z.exe")) {
+                echo "::error:: 7-Zip not found (install it from https://www.7-zip.org)"; exit 1
+              }
+              echo $zdir >> $env:GITHUB_PATH
+            }
+          }
           if (Get-Command python -ErrorAction SilentlyContinue) {
             python --version; exit 0
           }
@@ -94,14 +112,6 @@ jobs:
           echo "Using $($found.FullName)"
           & $found.FullName --version
           echo $found.DirectoryName >> $env:GITHUB_PATH
-          # 7-Zip for packaging: on PATH on GitHub's machines, Program Files on the self-hosted one.
-          if (-not (Get-Command 7z -ErrorAction SilentlyContinue)) {
-            if (Test-Path "$env:ProgramFiles\7-Zip\7z.exe") {
-              echo "$env:ProgramFiles\7-Zip" >> $env:GITHUB_PATH
-            } else {
-              echo "::error:: 7-Zip not found (install it from https://www.7-zip.org)"; exit 1
-            }
-          }
 
       - name: Build Xenia
         run: python xenia-build.py build --config=Release --target=xenia-app

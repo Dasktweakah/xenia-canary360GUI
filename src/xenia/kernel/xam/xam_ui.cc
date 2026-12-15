@@ -714,7 +714,7 @@ dword_result_t XamShowDeviceSelectorUI_entry(
       b360::Available()) {
     std::vector<std::string> fields = {"DEVICESELECTOR", B360Xuid(user_index)};
     for (auto& device_info : devices) {
-      fields.push_back(to_utf8(device_info->name));
+      fields.push_back(to_utf8(GetDeviceDisplayName(device_info)));
     }
     return xeXamDispatchHeadless(
         [device_id_ptr, devices, fields]() -> X_RESULT {
@@ -769,7 +769,7 @@ dword_result_t XamShowDeviceSelectorUI_entry(
 
   cxxopts::OptionNames buttons;
   for (auto& device_info : devices) {
-    buttons.push_back(to_utf8(device_info->name));
+    buttons.push_back(to_utf8(GetDeviceDisplayName(device_info)));
   }
   buttons.push_back("Cancel");
 

@@ -34,9 +34,9 @@ DEFINE_string(
     "Basically360: the console's boot animation, played before a dashboard "
     "starts (as the 360 does at power-on). \"auto\": the one of the "
     "dashboard's era from \"b360\\Boot animations\" beside xenia_canary.exe - "
-    "Original\\bootanim.xex for Blades and NXE (before 12000), "
-    "Kinect\\bootanim.xex for Kinect (12000-15999), Metro\\bootanim.xex for "
-    "Metro (16000 and up); skipped if that file isn't there. A path to a "
+    "Original\\bootanim.xex for Blades and NXE (before 11000), "
+    "Kinect\\bootanim.xex for Kinect (11000-13999), Metro\\bootanim.xex for "
+    "Metro (14000 and up); skipped if that file isn't there. A path to a "
     "bootanim.xex: always that one. \"off\": none. Not played after a "
     "dashboard switch or Xbox Home (the screen fades over instead).",
     "Kernel");
@@ -66,13 +66,13 @@ std::string Lower(std::string s) {
 }
 
 const char* EraFolder(uint32_t dash_build) {
-  if (dash_build < 12000) {
-    return "Original";  // Blades (6770) and NXE (9199): the 2005 animation.
+  if (dash_build < 11000) {
+    return "Original";  // Blades and NXE (up to 9199): the 2005 animation.
   }
-  if (dash_build < 16000) {
-    return "Kinect";  // Kinect (13604): the 2010 animation.
+  if (dash_build < 14000) {
+    return "Kinect";  // Kinect (betas from 11025, retail to 13604): 2010.
   }
-  return "Metro";  // Metro (17502 on): the 17559 update's.
+  return "Metro";  // Metro V1 (14xxx-15574) and V2: the 17559 update's.
 }
 
 std::filesystem::path PickBootAnimation(uint32_t dash_build) {

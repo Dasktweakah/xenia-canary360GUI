@@ -516,6 +516,136 @@ uint32_t Branch(uint32_t from, uint32_t to, bool link) {
 }
 }  // namespace
 
+namespace {
+// Blades' gamercard (seen in 1888 and 6770): a message handler of its
+// gamercard element loads the scene GamerCard.xur (XamBuildGamercardResource-
+// Locator, then XuiSceneCreate) and, without checking that it loaded, calls a
+// method of the scene object it keeps at [element+0xC]. The only gamercard
+// layout around is 17559 xam's, an XUI v8 scene the Blades XUI (v5) can't
+// read, so the load fails, [element+0xC] stays 0 and 1888 crashes at boot
+// (6770 the first time it shows a gamercard). Each such call gets a check:
+// with no scene, the handler returns its own "can't" error (the path it
+// already takes for an element it can't find) instead of crashing.
+//
+//   lwz r11, 0(r31)         ; the message
+//   cmpwi cr6, r11, N
+//   bne cr6, +0x2C          ; -> error (lis r3, 0x8007; ori r3, r3, 0x57)
+//   bl LoadGamerCardScene   ; -> b cave
+//   lwz r11, 0x50(r1)       ; the element
+//   lwz r4, 4(r31)
+//   lwz r11, 0xC(r11)       ; its scene - 0 if it didn't load
+//   addi r3, r11, 8
+//   lwz r11, 0(r3)          ; crash
+void GuardGamercardScene(UserModule* module, uint32_t build) {
+  auto* memory = kernel_state()->memory();
+  const uint32_t base = module->xex_module()->base_address();
+  auto word = [&](uint32_t address) {
+    return xe::load_and_swap<uint32_t>(memory->TranslateVirtual(address));
+  };
+  auto write = [&](uint32_t address, uint32_t value) {
+    // Code pages are read-only once loaded.
+    if (auto heap = memory->LookupHeap(address)) {
+      const uint32_t page = heap->page_size();
+      heap->Protect(address & ~(page - 1), page,
+                    kMemoryProtectRead | kMemoryProtectWrite);
+    }
+    xe::store_and_swap<uint32_t>(memory->TranslateVirtual(address), value);
+  };
+  // The code section and the free (zero) words past its end, from the image's
+  // own PE header (little-endian).
+  auto le32 = [&](uint32_t address) {
+    return xe::load<uint32_t>(memory->TranslateVirtual(address));
+  };
+  auto le16 = [&](uint32_t address) {
+    return xe::load<uint16_t>(memory->TranslateVirtual(address));
+  };
+  if (le16(base) != 0x5A4D) {  // MZ
+    return;
+  }
+  const uint32_t pe = base + le32(base + 0x3C);
+  if (le32(pe) != 0x00004550) {  // PE\0\0
+    return;
+  }
+  const uint32_t section_count = le16(pe + 6);
+  const uint32_t sections = pe + 24 + le16(pe + 20);
+  uint32_t text_start = 0, text_end = 0, next_start = 0;
+  for (uint32_t i = 0; i < section_count; ++i) {
+    const uint32_t header = sections + i * 40;
+    if (std::memcmp(memory->TranslateVirtual(header), ".text\0", 6) == 0) {
+      text_start = base + le32(header + 12);
+      text_end = text_start + le32(header + 8);
+      if (i + 1 < section_count) {
+        next_start = base + le32(header + 40 + 12);
+      }
+      break;
+    }
+  }
+  if (!text_start || next_start <= text_end) {
+    return;
+  }
+  const uint32_t kPattern[] = {0x81610050u, 0x809F0004u, 0x816B000Cu,
+                               0x386B0008u, 0x81630000u};
+  constexpr uint32_t kCaveWords = 8;
+  uint32_t cave = xe::round_up(text_end, 16u);
+  uint32_t guarded = 0;
+  for (uint32_t at = text_start + 12; at + 24 <= text_end; at += 4) {
+    if (word(at + 4) != kPattern[0] || word(at - 12) != 0x817F0000u ||
+        (word(at - 8) & 0xFFFF0000u) != 0x2F0B0000u ||
+        word(at - 4) != 0x409A002Cu ||
+        (word(at) & 0xFC000003u) != 0x48000001u) {
+      continue;
+    }
+    bool match = true;
+    for (uint32_t i = 1; i < xe::countof(kPattern); ++i) {
+      match &= word(at + 4 + i * 4) == kPattern[i];
+    }
+    if (!match) {
+      continue;
+    }
+    if (cave + kCaveWords * 4 > next_start) {
+      XELOGW(
+          "Basically360: dashboard {}: no room left for the gamercard check "
+          "at {:08X}",
+          build, at);
+      break;
+    }
+    bool free = true;
+    for (uint32_t i = 0; i < kCaveWords; ++i) {
+      free &= word(cave + i * 4) == 0;
+    }
+    if (!free) {
+      break;
+    }
+    // bl's target, sign-extended from its 26-bit field.
+    const int32_t offset = int32_t((word(at) & 0x03FFFFFCu) << 6) >> 6;
+    const uint32_t load = at + uint32_t(offset);
+    const uint32_t error = at - 4 + 0x2C;
+    const uint32_t code[kCaveWords] = {
+        Branch(cave + 0x00, load, true),     // bl LoadGamerCardScene
+        0x81610050u,                         // lwz r11, 0x50(r1)
+        0x816B000Cu,                         // lwz r11, 0xC(r11)
+        0x2B0B0000u,                         // cmplwi cr6, r11, 0
+        0x409A0008u,                         // bne cr6, +8
+        Branch(cave + 0x14, error, false),   // b error (no scene)
+        Branch(cave + 0x18, at + 4, false),  // b back (as before)
+        0x4E800020u,  // blr (never reached; ends the code for Xenia's scan)
+    };
+    for (uint32_t i = 0; i < kCaveWords; ++i) {
+      write(cave + i * 4, code[i]);
+    }
+    write(at, Branch(at, cave, false));
+    cave += kCaveWords * 4;
+    ++guarded;
+  }
+  if (guarded) {
+    XELOGI(
+        "Basically360: dashboard {}: {} gamercard handler(s) now check that "
+        "GamerCard.xur loaded",
+        build, guarded);
+  }
+}
+}  // namespace
+
 void PatchDashCode(UserModule* module) {
   if (!module || module->title_id() != kDashboardID || !module->xex_module()) {
     return;
@@ -526,6 +656,7 @@ void PatchDashCode(UserModule* module) {
     return;
   }
   const uint32_t build = info->version().build;
+  GuardGamercardScene(module, build);
   // Only with the patched package (the one with the Dashboard row) in place.
   std::error_code error;
   if (!std::filesystem::is_regular_file(

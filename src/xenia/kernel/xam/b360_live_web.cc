@@ -9,8 +9,10 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <deque>
 #include <filesystem>
 #include <fstream>
@@ -21,6 +23,7 @@
 #include <vector>
 
 #include "xenia/base/cvar.h"
+#include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
 #include "xenia/base/string_util.h"
@@ -852,6 +855,25 @@ void Serve(Handle& r) {
       (r.host == kHost ? Root() : Root() / xe::to_path(r.host)) / rel;
   std::error_code ec;
   std::string keyword_feed;
+  // The Store's own EDS calls (a pinned app's page: /media/en-us/Details?
+  // ids=...&mediaGroup=AppType) are the search app's under eds\media.
+  if (!bad && r.host == kHost && !std::filesystem::exists(file, ec) &&
+      Lower(path).rfind("/media/", 0) == 0) {
+    std::vector<std::filesystem::path> parts(rel.begin(), rel.end());
+    const std::filesystem::path locale_dir =
+        parts.size() == 3 ? parts[1] : std::filesystem::path();
+    const auto eds_dir = Root() / "eds" / "media";
+    std::filesystem::path match;
+    for (const auto& e : std::filesystem::directory_iterator(eds_dir, ec)) {
+      if (xe::utf8::equal_case(xe::path_to_utf8(e.path().filename()),
+                               xe::path_to_utf8(locale_dir))) {
+        match = e.path();
+      }
+    }
+    if (!match.empty() && !locale_dir.empty()) {
+      file = match / rel.filename();
+    }
+  }
   // (an EDS endpoint - crossMediaGroupSearch, details, browse, related - is
   // a name in the folder that has items.xml)
   const bool eds_endpoint =
@@ -1584,6 +1606,12 @@ std::optional<std::string> FieldValue(const WsField& f, const uint8_t* params,
   if (f.type == "uint") {
     return std::to_string(xe::load_and_swap<uint32_t>(p));
   }
+  if (f.type == "int") {
+    return std::to_string(int32_t(xe::load_and_swap<uint32_t>(p)));
+  }
+  if (f.type == "xuid" && f.size >= 8) {
+    return std::to_string(xe::load_and_swap<uint64_t>(p));
+  }
   if (f.type == "bool") {
     return std::string(xe::load_and_swap<uint32_t>(p) ? "true" : "false");
   }
@@ -1695,7 +1723,9 @@ Handle WebServiceRequest(const std::string& url, const std::string& method,
     r.object = slash == std::string::npos ? "/" : full.substr(slash);
   }
   r.request_headers = headers;
-  if (ok && Lower(r.host) == kHost) {
+  if (ok && Lower(r.host) == kHost && r.object.rfind("/lists/", 0) == 0) {
+    // (the list service: answered by WebServiceCall from the saved lists)
+  } else if (ok && Lower(r.host) == kHost) {
     Serve(r);
   } else {
     r.status = 404;
@@ -2000,6 +2030,394 @@ void FillItem(const DescNode& d, const XmlNode& e, uint8_t* base,
   }
 }
 
+// A request body's block (body{...,enc:json}[?{...}[...]]) read back into an
+// element tree, the way the answer side reads XML into a block.
+void ReadItem(const DescNode& d, const uint8_t* base, uint32_t limit,
+              XmlNode* out) {
+  for (const auto& c : d.children) {
+    const uint32_t off = c.Num("offset");
+    if (c.name == "?") {
+      if (off < limit) {
+        ReadItem(c, base + off, limit - off, out);
+      }
+      continue;
+    }
+    if (c.Prop("t") == "item" && c.props.count("max") &&
+        c.props.count("itemsize")) {
+      const uint32_t count_at = c.Num("countoffset");
+      if (count_at + 4 > limit) {
+        continue;
+      }
+      const uint32_t n =
+          std::min(c.Num("max"), xe::load_and_swap<uint32_t>(base + count_at));
+      for (uint32_t i = 0; i < n; i++) {
+        const uint32_t at = off + i * c.Num("itemsize");
+        if (at >= limit) {
+          break;
+        }
+        XmlNode e{c.name, "", {}};
+        ReadItem(c, base + at, std::min(c.Num("itemsize"), limit - at), &e);
+        out->children.push_back(std::move(e));
+      }
+    } else if (c.Prop("t") == "item") {
+      if (off < limit) {
+        XmlNode e{c.name, "", {}};
+        ReadItem(c, base + off, limit - off, &e);
+        out->children.push_back(std::move(e));
+      }
+    } else {
+      WsField f;
+      f.type = c.Prop("t");
+      f.offset = off;
+      f.size = c.Num("size");
+      if (auto v = FieldValue(f, base, limit)) {
+        out->children.push_back({c.name, *v, {}});
+      }
+    }
+  }
+}
+
+std::string Escape(const std::string& t) {
+  std::string out;
+  for (char c : t) {
+    switch (c) {
+      case '&':
+        out += "&amp;";
+        break;
+      case '<':
+        out += "&lt;";
+        break;
+      case '>':
+        out += "&gt;";
+        break;
+      case '"':
+        out += "&quot;";
+        break;
+      default:
+        out += c;
+    }
+  }
+  return out;
+}
+
+const XmlNode* Child(const XmlNode& n, const char* name) {
+  for (const auto& c : n.children) {
+    if (xe::utf8::equal_case(c.name, name)) {
+      return &c;
+    }
+  }
+  return nullptr;
+}
+
+std::string ChildText(const XmlNode& n, const char* name) {
+  const XmlNode* c = Child(n, name);
+  return c ? c->text : "";
+}
+
+// The Xbox LIVE list service (Metro's My Pins: PinService.lua, list
+// QUEUE/XBLQueue), kept on the PC in <exe folder>\b360\Lists\<xuid>, one
+// file per list. Paths (under {ListServiceUriRoot} = http://b360.live/lists):
+//   GET    /users/xuid(X)/lists/T/N[?skipItems&maxItems&filterContentType]
+//   GET    .../metadata
+//   POST   .../N[?insertIndex]   body Items[]       add
+//   PUT    .../N                 body IndexedItems[] change
+//   DELETE .../N?indexes=1,2                         remove
+//   POST   .../N/index(I)?insertIndex=J               move
+//   DELETE .../N/DeleteList
+// Every change answers the list's metadata (ListVersion counts changes).
+struct ListPin {
+  std::map<std::string, std::string> fields;  // ContentType, ItemId, ...
+  std::string added, modified;
+};
+
+struct SavedList {
+  uint32_t version = 1;
+  std::vector<ListPin> items;
+};
+
+constexpr uint32_t kListMax = 25;
+const char* const kPinFields[] = {"ContentType", "ItemId",   "ProviderId",
+                                  "Provider",    "ImageUrl", "Title",
+                                  "Locale"};
+
+std::filesystem::path ListFile(const std::string& xuid, const std::string& type,
+                               const std::string& name) {
+  auto safe = [](std::string v) {
+    for (char& c : v) {
+      if (!std::isalnum(uint8_t(c)) && c != '-' && c != '_') {
+        c = '_';
+      }
+    }
+    return v;
+  };
+  return xe::filesystem::GetExecutableFolder() / "b360" / "Lists" / safe(xuid) /
+         (safe(type) + "." + safe(name) + ".xml");
+}
+
+std::string ListMetadataXml(const SavedList& l) {
+  return "<ListVersion>" + std::to_string(l.version) +
+         "</ListVersion><ListCount>" + std::to_string(l.items.size()) +
+         "</ListCount><MaxListSize>" + std::to_string(kListMax) +
+         "</MaxListSize><AllowDuplicates>false</AllowDuplicates>"
+         "<AccessSetting>OwnerOnly</AccessSetting>";
+}
+
+std::string ListItemXml(const ListPin& p, size_t index) {
+  std::string item;
+  for (const char* f : kPinFields) {
+    auto it = p.fields.find(f);
+    item += std::string("<") + f + ">" +
+            Escape(it == p.fields.end() ? "" : it->second) + "</" + f + ">";
+  }
+  std::string images;
+  auto url = p.fields.find("ImageUrl");
+  if (url != p.fields.end() && !url->second.empty()) {
+    images = "<Images><Height>" +
+             (p.fields.count("ImageHeight") ? p.fields.at("ImageHeight")
+                                            : std::string("300")) +
+             "</Height><Width>" +
+             (p.fields.count("ImageWidth") ? p.fields.at("ImageWidth")
+                                           : std::string("300")) +
+             "</Width><Url>" + Escape(url->second) +
+             "</Url><Purpose>BoxArt</Purpose></Images>";
+  }
+  return "<ListItems><Index>" + std::to_string(index) + "</Index><DateAdded>" +
+         p.added + "</DateAdded><DateModified>" + p.modified +
+         "</DateModified><HydrationResult>Success</HydrationResult>"
+         "<HydratedItem>" +
+         images + "</HydratedItem><Item>" + item + "</Item></ListItems>";
+}
+
+SavedList LoadList(const std::filesystem::path& file) {
+  SavedList l;
+  std::ifstream in(file, std::ios::binary);
+  if (!in) {
+    return l;
+  }
+  std::string text((std::istreambuf_iterator<char>(in)),
+                   std::istreambuf_iterator<char>());
+  XmlNode root;
+  if (!ParseXml(text, &root)) {
+    return l;
+  }
+  if (const XmlNode* m = Child(root, "ListMetadata")) {
+    l.version = std::max<uint32_t>(
+        1, uint32_t(std::strtoul(ChildText(*m, "ListVersion").c_str(), nullptr,
+                                 10)));
+  }
+  for (const auto& c : root.children) {
+    if (!xe::utf8::equal_case(c.name, "ListItems")) {
+      continue;
+    }
+    ListPin p;
+    p.added = ChildText(c, "DateAdded");
+    p.modified = ChildText(c, "DateModified");
+    if (const XmlNode* item = Child(c, "Item")) {
+      for (const auto& f : item->children) {
+        p.fields[f.name] = f.text;
+      }
+    }
+    if (const XmlNode* h = Child(c, "HydratedItem")) {
+      if (const XmlNode* im = Child(*h, "Images")) {
+        p.fields["ImageWidth"] = ChildText(*im, "Width");
+        p.fields["ImageHeight"] = ChildText(*im, "Height");
+      }
+    }
+    l.items.push_back(std::move(p));
+  }
+  return l;
+}
+
+std::string ListXml(const SavedList& l, size_t skip, size_t max,
+                    const std::string& content_type) {
+  std::string out =
+      "<ListResponse><ListMetadata>" + ListMetadataXml(l) + "</ListMetadata>";
+  size_t shown = 0;
+  for (size_t i = 0; i < l.items.size() && shown < max; i++) {
+    if (!content_type.empty()) {
+      auto it = l.items[i].fields.find("ContentType");
+      if (it == l.items[i].fields.end() ||
+          !xe::utf8::equal_case(it->second, content_type)) {
+        continue;
+      }
+    }
+    if (skip) {
+      skip--;
+      continue;
+    }
+    out += ListItemXml(l.items[i], i);
+    shown++;
+  }
+  return out + "</ListResponse>";
+}
+
+void SaveList(const std::filesystem::path& file, const SavedList& l) {
+  std::error_code ec;
+  std::filesystem::create_directories(file.parent_path(), ec);
+  std::ofstream out(file, std::ios::binary | std::ios::trunc);
+  out << ListXml(l, 0, SIZE_MAX, "");
+}
+
+std::string NowIso() {
+  const std::time_t t = std::time(nullptr);
+  std::tm tm{};
+#ifdef _WIN32
+  gmtime_s(&tm, &t);
+#else
+  gmtime_r(&t, &tm);
+#endif
+  char buf[32];
+  std::strftime(buf, sizeof(buf), "%Y-%m-%dT%H:%M:%SZ", &tm);
+  return buf;
+}
+
+// Answers a list service request (r.object under /lists/) into r.
+void ServeList(Handle& r, const std::string& req_desc, const uint8_t* params,
+               uint32_t params_size) {
+  std::string path = r.object, query;
+  if (size_t q = path.find('?'); q != std::string::npos) {
+    query = path.substr(q);
+    path.resize(q);
+  }
+  path = UrlDecode(path);
+  auto qp = QueryParams(query);
+  auto param = [&qp](const char* name) {
+    auto it = qp.find(Lower(name));
+    return it == qp.end() ? std::string() : it->second;
+  };
+  // /lists/users/xuid(X)/lists/T/N[/metadata|/index(I)|/DeleteList]
+  std::vector<std::string> parts;
+  for (size_t at = 0; at <= path.size();) {
+    size_t slash = path.find('/', at);
+    if (slash == std::string::npos) {
+      slash = path.size();
+    }
+    if (slash > at) {
+      parts.push_back(path.substr(at, slash - at));
+    }
+    at = slash + 1;
+  }
+  if (parts.size() < 6 || parts[1] != "users" ||
+      parts[2].rfind("xuid(", 0) != 0 || parts[3] != "lists") {
+    r.status = 404;
+    return;
+  }
+  const std::string xuid = parts[2].substr(5, parts[2].size() - 6);
+  const std::string type = parts[4], name = parts[5];
+  const std::string extra = parts.size() > 6 ? parts[6] : "";
+  const auto file = ListFile(xuid, type, name);
+  SavedList l = LoadList(file);
+  // The request body's items, if it has one.
+  XmlNode body{"body", "", {}};
+  if (params) {
+    size_t at = 0;
+    for (const auto& n : ParseDescTree(req_desc, at)) {
+      if (n.Prop("loc") == "body" && n.Num("offset") < params_size) {
+        ReadItem(n, params + n.Num("offset"), params_size - n.Num("offset"),
+                 &body);
+      }
+    }
+  }
+  auto pin_from = [](const XmlNode& item) {
+    ListPin p;
+    for (const char* f : kPinFields) {
+      p.fields[f] = ChildText(item, f);
+    }
+    p.added = p.modified = NowIso();
+    return p;
+  };
+  bool changed = false;
+  std::string answer;
+  const std::string& verb = r.verb;
+  if (verb == "GET" && extra == "metadata") {
+    answer = "<ListMetadata>" + ListMetadataXml(l) + "</ListMetadata>";
+  } else if (verb == "GET" && extra.empty()) {
+    const size_t skip = std::strtoul(param("skipItems").c_str(), nullptr, 10);
+    std::string max_s = param("maxItems");
+    const size_t max =
+        max_s.empty() ? kListMax : std::strtoul(max_s.c_str(), nullptr, 10);
+    answer = ListXml(l, skip, max, param("filterContentType"));
+  } else if (verb == "POST" && extra.empty()) {
+    std::string at_s = param("insertIndex");
+    size_t at = at_s.empty() ? 0 : std::strtoul(at_s.c_str(), nullptr, 10);
+    for (const auto& c : body.children) {
+      if (!xe::utf8::equal_case(c.name, "Items")) {
+        continue;
+      }
+      ListPin p = pin_from(c);
+      // (no duplicates: an item already there moves instead)
+      for (size_t i = 0; i < l.items.size(); i++) {
+        if (xe::utf8::equal_case(l.items[i].fields["ItemId"],
+                                 p.fields["ItemId"])) {
+          p.added = l.items[i].added;
+          l.items.erase(l.items.begin() + i);
+          break;
+        }
+      }
+      at = std::min(at, l.items.size());
+      l.items.insert(l.items.begin() + at, std::move(p));
+      at++;
+    }
+    if (l.items.size() > kListMax) {
+      l.items.resize(kListMax);
+    }
+    changed = true;
+  } else if (verb == "PUT" && extra.empty()) {
+    for (const auto& c : body.children) {
+      if (!xe::utf8::equal_case(c.name, "IndexedItems")) {
+        continue;
+      }
+      const size_t i = std::strtoul(ChildText(c, "Index").c_str(), nullptr, 10);
+      const XmlNode* item = Child(c, "Item");
+      if (item && i < l.items.size()) {
+        ListPin p = pin_from(*item);
+        p.added = l.items[i].added;
+        l.items[i] = std::move(p);
+      }
+    }
+    changed = true;
+  } else if (verb == "DELETE" && extra.empty()) {
+    std::vector<size_t> gone;
+    for (const auto& v : ListParam(param("indexes"))) {
+      gone.push_back(std::strtoul(v.c_str(), nullptr, 10));
+    }
+    std::sort(gone.rbegin(), gone.rend());
+    for (size_t i : gone) {
+      if (i < l.items.size()) {
+        l.items.erase(l.items.begin() + i);
+      }
+    }
+    changed = true;
+  } else if (verb == "POST" && extra.rfind("index(", 0) == 0) {
+    const size_t from = std::strtoul(extra.c_str() + 6, nullptr, 10);
+    const size_t to = std::strtoul(param("insertIndex").c_str(), nullptr, 10);
+    if (from < l.items.size()) {
+      ListPin p = std::move(l.items[from]);
+      l.items.erase(l.items.begin() + from);
+      l.items.insert(l.items.begin() + std::min(to, l.items.size()),
+                     std::move(p));
+    }
+    changed = true;
+  } else if (verb == "DELETE" && extra == "DeleteList") {
+    l.items.clear();
+    changed = true;
+  } else {
+    r.status = 404;
+    XELOGI("Basically360 web: list service {} {} - not known", verb, path);
+    return;
+  }
+  if (changed) {
+    l.version++;
+    SaveList(file, l);
+    answer = "<ListMetadata>" + ListMetadataXml(l) + "</ListMetadata>";
+  }
+  XELOGI("Basically360 web: list service {} {}/{}{} - {} items", verb, type,
+         name, extra.empty() ? "" : "/" + extra, l.items.size());
+  r.status = 200;
+  r.content_type = "text/xml";
+  r.body.assign(answer.begin(), answer.end());
+}
+
 }  // namespace
 
 uint32_t WebServiceCall(uint32_t buffer, uint32_t length) {
@@ -2012,9 +2430,17 @@ uint32_t WebServiceCall(uint32_t buffer, uint32_t length) {
     return xe::load_and_swap<uint32_t>(args + o);
   };
   const std::string resp_desc = GuestString(arg(0x30), 0x4000);
+  const std::string req_desc = GuestString(arg(0x20), 0x4000);
   Handle r = WebServiceRequest(GuestString(arg(0x04), 0x800),
                                GuestString(arg(0x08), 16), arg(0x18), arg(0x1C),
-                               GuestString(arg(0x20), 0x4000));
+                               req_desc);
+  if (Lower(r.host) == kHost && r.object.rfind("/lists/", 0) == 0 &&
+      !r.status) {
+    ServeList(r, req_desc,
+              arg(0x18) ? memory->TranslateVirtual<const uint8_t*>(arg(0x18))
+                        : nullptr,
+              arg(0x1C));
+  }
   const uint32_t out = arg(0x28), out_size = arg(0x2C);
   bool filled = false;
   if (r.status == 200 && out && out_size) {

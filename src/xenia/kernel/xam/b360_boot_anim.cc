@@ -159,6 +159,11 @@ bool StartBootAnimation(const object_ref<UserModule>& dash,
            xe::path_to_utf8(path));
     return false;
   }
+  if (XFAILED(kernel_state()->FinishLoadingUserModule(anim, false))) {
+    XELOGE("Basically360: couldn't set up the boot animation {}",
+           xe::path_to_utf8(path));
+    return false;
+  }
   const uint32_t play = anim->GetProcAddressByOrdinal(1);
   const uint32_t finish = anim->GetProcAddressByOrdinal(2);
   if (anim->entry_point() || !play) {

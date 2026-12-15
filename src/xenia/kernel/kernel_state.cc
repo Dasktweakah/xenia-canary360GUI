@@ -502,9 +502,17 @@ object_ref<XThread> KernelState::LaunchModule(object_ref<UserModule> module) {
 
   // Create a thread to run in.
   // We start suspended so we can run the debugger prep.
-  auto thread = object_ref<XThread>(
-      new XThread(kernel_state(), module->stack_size(), 0, start_address,
-                  start_context, X_CREATE_SUSPENDED, true, true));
+  // Basically360: on the console a title's main thread starts on hardware
+  // thread 0 (processor mask 1 in the creation flags' top byte), and threads
+  // it creates without a processor stay there. Code such as the Kinect
+  // dashboard's picture loader moves a new thread with XSetThreadProcessor
+  // and treats a non-zero "previous processor" as an error; left to
+  // GetFakeCpuNumber's round robin, the main thread landed on another
+  // hardware thread and the Picture Library never opened.
+  constexpr uint32_t kMainThreadProcessorMask = 1u << 24;
+  auto thread = object_ref<XThread>(new XThread(
+      kernel_state(), module->stack_size(), 0, start_address, start_context,
+      X_CREATE_SUSPENDED | kMainThreadProcessorMask, true, true));
 
   // We know this is the 'main thread'.
   thread->set_name("Main XThread");

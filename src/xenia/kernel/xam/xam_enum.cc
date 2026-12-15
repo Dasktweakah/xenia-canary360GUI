@@ -152,6 +152,7 @@ dword_result_t XamCreateEnumeratorHandle_entry(
           object_ref<XStaticUntypedEnumerator>(new XStaticUntypedEnumerator(
               kernel_state(), item_count,
               open_message == 0x70020 ? 0x330 : 0x3A4));
+      e->set_end_result(X_ERROR_NO_MORE_ITEMS);
       result = e->Initialize(user_index, app_id, open_message, close_message,
                              flags, extra_size, nullptr);
       enum_handle = e->handle();
@@ -162,6 +163,7 @@ dword_result_t XamCreateEnumeratorHandle_entry(
       // record in the playlist storage}.
       auto e = object_ref<XStaticUntypedEnumerator>(
           new XStaticUntypedEnumerator(kernel_state(), item_count, 8));
+      e->set_end_result(X_ERROR_NO_MORE_ITEMS);
       result = e->Initialize(user_index, app_id, open_message, close_message,
                              flags, extra_size, nullptr);
       enum_handle = e->handle();
@@ -171,6 +173,7 @@ dword_result_t XamCreateEnumeratorHandle_entry(
       // are 0x3D8 bytes.
       auto e = object_ref<XStaticUntypedEnumerator>(
           new XStaticUntypedEnumerator(kernel_state(), item_count, 0x3D8));
+      e->set_end_result(X_ERROR_NO_MORE_ITEMS);
       result = e->Initialize(user_index, app_id, open_message, close_message,
                              flags, extra_size, nullptr);
       enum_handle = e->handle();
@@ -181,6 +184,7 @@ dword_result_t XamCreateEnumeratorHandle_entry(
       // private block that XMP message 0x7001C fills with the query.
       auto e = object_ref<XStaticUntypedEnumerator>(
           new XStaticUntypedEnumerator(kernel_state(), item_count, 0x334));
+      e->set_end_result(X_ERROR_NO_MORE_ITEMS);
       result = e->Initialize(user_index, app_id, open_message, close_message,
                              flags, extra_size, nullptr);
       enum_handle = e->handle();

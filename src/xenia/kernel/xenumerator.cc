@@ -77,7 +77,7 @@ uint32_t XStaticUntypedEnumerator::WriteItems(uint8_t* buffer_data,
   const size_t actual_count =
       std::min(item_count_ - current_item_, items_per_enumerate());
   if (!actual_count) {
-    return X_ERROR_NO_MORE_FILES;
+    return end_result_;
   }
 
   assert_false(buffer_size < item_size());

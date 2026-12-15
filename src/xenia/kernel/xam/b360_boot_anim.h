@@ -28,11 +28,18 @@ namespace b360 {
 //
 // Called by LaunchModule with the dashboard's main thread (created suspended,
 // not yet resumed). If a boot animation is to play, it starts on its own
-// thread, the dashboard's main thread gets one more suspend (so the launcher's
-// Resume doesn't start it), and a host thread lets the animation finish and
-// then resumes the dashboard. Returns whether the boot animation is playing.
+// thread and the dashboard starts loading beside it (or, without
+// b360_boot_animation_overlap, is held with one more suspend); a host thread
+// lets the animation finish. Returns whether the boot animation is playing.
 bool StartBootAnimation(const object_ref<UserModule>& dash,
                         const object_ref<XThread>& dash_thread);
+
+// Called first in the Vd* exports that would take the graphics over (engines,
+// ring buffer, interrupt callback, display mode, swap): while the boot
+// animation plays, a call that isn't from its own code waits until it's over
+// - so the dashboard loads during the animation, then draws once it's done,
+// as the console's kernel does.
+void WaitForBootAnimation(const char* call);
 
 }  // namespace b360
 }  // namespace xam

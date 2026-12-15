@@ -11,9 +11,11 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <condition_variable>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -24,6 +26,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
 #include "xenia/base/threading.h"
+#include "xenia/cpu/thread_state.h"
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/title_id_utils.h"
@@ -51,6 +54,13 @@ DEFINE_uint32(
     "told.",
     "Kernel");
 
+DEFINE_bool(
+    b360_boot_animation_overlap, true,
+    "Basically360: as on the console, the dashboard loads while the boot "
+    "animation plays (its first graphics call waits for the animation to "
+    "end). false: the dashboard only starts once the animation is over.",
+    "Kernel");
+
 DECLARE_uint32(b360_fade_from_pid);
 
 namespace xe {
@@ -61,6 +71,14 @@ namespace b360 {
 namespace {
 
 using Clock = std::chrono::steady_clock;
+
+// While the boot animation plays: its image (calls from its code go
+// through), and the dashboard's graphics calls wait on over_cv_.
+std::mutex mutex_;
+std::condition_variable over_cv_;
+bool playing_ = false;
+uint32_t anim_begin_ = 0;
+uint32_t anim_end_ = 0;
 
 // Longest the animation may take in real time, whatever the guest clock says.
 constexpr auto kMaxAnimation = std::chrono::seconds(300);
@@ -114,6 +132,27 @@ bool CallExport(uint32_t address, uint32_t arg,
 }
 
 }  // namespace
+
+void WaitForBootAnimation(const char* call) {
+  std::unique_lock<std::mutex> lock(mutex_);
+  if (!playing_) {
+    return;
+  }
+  auto* thread = XThread::GetCurrentThread();
+  if (!thread || !thread->thread_state()) {
+    return;
+  }
+  const uint32_t lr = uint32_t(thread->thread_state()->context()->lr);
+  if (lr >= anim_begin_ && lr < anim_end_) {
+    return;  // The boot animation's own call.
+  }
+  XELOGI(
+      "Basically360: {} (from {:08X}, thread {}) waits for the boot "
+      "animation to end",
+      call, lr, thread->thread_name());
+  over_cv_.wait(lock, [] { return !playing_; });
+  XELOGI("Basically360: {} goes on", call);
+}
 
 bool StartBootAnimation(const object_ref<UserModule>& dash,
                         const object_ref<XThread>& dash_thread) {
@@ -192,15 +231,29 @@ bool StartBootAnimation(const object_ref<UserModule>& dash,
     return false;
   }
 
-  // Hold the dashboard: the launcher's Resume only takes this one back off.
-  dash_thread->Suspend();
+  // As on the console, the dashboard starts loading at once; its first
+  // graphics call (WaitForBootAnimation in the Vd* exports) waits for the
+  // animation to be over. Without b360_boot_animation_overlap, the
+  // dashboard doesn't start until then (one more suspend: the launcher's
+  // Resume only takes this one back off).
+  const bool overlap = cvars::b360_boot_animation_overlap;
+  {
+    std::lock_guard<std::mutex> lock(mutex_);
+    anim_begin_ = anim->xex_module()->base_address();
+    anim_end_ = anim_begin_ + anim->xex_module()->image_size();
+    playing_ = true;
+  }
+  if (!overlap) {
+    dash_thread->Suspend();
+  }
 
   XELOGI(
       "Basically360: playing the boot animation {} (export 1 {:08X}) before "
       "dashboard {}",
       xe::path_to_utf8(path), play, dash_build);
 
-  std::thread([anim, anim_thread, dash_thread, finish, swaps_before]() {
+  std::thread([anim, anim_thread, dash_thread, finish, swaps_before,
+               overlap]() {
     xe::threading::set_name("Basically360 boot animation");
     const auto start = Clock::now();
 
@@ -248,7 +301,14 @@ bool StartBootAnimation(const object_ref<UserModule>& dash,
         std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() -
                                                               start)
             .count());
-    dash_thread->Resume();
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      playing_ = false;
+    }
+    over_cv_.notify_all();
+    if (!overlap) {
+      dash_thread->Resume();
+    }
   }).detach();
 
   return true;

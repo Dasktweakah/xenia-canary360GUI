@@ -27,6 +27,7 @@
 #include "xenia/gpu/graphics_system.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_boot_anim.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_rtl.h"
 #include "xenia/kernel/xconfig.h"
@@ -348,6 +349,7 @@ dword_result_t VdQueryVideoFlags_entry() {
 DECLARE_XBOXKRNL_EXPORT1(VdQueryVideoFlags, kVideo, kStub);
 
 dword_result_t VdSetDisplayMode_entry(dword_t flags) {
+  xam::b360::WaitForBootAnimation("VdSetDisplayMode");
   // Often 0x40000000.
 
   // 0?ccf000 00000000 00000000 000000r0
@@ -376,6 +378,7 @@ DECLARE_XBOXKRNL_EXPORT1(VdSetDisplayMode, kVideo, kStub);
 dword_result_t VdSetDisplayModeOverride_entry(dword_t width, dword_t height,
                                               double_t refresh_rate,
                                               dword_t scan, lpvoid_t unk4) {
+  xam::b360::WaitForBootAnimation("VdSetDisplayModeOverride");
   std::lock_guard<std::mutex> lock(display_override_mutex_);
   if (!width || !height) {
     display_override_ = DisplayModeOverride();
@@ -524,6 +527,7 @@ DECLARE_XBOXKRNL_EXPORT1(VdSetStudioRGBMode, kVideo, kStub);
 dword_result_t VdInitializeEngines_entry(unknown_t unk0, function_t callback,
                                          lpvoid_t arg, lpdword_t pfp_ptr,
                                          lpdword_t me_ptr) {
+  xam::b360::WaitForBootAnimation("VdInitializeEngines");
   // r3 = 0x4F810000
   // r4 = function ptr (cleanup callback?)
   // r5 = function arg
@@ -534,6 +538,7 @@ dword_result_t VdInitializeEngines_entry(unknown_t unk0, function_t callback,
 DECLARE_XBOXKRNL_EXPORT1(VdInitializeEngines, kVideo, kStub);
 
 void VdShutdownEngines_entry() {
+  xam::b360::WaitForBootAnimation("VdShutdownEngines");
   // Ignored for now.
   // Games seem to call an Initialize/Shutdown pair to query info, then
   // re-initialize.
@@ -555,6 +560,7 @@ DECLARE_XBOXKRNL_EXPORT1(VdEnableDisableClockGating, kVideo, kStub);
 
 void VdSetGraphicsInterruptCallback_entry(function_t callback,
                                           lpvoid_t user_data) {
+  xam::b360::WaitForBootAnimation("VdSetGraphicsInterruptCallback");
   // callback takes 2 params
   // r3 = bool 0/1 - 0 is normal interrupt, 1 is some acquire/lock mumble
   // r4 = user_data (r4 of VdSetGraphicsInterruptCallback)
@@ -564,6 +570,7 @@ void VdSetGraphicsInterruptCallback_entry(function_t callback,
 DECLARE_XBOXKRNL_EXPORT1(VdSetGraphicsInterruptCallback, kVideo, kImplemented);
 
 void VdInitializeRingBuffer_entry(lpvoid_t ptr, int_t size_log2) {
+  xam::b360::WaitForBootAnimation("VdInitializeRingBuffer");
   // r3 = result of MmGetPhysicalAddress
   // r4 = log2(size)
   // Buffer pointers are from MmAllocatePhysicalMemory with WRITE_COMBINE.
@@ -574,6 +581,7 @@ DECLARE_XBOXKRNL_EXPORT1(VdInitializeRingBuffer, kVideo, kImplemented);
 
 void VdEnableRingBufferRPtrWriteBack_entry(lpvoid_t ptr,
                                            int_t block_size_log2) {
+  xam::b360::WaitForBootAnimation("VdEnableRingBufferRPtrWriteBack");
   // r4 = log2(block size), 6, usually --- <=19
   auto graphics_system = kernel_state()->emulator()->graphics_system();
   graphics_system->EnableReadPointerWriteBack(ptr, block_size_log2);
@@ -705,6 +713,8 @@ DECLARE_XBOXKRNL_EXPORT2(VdQuerySystemCommandBuffer, kVideo, kImplemented,
                          kHighFrequency);
 
 void VdSetSystemCommandBufferGpuIdentifierAddress_entry(lpunknown_t unk) {
+  xam::b360::WaitForBootAnimation(
+      "VdSetSystemCommandBufferGpuIdentifierAddress");
   // r3 = 0x2B10(d3d?) + 8
 }
 DECLARE_XBOXKRNL_EXPORT1(VdSetSystemCommandBufferGpuIdentifierAddress, kVideo,
@@ -807,6 +817,7 @@ dword_result_t VdIsHSIOTrainingSucceeded_entry() {
 DECLARE_XBOXKRNL_EXPORT1(VdIsHSIOTrainingSucceeded, kVideo, kStub);
 
 dword_result_t VdPersistDisplay_entry(unknown_t unk0, lpdword_t unk1_ptr) {
+  xam::b360::WaitForBootAnimation("VdPersistDisplay");
   // unk1_ptr needs to be populated with a pointer passed to
   // MmFreePhysicalMemory(1, *unk1_ptr).
   if (unk1_ptr) {
@@ -840,6 +851,7 @@ void VdSwap_entry(
     lpdword_t frontbuffer_ptr,  // ptr to frontbuffer address
     lpdword_t texture_format_ptr, lpdword_t color_space_ptr, lpdword_t width,
     lpdword_t height) {
+  xam::b360::WaitForBootAnimation("VdSwap");
   gpu::GraphicsSystem::swap_count.fetch_add(1, std::memory_order_relaxed);
   // All of these parameters are REQUIRED.
   assert(buffer_ptr);

@@ -178,6 +178,9 @@ std::optional<std::string> B360LiveHive(const std::string& name) {
       {"VoiceSearchBetaLocales", ""},
       // Its Bing word suggestions as you type: names from the same items.
       {"SearchAutosuggestURL", "http://b360.live/eds/media/en-US/qsonhs.aspx"},
+      // The list service (Metro's My Pins, list QUEUE/XBLQueue): kept on the
+      // PC in b360\Lists beside xenia_canary.exe.
+      {"ListServiceUriRoot", "http://b360.live/lists"},
   };
   auto it = values.find(name);
   if (it != values.end()) {

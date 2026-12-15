@@ -621,13 +621,35 @@ std::vector<std::string> ListParam(const std::string& value) {
   return out;
 }
 
+// Whether one of an EDS item's Genres/Genre/Name is `genre` (lower case).
+bool HasGenre(const std::string& item, const std::string& genre) {
+  const std::string genres = Element(item, "Genres");
+  size_t at = 0;
+  while ((at = genres.find("<Name>", at)) != std::string::npos) {
+    const size_t end = genres.find("</Name>", at);
+    if (end == std::string::npos) {
+      break;
+    }
+    if (Lower(XmlText(genres.substr(at + 6, end - at - 6))) == genre) {
+      return true;
+    }
+    at = end;
+  }
+  return false;
+}
+
 // The search app's media searches (EDS, Entertainment Discovery Services:
 // <SearchDataURL>/<locale>/crossMediaGroupSearch?q=..., /browse, /details?
 // ids=..., /related): answered from the folder's "items.xml" - an EDS answer
 // listing every item, which Basically360 writes - keeping the <Item>s that
 // fit the query: q (in the Name, any case), ids (the ID), desiredMediaItemTypes
-// / mediaItemType (the MediaItemType), then maxItems from continuationToken
-// (a plain item count here). The rest of items.xml stays as it is.
+// / mediaItemType (the MediaItemType or the MediaGroup: the video Store asks
+// for "MovieType" / "TVType" groups as well as "Movie" / "TVSeries" types),
+// genre (one of the item's Genres/Genre/Name, any case), sorted by orderBy
+// (releaseDate: newest ReleaseDate first; ...Rating: highest
+// AverageUserRating first; anything else, e.g. MostPopular: file order), then
+// maxItems from continuationToken (a plain item count here). The rest of
+// items.xml stays as it is.
 bool ComposeEdsQuery(const std::filesystem::path& dir, const std::string& query,
                      std::string* out) {
   auto params = QueryParams(query);
@@ -661,6 +683,10 @@ bool ComposeEdsQuery(const std::filesystem::path& dir, const std::string& query,
       types = ListParam(v->second);
     }
   }
+  std::string genre;
+  if (auto g = params.find("genre"); g != params.end()) {
+    genre = Lower(g->second);
+  }
   std::vector<std::string> hits;
   size_t at = first;
   while (at != std::string::npos && at < end) {
@@ -683,10 +709,33 @@ bool ComposeEdsQuery(const std::filesystem::path& dir, const std::string& query,
     }
     if (!types.empty() &&
         std::find(types.begin(), types.end(),
-                  Lower(Element(item, "MediaItemType"))) == types.end()) {
+                  Lower(Element(item, "MediaItemType"))) == types.end() &&
+        std::find(types.begin(), types.end(),
+                  Lower(Element(item, "MediaGroup"))) == types.end()) {
+      continue;
+    }
+    if (!genre.empty() && !HasGenre(item, genre)) {
       continue;
     }
     hits.push_back(std::move(item));
+  }
+  if (auto o = params.find("orderby"); o != params.end()) {
+    const std::string order = Lower(o->second);
+    if (order == "releasedate") {
+      std::stable_sort(hits.begin(), hits.end(),
+                       [](const std::string& a, const std::string& b) {
+                         return Element(a, "ReleaseDate") >
+                                Element(b, "ReleaseDate");
+                       });
+    } else if (order.find("rating") != std::string::npos) {
+      auto rating = [](const std::string& item) {
+        return std::strtod(Element(item, "AverageUserRating").c_str(), nullptr);
+      };
+      std::stable_sort(hits.begin(), hits.end(),
+                       [&](const std::string& a, const std::string& b) {
+                         return rating(a) > rating(b);
+                       });
+    }
   }
   size_t skip = 0, count = hits.size();
   if (auto t = params.find("continuationtoken"); t != params.end()) {

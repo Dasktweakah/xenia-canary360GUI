@@ -8,7 +8,6 @@
 
 #include <algorithm>
 #include <chrono>
-#include <map>
 #include <mutex>
 #include <string>
 #include <thread>
@@ -20,7 +19,6 @@
 #include "xenia/base/utf8.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
-#include "xenia/kernel/xam/profile_manager.h"
 #include "xenia/kernel/xam/xam_state.h"
 #include "xenia/xbox.h"
 
@@ -29,12 +27,12 @@
 #endif
 
 DEFINE_string(
-    b360_startup_signin, "live",
-    "Basically360: how the dashboard's loading screen after the boot "
-    "animation is made, as on the console. live = the profile is signed in "
-    "locally at first and to Xbox LIVE once start-up is done (the dashboard "
-    "shows its own loading screen until then); profile = the profile itself "
-    "signs in then; off = everything signed in at once (no loading screen).",
+    b360_startup_signin, "web",
+    "Basically360: the dashboard's loading screen after the boot animation, "
+    "as on the console (where its Xbox LIVE home page takes a while to come "
+    "in). web = its Xbox LIVE pages (b360_local_live) are answered once "
+    "start-up is done; live = that, and the profile is also signed in to "
+    "Xbox LIVE only then; off = no loading screen.",
     "Kernel");
 DEFINE_uint32(b360_startup_hold_min_ms, 2000,
               "Basically360: shortest time the dashboard's loading screen "
@@ -52,20 +50,19 @@ namespace b360 {
 
 namespace {
 
-enum class Mode { kOff, kLive, kProfile };
+enum class Mode { kOff, kWeb, kLive };
 
 std::mutex mutex_;
 bool begun_ = false;
 bool released_ = false;
-std::map<uint8_t, uint64_t> deferred_;
 
 Mode GetMode() {
   const std::string mode = xe::utf8::lower_ascii(cvars::b360_startup_signin);
   if (mode == "live") {
     return Mode::kLive;
   }
-  if (mode == "profile") {
-    return Mode::kProfile;
+  if (mode == "web") {
+    return Mode::kWeb;
   }
   return Mode::kOff;
 }
@@ -88,27 +85,19 @@ bool StartupWorkDone() {
 }
 
 void Release(const char* why, int64_t held_ms) {
-  std::map<uint8_t, uint64_t> deferred;
   {
     std::lock_guard<std::mutex> lock(mutex_);
     if (released_) {
       return;
     }
     released_ = true;
-    deferred.swap(deferred_);
   }
   const Mode mode = GetMode();
   if (mode == Mode::kOff) {
     return;
   }
-  XELOGI("Basically360: start-up hold over after {} ms ({}) - signing in{}",
-         held_ms, why, mode == Mode::kLive ? " to Xbox LIVE" : "");
-
-  auto* profiles = kernel_state()->xam_state()->profile_manager();
-  if (!deferred.empty()) {
-    profiles->LoginMultiple(deferred);
-    return;
-  }
+  XELOGI("Basically360: start-up hold over after {} ms ({}){}", held_ms, why,
+         mode == Mode::kLive ? " - signing in to Xbox LIVE" : "");
   if (mode == Mode::kLive) {
     uint32_t slots = 0;
     for (uint32_t i = 0; i < XUserMaxUserCount; ++i) {
@@ -133,17 +122,29 @@ bool HoldingLiveSignIn() {
   return !released_;
 }
 
-bool DeferringProfileSignIn() {
-  if (GetMode() != Mode::kProfile) {
-    return false;
+void WaitForStartupHold(const char* what) {
+  if (GetMode() == Mode::kOff) {
+    return;
   }
-  std::lock_guard<std::mutex> lock(mutex_);
-  return !released_;
-}
-
-void DeferSignIn(uint8_t slot, uint64_t xuid) {
-  std::lock_guard<std::mutex> lock(mutex_);
-  deferred_[slot] = xuid;
+  const auto start = std::chrono::steady_clock::now();
+  bool logged = false;
+  while (true) {
+    {
+      std::lock_guard<std::mutex> lock(mutex_);
+      if (released_) {
+        break;
+      }
+    }
+    if (!logged) {
+      XELOGI("Basically360: {} waits for start-up to finish", what);
+      logged = true;
+    }
+    // (never for good: the hold always ends, this is only a backstop)
+    if (std::chrono::steady_clock::now() - start > std::chrono::minutes(5)) {
+      break;
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(20));
+  }
 }
 
 void SkipStartupHold() { Release("not the console's start-up", 0); }

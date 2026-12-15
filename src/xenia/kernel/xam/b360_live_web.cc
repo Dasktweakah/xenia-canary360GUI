@@ -6,6 +6,7 @@
  */
 
 #include "xenia/kernel/xam/b360_live_web.h"
+#include "xenia/kernel/xam/b360_startup_hold.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1132,6 +1133,9 @@ bool OpenRequest(uint32_t connect, const std::string& verb,
 bool SendRequest(uint32_t request, uint32_t context, uint32_t headers,
                  uint32_t headers_length, uint32_t optional,
                  uint32_t optional_length, uint32_t* result) {
+  // As a console's first page requests wait on the network: the dashboard
+  // shows its own loading screen meanwhile.
+  b360::WaitForStartupHold("an Xbox LIVE page request");
   std::lock_guard<std::mutex> lock(mutex_);
   Handle* r = Find(request);
   if (!r) {

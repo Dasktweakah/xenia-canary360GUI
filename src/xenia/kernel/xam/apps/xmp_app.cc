@@ -883,7 +883,8 @@ void XmpApp::FillVideos(uint32_t block) {
     uint8_t* item = target->AppendItem();
     std::memset(item, 0, 0x3A4);
     WriteMediaRef(item, kMediaTypeVideo, i);
-    xe::store_and_swap<uint32_t>(item + 0x28, 3);
+    // The kind at +0x28: Play (the player scene's init) only takes 1.
+    xe::store_and_swap<uint32_t>(item + 0x28, 1);
     WriteMediaName(item + 0x23C, videos[i].name);
     xe::store_and_swap<uint32_t>(item + 0x37C, videos[i].duration_ms);
     xe::store_and_swap<uint32_t>(item + 0x380, kVideoOpenAsFile);

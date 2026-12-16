@@ -916,8 +916,8 @@ X_HRESULT XmpApp::GetMediaUrl(uint32_t item_ptr, uint32_t what,
     }
     relative = library.videos()[index].relative_path;
   }
-  const std::string url = "file://" + std::string(kMediaDriveName) + "\\" +
-                          xe::to_utf8(relative);
+  const std::string url =
+      "file://" + std::string(kMediaDriveName) + "\\" + xe::to_utf8(relative);
   constexpr uint32_t kShortUrlChars = 0x23C;
   constexpr uint32_t kLongUrlChars = 0xC0C - 0x240;
   if (url.size() >= kLongUrlChars) {

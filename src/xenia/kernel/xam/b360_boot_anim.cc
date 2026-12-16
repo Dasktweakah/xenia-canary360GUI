@@ -32,6 +32,7 @@
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/util/xex2_info.h"
+#include "xenia/kernel/xam/b360_startup_hold.h"
 
 DEFINE_string(
     b360_boot_animation, "auto",
@@ -154,8 +155,30 @@ void WaitForBootAnimation(const char* call) {
   XELOGI("Basically360: {} goes on", call);
 }
 
+namespace {
+bool PlayBootAnimation(const object_ref<UserModule>& dash,
+                       const object_ref<XThread>& dash_thread);
+}  // namespace
+
 bool StartBootAnimation(const object_ref<UserModule>& dash,
                         const object_ref<XThread>& dash_thread) {
+  if (PlayBootAnimation(dash, dash_thread)) {
+    return true;
+  }
+  // No animation: the dashboard's loading screen still comes first, but
+  // only at the console's start-up (not for a game or a dashboard switch).
+  if (dash && kernel_state()->title_id() == kDashboardID &&
+      !cvars::b360_fade_from_pid) {
+    BeginStartupHold();
+  } else {
+    SkipStartupHold();
+  }
+  return false;
+}
+
+namespace {
+bool PlayBootAnimation(const object_ref<UserModule>& dash,
+                       const object_ref<XThread>& dash_thread) {
   if (!dash || !dash_thread) {
     return false;
   }
@@ -306,6 +329,7 @@ bool StartBootAnimation(const object_ref<UserModule>& dash,
       playing_ = false;
     }
     over_cv_.notify_all();
+    BeginStartupHold();
     if (!overlap) {
       dash_thread->Resume();
     }
@@ -313,6 +337,7 @@ bool StartBootAnimation(const object_ref<UserModule>& dash,
 
   return true;
 }
+}  // namespace
 
 }  // namespace b360
 }  // namespace xam

@@ -6,6 +6,7 @@
  */
 
 #include "xenia/kernel/xam/b360_live_web.h"
+#include "xenia/kernel/xam/b360_startup_hold.h"
 
 #include <algorithm>
 #include <cctype>
@@ -1047,6 +1048,10 @@ bool Open(uint32_t flags, uint32_t* result) {
   if (!Enabled()) {
     return false;
   }
+  // As a console's first Xbox LIVE requests wait on the network, the
+  // dashboard shows its own loading screen meanwhile. (Before the request
+  // starts: a reply that came in late is dropped as timed out.)
+  b360::WaitForStartupHold("an Xbox LIVE connection");
   std::lock_guard<std::mutex> lock(mutex_);
   Handle h{Kind::kSession};
   h.async = (flags & kFlagAsync) != 0;

@@ -449,6 +449,9 @@ constexpr uint32_t kMediaTypeGenre = 5;
 constexpr uint32_t kMaxQueuedSongs = 9000;  // the dash's playlist size
 constexpr char16_t kMediaDevice[] = u"\\Device\\B360Media\\";
 constexpr std::string_view kMediaDeviceName = "\\Device\\B360Media";
+// A drive name for the media device, so the dashboards' own video player can
+// open our files from a file:// address (as it does "VideoContent:\\...").
+constexpr std::string_view kMediaDriveName = "B360Media:";
 
 void WriteMediaName(uint8_t* at, const std::u16string& text) {
   // 40 characters with the terminator.
@@ -482,6 +485,9 @@ void XmpApp::RefreshMediaLibrary() {
                                                       library.root(), true);
   if (device->Initialize() && fs->RegisterDevice(std::move(device))) {
     media_device_registered_ = true;
+    if (!fs->IsSymbolicLinkRegistered(kMediaDriveName)) {
+      fs->RegisterSymbolicLink(kMediaDriveName, kMediaDeviceName);
+    }
   } else {
     XELOGW("Basically360 media: can't mount {}",
            xe::path_to_utf8(library.root()));
@@ -735,6 +741,7 @@ X_HRESULT XmpApp::PlayQueue(uint32_t storage_ptr, uint32_t first) {
 namespace {
 constexpr uint32_t kMediaTypePicture = 0x10;  // our ref types, not the dash's
 constexpr uint32_t kMediaTypeVideo = 0x11;
+constexpr uint32_t kVideoOpenAsFile = 0x10;  // video item +0x380
 constexpr uint32_t kStreamVtableSlots = 0x20;
 
 struct HostStream {
@@ -857,8 +864,11 @@ void XmpApp::FillPictures(uint32_t block) {
 
 // Basically360: videos. 0x70022 fills a video enumerator with 0x3A4-byte
 // items: the common header, the name at +0x23C (the Kinect dash shows up to
-// 0x28 characters) and two dwords at +0x37C / +0x380 it copies into each
-// list row (not known yet; left 0).
+// 0x28 characters), the length in milliseconds at +0x37C (Details shows it
+// in minutes) and at +0x380 what the item can be opened as. The dash's Play
+// passes that value on to 0x70057 and only accepts 0x10, 0x2000 or 0x10000;
+// with 0 the row gets a "can't play" icon and Play does nothing. 0x10 is the
+// file itself, which is all we have.
 void XmpApp::FillVideos(uint32_t block) {
   XStaticUntypedEnumerator* target = FindMediaObjectEnumerator(block);
   if (!target) {
@@ -875,8 +885,52 @@ void XmpApp::FillVideos(uint32_t block) {
     WriteMediaRef(item, kMediaTypeVideo, i);
     xe::store_and_swap<uint32_t>(item + 0x28, 3);
     WriteMediaName(item + 0x23C, videos[i].name);
+    xe::store_and_swap<uint32_t>(item + 0x37C, videos[i].duration_ms);
+    xe::store_and_swap<uint32_t>(item + 0x380, kVideoOpenAsFile);
   }
   XELOGI("XMP 70022: {} videos", target->item_count());
+}
+
+// Basically360: 0x70057 {client, item, what, ?, out} - where the dashboard's
+// own video player (the XMF player in dash.xex, not XMP) should read an
+// item from. "what" is the item's +0x380 value. The 0xC0C-byte answer
+// starts with a kind: 0 a Windows Media Connect address (host, port and
+// path the dash turns into wmc://), 1 an address at +4 (up to 0x23C
+// characters), 2 a longer address at +0x240. We answer 1 or 2 with
+// file://B360Media:\Videos\<file>, which the player opens through the file
+// system like the "file://VideoContent:\default.wmv" of Marketplace videos.
+X_HRESULT XmpApp::GetMediaUrl(uint32_t item_ptr, uint32_t what,
+                              uint32_t out_ptr) {
+  uint32_t type = 0, index = 0;
+  if (!out_ptr || what != kVideoOpenAsFile ||
+      !ReadMediaRef(item_ptr, type, index) || type != kMediaTypeVideo) {
+    return X_E_FAIL;
+  }
+  RefreshMediaLibrary();
+  std::u16string relative;
+  {
+    auto& library = apu::b360::MediaLibrary::Get();
+    std::lock_guard<std::mutex> lock(library.mutex());
+    if (index >= library.videos().size()) {
+      return X_E_FAIL;
+    }
+    relative = library.videos()[index].relative_path;
+  }
+  const std::string url = "file://" + std::string(kMediaDriveName) + "\\" +
+                          xe::to_utf8(relative);
+  constexpr uint32_t kShortUrlChars = 0x23C;
+  constexpr uint32_t kLongUrlChars = 0xC0C - 0x240;
+  if (url.size() >= kLongUrlChars) {
+    XELOGW("XMP 70057: address too long: {}", url);
+    return X_E_FAIL;
+  }
+  uint8_t* out = memory_->TranslateVirtual(out_ptr);
+  std::memset(out, 0, 0xC0C);
+  const bool is_short = url.size() < kShortUrlChars;
+  xe::store_and_swap<uint32_t>(out, is_short ? 1 : 2);
+  std::memcpy(out + (is_short ? 4 : 0x240), url.data(), url.size());
+  XELOGI("XMP 70057: video {} -> {}", index, url);
+  return X_E_SUCCESS;
 }
 
 X_HRESULT XmpApp::OpenPictureStream(uint32_t item_ptr, uint32_t what,
@@ -1596,6 +1650,18 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
              uint32_t(args[0]), uint32_t(args[1]), uint32_t(args[2]),
              uint32_t(args[3]), uint32_t(args[4]));
       return OpenPictureStream(args[1], args[2], args[4]);
+    }
+    case 0x00070057: {
+      // Basically360: {client, item, what, ?, out} - the address the
+      // dashboard's video player opens a video from.
+      if (!buffer) {
+        return X_E_INVALIDARG;
+      }
+      const auto* args = reinterpret_cast<const xe::be<uint32_t>*>(buffer);
+      XELOGI("XMP 70057 media address({:08X}, {:08X}, {:08X}, {:08X}, {:08X})",
+             uint32_t(args[0]), uint32_t(args[1]), uint32_t(args[2]),
+             uint32_t(args[3]), uint32_t(args[4]));
+      return GetMediaUrl(args[1], args[2], args[4]);
     }
     case 0x0007002A: {
       // Basically360: {xmp client, media object enumerator's private block,

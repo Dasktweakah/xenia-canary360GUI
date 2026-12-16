@@ -140,10 +140,11 @@ std::u16string Tag(AVDictionary* dict, const char* key) {
   return xe::to_utf16(value);
 }
 
-// Reads a song's tags and length. False if FFmpeg can't open it as audio
-// (Xenia's FFmpeg only has the MP3 and WMA demuxers and decoders, so the
-// music player could not play anything else anyway).
-bool ReadSong(const std::filesystem::path& path, MediaSong& song) {
+// Opens a file with FFmpeg (through our reader, so host paths with any
+// characters work) and hands the probed format to read. False if FFmpeg
+// can't open it; otherwise what read returns.
+template <typename Read>
+bool ReadFormat(const std::filesystem::path& path, Read&& read) {
   FileReader reader;
   reader.stream.open(path, std::ios::binary);
   if (!reader.stream) {
@@ -169,37 +170,7 @@ bool ReadSong(const std::filesystem::path& path, MediaSong& song) {
   bool ok = false;
   if (avformat_open_input(&format, nullptr, nullptr, nullptr) >= 0) {
     if (avformat_find_stream_info(format, nullptr) >= 0) {
-      bool has_audio = false;
-      for (unsigned i = 0; i < format->nb_streams; ++i) {
-        if (format->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
-          has_audio = true;
-          if (format->duration == AV_NOPTS_VALUE &&
-              format->streams[i]->duration != AV_NOPTS_VALUE) {
-            const AVRational tb = format->streams[i]->time_base;
-            song.duration_ms = uint32_t(format->streams[i]->duration * 1000 *
-                                        tb.num / std::max(tb.den, 1));
-          }
-        }
-      }
-      if (has_audio) {
-        ok = true;
-        if (format->duration != AV_NOPTS_VALUE && format->duration > 0) {
-          song.duration_ms = uint32_t(format->duration / 1000);
-        }
-        song.is_wma = std::string(format->iformat->name) == "asf";
-        // ID3 / ASF tags (FFmpeg maps WM/AlbumTitle, TPE2 ... to these).
-        AVDictionary* tags = format->metadata;
-        song.title = Tag(tags, "title");
-        song.artist = Tag(tags, "artist");
-        song.album = Tag(tags, "album");
-        song.album_artist = Tag(tags, "album_artist");
-        song.genre = Tag(tags, "genre");
-        const std::u16string track = Tag(tags, "track");
-        if (!track.empty()) {
-          song.track_number =
-              uint32_t(std::strtoul(xe::to_utf8(track).c_str(), nullptr, 10));
-        }
-      }
+      ok = read(format);
     }
     avformat_close_input(&format);
   } else {
@@ -212,6 +183,59 @@ bool ReadSong(const std::filesystem::path& path, MediaSong& song) {
   av_freep(&io->buffer);
   avio_context_free(&io);
   return ok;
+}
+
+// Reads a song's tags and length. False if FFmpeg can't open it as audio
+// (Xenia's FFmpeg only has the MP3 and WMA demuxers and decoders, so the
+// music player could not play anything else anyway).
+bool ReadSong(const std::filesystem::path& path, MediaSong& song) {
+  return ReadFormat(path, [&song](AVFormatContext* format) {
+    bool has_audio = false;
+    for (unsigned i = 0; i < format->nb_streams; ++i) {
+      if (format->streams[i]->codecpar->codec_type == AVMEDIA_TYPE_AUDIO) {
+        has_audio = true;
+        if (format->duration == AV_NOPTS_VALUE &&
+            format->streams[i]->duration != AV_NOPTS_VALUE) {
+          const AVRational tb = format->streams[i]->time_base;
+          song.duration_ms = uint32_t(format->streams[i]->duration * 1000 *
+                                      tb.num / std::max(tb.den, 1));
+        }
+      }
+    }
+    if (!has_audio) {
+      return false;
+    }
+    if (format->duration != AV_NOPTS_VALUE && format->duration > 0) {
+      song.duration_ms = uint32_t(format->duration / 1000);
+    }
+    song.is_wma = std::string(format->iformat->name) == "asf";
+    // ID3 / ASF tags (FFmpeg maps WM/AlbumTitle, TPE2 ... to these).
+    AVDictionary* tags = format->metadata;
+    song.title = Tag(tags, "title");
+    song.artist = Tag(tags, "artist");
+    song.album = Tag(tags, "album");
+    song.album_artist = Tag(tags, "album_artist");
+    song.genre = Tag(tags, "genre");
+    const std::u16string track = Tag(tags, "track");
+    if (!track.empty()) {
+      song.track_number =
+          uint32_t(std::strtoul(xe::to_utf8(track).c_str(), nullptr, 10));
+    }
+    return true;
+  });
+}
+
+// A video's length in milliseconds, or 0 if FFmpeg can't tell (Xenia's
+// FFmpeg reads WMV (ASF) headers, not MP4 or AVI).
+uint32_t ReadVideoLength(const std::filesystem::path& path) {
+  uint32_t length_ms = 0;
+  ReadFormat(path, [&length_ms](AVFormatContext* format) {
+    if (format->duration != AV_NOPTS_VALUE && format->duration > 0) {
+      length_ms = uint32_t(format->duration / 1000);
+    }
+    return true;
+  });
+  return length_ms;
 }
 
 bool HasExtension(const std::filesystem::path& p,
@@ -450,6 +474,9 @@ void MediaLibrary::Scan(
       };
   add_files(pictures, {".jpg", ".jpeg", ".png", ".bmp", ".gif"}, pictures_);
   add_files(videos, {".wmv", ".avi", ".mp4", ".m4v", ".mov"}, videos_);
+  for (auto& video : videos_) {
+    video.duration_ms = ReadVideoLength(video.host_path);
+  }
 
   XELOGI(
       "Basically360 media ({}): {} songs, {} albums, {} artists, {} genres, "

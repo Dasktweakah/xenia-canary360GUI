@@ -529,7 +529,9 @@ namespace {
 //    it, so 1888 crashed at boot (PC 921A5C14).
 // When the load fails, the loader now gives the element a stand-in scene
 // object - a vtable whose methods all return S_OK, and zero properties - and
-// returns S_OK. The blades then show their pages, without a gamercard.
+// returns S_OK. The element's interface query (asked by the blades for real
+// gamercard work) still answers "no gamercard" for the stand-in. The blades
+// then show their pages, without a gamercard.
 //
 // The loader's tail (r29 = the element, r30 = &[element+8], the handle):
 //   addi r4, r29, 0xC       ; XuiObjectFromHandle(handle, &[element+0xC])
@@ -602,64 +604,90 @@ void GuardGamercardScene(UserModule* module, uint32_t build) {
       {0x917E0000u, 0xFFFFFFFFu}, {0x7FE3FB78u, 0xFFFFFFFFu},
       {0x38210000u, 0xFFFF0000u}, {0x48000000u, 0xFC000003u},
   };
-  constexpr uint32_t kCaveBytes = 0x50;
-  const uint32_t cave = xe::round_up(text_end, 16u);
-  for (uint32_t at = text_start; at + sizeof(kTail) <= text_end; at += 4) {
-    bool match = true;
-    for (uint32_t i = 0; match && i < xe::countof(kTail); ++i) {
-      match = (word(at + i * 4) & kTail[i].mask) == kTail[i].value;
-    }
-    if (!match) {
-      continue;
-    }
-    if (cave + kCaveBytes > next_start) {
-      XELOGW("Basically360: dashboard {}: no room for the gamercard stand-in",
-             build);
-      return;
-    }
-    for (uint32_t i = 0; i < kCaveBytes; i += 4) {
-      if (word(cave + i) != 0) {
-        return;
+  // The element's query for its gamercard's interface (message 0x08000003,
+  // answered with [element+0xC]+8, or 0 with no scene): the stand-in has to
+  // answer 0 there, or the blades call into it for real gamercard work and
+  // stop taking input.
+  const Word kQuery[] = {
+      {0x3D200800u, 0xFFFFFFFFu}, {0x61290003u, 0xFFFFFFFFu},
+      {0x7F0A4840u, 0xFFFFFFFFu}, {0x409A0000u, 0xFFFF0003u},
+      {0x39200001u, 0xFFFFFFFFu}, {0x814B0010u, 0xFFFFFFFFu},
+      {0x912B0008u, 0xFFFFFFFFu}, {0x8163000Cu, 0xFFFFFFFFu},
+      {0x280B0000u, 0xFFFFFFFFu}, {0x396B0008u, 0xFFFFFFFFu},
+  };
+  auto find = [&](const Word* pattern, size_t count) -> uint32_t {
+    for (uint32_t at = text_start; at + count * 4 <= text_end; at += 4) {
+      bool match = true;
+      for (uint32_t i = 0; match && i < count; ++i) {
+        match = (word(at + i * 4) & pattern[i].mask) == pattern[i].value;
+      }
+      if (match) {
+        return at;
       }
     }
-    const uint32_t exit = at + 0x28;  // addi r1, r1, frame
-    // The stand-in object (o): its methods (one "li r3, 0; blr") at o+0,
-    // its vtable pointer at o+8, the vtable at o+0x10, and zero properties
-    // up to o+0x30 (the handlers read o+0x20 and o+0x24).
-    const uint32_t o = cave + 0x20;
-    const uint32_t code[] = {
-        0x2C030000u,                           // 00 cmpwi r3, 0
-        0x40800014u,                           // 04 bge 18 (loaded)
-        0x3D600000u | (o >> 16),               // 08 lis r11, o@h
-        0x616B0000u | (o & 0xFFFF),            // 0C ori r11, r11, o@l
-        0x917D000Cu,                           // 10 stw r11, 0xC(r29)
-        0x38600000u,                           // 14 li r3, 0
-        word(exit),                            // 18 addi r1, r1, frame
-        Branch(cave + 0x1C, exit + 4, false),  // 1C b __restgprlr
-        0x38600000u,                           // 20 (o) li r3, 0
-        0x4E800020u,                           // 24     blr
-        o + 0x10,                              // 28 o+8: vtable
-        0,                                     // 2C
-        o,
-        o,
-        o,
-        o,  // 30 vtable
-        0,
-        0,
-        0,
-        0,  // 40 o+0x20...
-    };
-    static_assert(sizeof(code) == kCaveBytes);
-    for (uint32_t i = 0; i < xe::countof(code); ++i) {
-      write(cave + i * 4, code[i]);
-    }
-    write(exit, Branch(exit, cave, false));
-    XELOGI(
-        "Basically360: dashboard {}: the gamercard gets a stand-in when "
-        "GamerCard.xur can't load (loader at {:08X})",
-        build, at);
+    return 0;
+  };
+  constexpr uint32_t kCaveBytes = 0x70;
+  const uint32_t cave = xe::round_up(text_end, 16u);
+  const uint32_t at = find(kTail, xe::countof(kTail));
+  const uint32_t query = find(kQuery, xe::countof(kQuery));
+  if (!at || !query) {
     return;
   }
+  if (cave + kCaveBytes > next_start) {
+    XELOGW("Basically360: dashboard {}: no room for the gamercard stand-in",
+           build);
+    return;
+  }
+  for (uint32_t i = 0; i < kCaveBytes; i += 4) {
+    if (word(cave + i) != 0) {
+      return;
+    }
+  }
+  const uint32_t exit = at + 0x28;  // addi r1, r1, frame
+  // The stand-in object (o): its methods (one "li r3, 0; blr") at o+0, its
+  // vtable pointer at o+8, the vtable at o+0x10, and zero properties up to
+  // o+0x30 (the property handlers read o+0x20 and o+0x24).
+  const uint32_t o = cave + 0x20;
+  // clang-format off
+  const uint32_t code[] = {
+      // The loader's exit: a failed load leaves the stand-in, and S_OK.
+      0x2C030000u,                            // 00 cmpwi r3, 0
+      0x40800014u,                            // 04 bge 18 (loaded)
+      0x3D600000u | (o >> 16),                // 08 lis r11, o@h
+      0x616B0000u | (o & 0xFFFF),             // 0C ori r11, r11, o@l
+      0x917D000Cu,                            // 10 stw r11, 0xC(r29)
+      0x38600000u,                            // 14 li r3, 0
+      word(exit),                             // 18 addi r1, r1, frame
+      Branch(cave + 0x1C, exit + 4, false),   // 1C b __restgprlr
+      // The stand-in.
+      0x38600000u,                            // 20 o: li r3, 0
+      0x4E800020u,                            // 24    blr
+      o + 0x10,                               // 28 o+8: its vtable
+      0,                                      // 2C
+      o, o, o, o,                             // 30 the vtable
+      0, 0, 0, 0,                             // 40 o+0x20 (properties)
+      // The interface query: the stand-in counts as no scene.
+      0x8163000Cu,                            // 50 lwz r11, 0xC(r3)
+      0x3D800000u | (o >> 16),                // 54 lis r12, o@h
+      0x618C0000u | (o & 0xFFFF),             // 58 ori r12, r12, o@l
+      0x7F0B6040u,                            // 5C cmplw cr6, r11, r12
+      0x409A0008u,                            // 60 bne cr6, 68
+      0x39600000u,                            // 64 li r11, 0
+      0x280B0000u,                            // 68 cmplwi r11, 0
+      Branch(cave + 0x6C, query + 0x24, false),  // 6C b back (addi r11, 8)
+  };
+  // clang-format on
+  static_assert(sizeof(code) == kCaveBytes);
+  for (uint32_t i = 0; i < xe::countof(code); ++i) {
+    write(cave + i * 4, code[i]);
+  }
+  write(exit, Branch(exit, cave, false));
+  write(query + 0x1C, Branch(query + 0x1C, cave + 0x50, false));
+  XELOGI(
+      "Basically360: dashboard {}: the gamercard gets a stand-in when "
+      "GamerCard.xur can't load (loader {:08X}, query {:08X})",
+      build, at, query);
 }
 }  // namespace
 

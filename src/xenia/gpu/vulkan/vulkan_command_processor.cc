@@ -48,6 +48,11 @@ DEFINE_bool(vulkan_depth_bias_force_unorm, true,
             "Z-fight, especially with reversed depth.",
             "Vulkan");
 
+DEFINE_int32(b360_force_swap_color_space, -1,
+             "Basically360 (diagnostics): treat every front buffer as this "
+             "color space (0 RGB, 1 YCbCr BT.601, 2 YCbCr BT.709); -1 uses "
+             "VdSwap's.",
+             "GPU");
 DEFINE_string(b360_log_ps_constants, "",
               "Basically360 (diagnostics): ucode hash (hex, as in the "
               "--dump_shaders file names) of a pixel shader whose float "
@@ -1544,7 +1549,12 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
         context.SetIs8bpc(!use_pwl_gamma_ramp);
 
         // Basically360: a new front buffer color space goes into the table.
+        if (cvars::b360_force_swap_color_space >= 0) {
+          swap_color_space_ = uint32_t(cvars::b360_force_swap_color_space);
+        }
+        bool b360_log_ramp = false;
         if (gamma_ramp_color_space_ != swap_color_space_) {
+          b360_log_ramp = true;
           XELOGI(
               "Basically360: front buffer color space {} (format {}, {} gamma "
               "ramp)",
@@ -1602,6 +1612,15 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
           }
           MarkGammaRampColorSpace(gamma_ramp_frame_upload, use_pwl_gamma_ramp,
                                   gamma_ramp_color_space_);
+          if (b360_log_ramp) {
+            uint32_t entry;
+            std::memcpy(&entry, gamma_ramp_frame_upload, sizeof(entry));
+            XELOGI(
+                "Basically360: gamma ramp uploaded, first entry {:08X} "
+                "(upload offset {}, frame {}, upload buffer {})",
+                entry, gamma_ramp_upload_offset, swap_frame_index,
+                gamma_ramp_upload_buffer_memory_ != VK_NULL_HANDLE);
+          }
           bool gamma_ramp_has_upload_buffer =
               gamma_ramp_upload_buffer_memory_ != VK_NULL_HANDLE;
           ui::vulkan::util::FlushMappedMemoryRange(

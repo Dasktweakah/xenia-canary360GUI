@@ -57,9 +57,39 @@ entry_inputs_end_code_begin_xe
   uint2_xe pixel_index = uint2_xe(in_pixel_coord_xe.xy);
 #endif  // XE_APPLY_GAMMA_COMPUTE
   // UNORM conversion according to the Direct3D 10+ rules.
-  uint3_xe apply_gamma_input = uint3_xe(
-      texel_fetch_2d_xe(xe_apply_gamma_source, pixel_index, 0).rgb * 255.0f +
-      0.5f);
+  float3_xe apply_gamma_source_color =
+      texel_fetch_2d_xe(xe_apply_gamma_source, pixel_index, 0).rgb;
+  // Basically360: a YCbCr front buffer (VdSwap's color space, passed in the
+  // otherwise unused 2-bit alpha of the ramp's first entry: 1/3 BT.601, 2/3+
+  // BT.709) - Cr, Y, Cb in R, G, B, video range - is turned into RGB before the
+  // ramp, as the console's display controller does (the Kinect dashboard's
+  // video player hands its frames over like this).
+  float apply_gamma_color_space =
+      texel_fetch_buffer_xe(xe_apply_gamma_ramp, 0u).a;
+  if (apply_gamma_color_space > 0.25f) {
+    float apply_gamma_y =
+        (apply_gamma_source_color.g - 16.0f / 255.0f) * (255.0f / 219.0f);
+    float apply_gamma_cb =
+        (apply_gamma_source_color.b - 128.0f / 255.0f) * (255.0f / 224.0f);
+    float apply_gamma_cr =
+        (apply_gamma_source_color.r - 128.0f / 255.0f) * (255.0f / 224.0f);
+    if (apply_gamma_color_space > 0.5f) {
+      apply_gamma_source_color = float3_xe(
+          apply_gamma_y + 1.5748f * apply_gamma_cr,
+          apply_gamma_y - 0.187324f * apply_gamma_cb -
+              0.468124f * apply_gamma_cr,
+          apply_gamma_y + 1.8556f * apply_gamma_cb);
+    } else {
+      apply_gamma_source_color = float3_xe(
+          apply_gamma_y + 1.402f * apply_gamma_cr,
+          apply_gamma_y - 0.344136f * apply_gamma_cb -
+              0.714136f * apply_gamma_cr,
+          apply_gamma_y + 1.772f * apply_gamma_cb);
+    }
+    apply_gamma_source_color = saturate_xe(apply_gamma_source_color);
+  }
+  uint3_xe apply_gamma_input =
+      uint3_xe(apply_gamma_source_color * 255.0f + 0.5f);
   // The ramp has blue in bits 0:9, green in 10:19, red in 20:29 - BGR passed as
   // an R10G10B10A2 buffer.
   float4_xe apply_gamma_output;

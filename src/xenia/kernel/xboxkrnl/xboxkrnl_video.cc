@@ -892,7 +892,8 @@ void VdSwap_entry(
   assert_true(texture_format == gpu::xenos::TextureFormat::k_8_8_8_8 ||
               texture_format ==
                   gpu::xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16);
-  assert_true(color_space == 0);  // RGB(0)
+  // 0 RGB; 1 YCbCr (the Kinect dashboard's video player) - passed on to the
+  // swap, whose output converts it as the console's display does.
   assert_true(*width == 1 + gpu_fetch.size_2d.width);
   assert_true(*height == 1 + gpu_fetch.size_2d.height);
 
@@ -1086,12 +1087,13 @@ void VdSwap_entry(
   // Write in the GPU texture fetch.
   write_fetch();
 
-  dwords[offset++] = xenos::MakePacketType3(xenos::PM4_XE_SWAP, 4);
+  dwords[offset++] = xenos::MakePacketType3(xenos::PM4_XE_SWAP, 5);
   dwords[offset++] = xe::gpu::xenos::kSwapSignature;
   dwords[offset++] = frontbuffer_physical_address;
 
   dwords[offset++] = *width;
   dwords[offset++] = *height;
+  dwords[offset++] = color_space;
 
   // Fill the rest of the buffer with NOP packets.
   for (uint32_t i = offset; i < 64; i++) {

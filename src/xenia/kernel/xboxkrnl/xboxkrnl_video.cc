@@ -918,6 +918,18 @@ void VdSwap_entry(
     dwords[offset++] = gpu_fetch.dword_5;
   };
 
+  // Basically360: the title's frontbuffer as xam's commands get it (below).
+  // A YCbCr one (the Kinect dashboard's video player) would come out of xam's
+  // dimmed copy of it unconverted - purple and green - as only the swap's
+  // output converts it: xam gets it with every channel read as 0 and alpha as
+  // 1 instead (the texture fetch swizzle), so its backdrop is plain black,
+  // which the overlay leaves see-through and dims the converted title behind
+  // itself (b360_xam_overlay_backdrop).
+  xenos::xe_gpu_texture_fetch_t xam_fetch = gpu_fetch;
+  if (color_space) {
+    xam_fetch.swizzle = XE_GPU_MAKE_TEXTURE_SWIZZLE(0, 0, 0, 1);
+  }
+
   // Basically360: xam's system screens (the system command buffer it handed
   // over, as the title's Direct3D passes it here) - its commands run in this
   // frame, with the title's frontbuffer in fetch constant 0 (b360_xam_fetch0:
@@ -925,7 +937,14 @@ void VdSwap_entry(
   // behind its windows), and the frontbuffer's fetch constant written again
   // after them for the swap.
   if (unk3 && system_cb_pending_.load() && cvars::b360_xam_fetch0) {
-    write_fetch();
+    dwords[offset++] =
+        xenos::MakePacketType0(gpu::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0, 6);
+    dwords[offset++] = xam_fetch.dword_0;
+    dwords[offset++] = xam_fetch.dword_1;
+    dwords[offset++] = xam_fetch.dword_2;
+    dwords[offset++] = xam_fetch.dword_3;
+    dwords[offset++] = xam_fetch.dword_4;
+    dwords[offset++] = xam_fetch.dword_5;
     // ...and in fetch constant 15, the one xam's commands leave alone (they
     // set 0-14 and 16-31) and its first draw - the title behind its windows,
     // dimmed - samples (its pixel shader's texture fetch, const_index 15):
@@ -933,12 +952,12 @@ void VdSwap_entry(
     // through to go by.
     dwords[offset++] = xenos::MakePacketType0(
         gpu::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + 15 * 6, 6);
-    dwords[offset++] = gpu_fetch.dword_0;
-    dwords[offset++] = gpu_fetch.dword_1;
-    dwords[offset++] = gpu_fetch.dword_2;
-    dwords[offset++] = gpu_fetch.dword_3;
-    dwords[offset++] = gpu_fetch.dword_4;
-    dwords[offset++] = gpu_fetch.dword_5;
+    dwords[offset++] = xam_fetch.dword_0;
+    dwords[offset++] = xam_fetch.dword_1;
+    dwords[offset++] = xam_fetch.dword_2;
+    dwords[offset++] = xam_fetch.dword_3;
+    dwords[offset++] = xam_fetch.dword_4;
+    dwords[offset++] = xam_fetch.dword_5;
   }
   if (unk3 && system_cb_pending_.load()) {
     const uint32_t commands = xe::load_and_swap<uint32_t>(unk3.as<uint8_t*>());

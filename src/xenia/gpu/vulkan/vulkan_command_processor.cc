@@ -10,6 +10,7 @@
 #include "xenia/gpu/vulkan/vulkan_command_processor.h"
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 #include "xenia/apu/audio_system.h"
@@ -46,6 +47,13 @@ DEFINE_bool(vulkan_depth_bias_force_unorm, true,
             "float depth buffer shrinks with the depth, and decals may "
             "Z-fight, especially with reversed depth.",
             "Vulkan");
+
+DEFINE_string(b360_log_ps_constants, "",
+              "Basically360 (diagnostics): ucode hash (hex, as in the "
+              "--dump_shaders file names) of a pixel shader whose float "
+              "constants c0-c15 and c248-c255 and texture fetch constants "
+              "0-1 are logged at its first 8 draws.",
+              "GPU");
 
 namespace xe {
 namespace gpu {
@@ -2482,6 +2490,34 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     if (memexport_ranges_.empty()) {
       // This draw has no effect.
       return true;
+    }
+  }
+  if (pixel_shader && !cvars::b360_log_ps_constants.empty()) {
+    static uint32_t logged = 0;
+    const uint64_t wanted =
+        std::strtoull(cvars::b360_log_ps_constants.c_str(), nullptr, 16);
+    if (logged < 8 && pixel_shader->ucode_data_hash() == wanted) {
+      ++logged;
+      auto constant = [&](uint32_t index) {
+        const uint32_t r = XE_GPU_REG_SHADER_CONSTANT_256_X + index * 4;
+        return fmt::format("c{} ({:g}, {:g}, {:g}, {:g})", index,
+                           regs.Get<float>(r), regs.Get<float>(r + 1),
+                           regs.Get<float>(r + 2), regs.Get<float>(r + 3));
+      };
+      for (uint32_t i = 0; i < 16; ++i) {
+        XELOGI("B360 ps {:016X} draw {}: {}", wanted, logged, constant(i));
+      }
+      for (uint32_t i = 248; i < 256; ++i) {
+        XELOGI("B360 ps {:016X} draw {}: {}", wanted, logged, constant(i));
+      }
+      for (uint32_t f = 0; f < 2; ++f) {
+        const uint32_t r = XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + f * 6;
+        XELOGI(
+            "B360 ps {:016X} draw {}: tf{} {:08X} {:08X} {:08X} {:08X} "
+            "{:08X} {:08X}",
+            wanted, logged, f, regs[r], regs[r + 1], regs[r + 2], regs[r + 3],
+            regs[r + 4], regs[r + 5]);
+      }
     }
   }
   if (pixel_shader && pixel_shader->memexport_eM_written() != 0 &&

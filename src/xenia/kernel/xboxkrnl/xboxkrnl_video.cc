@@ -604,6 +604,7 @@ std::atomic<bool> system_cb_pending_{false};
 std::atomic<uint32_t> system_cb_count_{0};
 std::atomic<uint32_t> system_cb_run_{0};
 std::atomic<int64_t> system_cb_set_ms_{0};
+std::atomic<uint32_t> title_color_space_{0};
 int64_t NowMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
              std::chrono::steady_clock::now().time_since_epoch())
@@ -636,6 +637,7 @@ bool GetXamOverlaySurface(XamOverlaySurface& out) {
   out.height = height;
   out.frames_run = system_cb_run_.load();
   out.ms_since_set = NowMs() - system_cb_set_ms_.load();
+  out.title_color_space = title_color_space_.load(std::memory_order_relaxed);
   return true;
 }
 
@@ -925,6 +927,7 @@ void VdSwap_entry(
   // 1 instead (the texture fetch swizzle), so its backdrop is plain black,
   // which the overlay leaves see-through and dims the converted title behind
   // itself (b360_xam_overlay_backdrop).
+  title_color_space_.store(color_space, std::memory_order_relaxed);
   xenos::xe_gpu_texture_fetch_t xam_fetch = gpu_fetch;
   if (color_space) {
     xam_fetch.swizzle = XE_GPU_MAKE_TEXTURE_SWIZZLE(0, 0, 0, 1);

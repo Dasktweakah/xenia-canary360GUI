@@ -136,6 +136,7 @@ static std::wstring NextCommandLine(
         StartsWith(a, L"--b360_return_to") ||
         StartsWith(a, L"--b360_prior_title") ||
         StartsWith(a, L"--b360_fade_from_pid") ||
+        StartsWith(a, L"--b360_switched_dash") ||
         StartsWith(a, L"--b360_window_placement") || a == L"--fullscreen" ||
         StartsWith(a, L"--fullscreen=")) {
       continue;

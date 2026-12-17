@@ -42,8 +42,9 @@ DEFINE_string(
     "Original\\bootanim.xex for Blades and NXE (before 11000), "
     "Kinect\\bootanim.xex for Kinect (11000-13999), Metro\\bootanim.xex for "
     "Metro (14000 and up); skipped if that file isn't there. A path to a "
-    "bootanim.xex: always that one. \"off\": none. Not played after a "
-    "dashboard switch or Xbox Home (the screen fades over instead).",
+    "bootanim.xex: always that one. \"off\": none. Also played after "
+    "switching dashboard versions (b360_boot_animation_on_switch), not after "
+    "Xbox Home (the screen fades over instead).",
     "Kernel");
 
 DEFINE_uint32(
@@ -61,6 +62,19 @@ DEFINE_bool(
     "animation plays (its first graphics call waits for the animation to "
     "end). false: the dashboard only starts once the animation is over.",
     "Kernel");
+
+DEFINE_bool(
+    b360_boot_animation_on_switch, true,
+    "Basically360: play the boot animation (and the dashboard's loading "
+    "screen) after switching to another dashboard version too, as if the "
+    "console had been started on that version.",
+    "Kernel");
+
+DEFINE_bool(b360_switched_dash, false,
+            "Basically360: set by a dashboard version switch for the Xenia "
+            "it starts (the boot animation plays there, see "
+            "b360_boot_animation_on_switch).",
+            "Kernel");
 
 DECLARE_uint32(b360_fade_from_pid);
 
@@ -160,6 +174,15 @@ bool PlayBootAnimation(const object_ref<UserModule>& dash,
                        const object_ref<XThread>& dash_thread);
 }  // namespace
 
+namespace {
+// The console's start-up: a fresh Xenia, or one started by a dashboard
+// version switch (not Xbox Home, which only restarts the same dashboard).
+bool ConsoleStartUp() {
+  return !cvars::b360_fade_from_pid ||
+         (cvars::b360_switched_dash && cvars::b360_boot_animation_on_switch);
+}
+}  // namespace
+
 bool StartBootAnimation(const object_ref<UserModule>& dash,
                         const object_ref<XThread>& dash_thread) {
   if (PlayBootAnimation(dash, dash_thread)) {
@@ -167,8 +190,7 @@ bool StartBootAnimation(const object_ref<UserModule>& dash,
   }
   // No animation: the dashboard's loading screen still comes first, but
   // only at the console's start-up (not for a game or a dashboard switch).
-  if (dash && kernel_state()->title_id() == kDashboardID &&
-      !cvars::b360_fade_from_pid) {
+  if (dash && kernel_state()->title_id() == kDashboardID && ConsoleStartUp()) {
     BeginStartupHold();
   } else {
     SkipStartupHold();
@@ -183,8 +205,8 @@ bool PlayBootAnimation(const object_ref<UserModule>& dash,
     return false;
   }
   // Only before a dashboard, and not when this Xenia takes over from another
-  // (a dashboard switch or Xbox Home: that one fades over).
-  if (kernel_state()->title_id() != kDashboardID || cvars::b360_fade_from_pid) {
+  // for Xbox Home (that one fades over); a version switch plays it.
+  if (kernel_state()->title_id() != kDashboardID || !ConsoleStartUp()) {
     return false;
   }
   // A boot animation launched on its own (no entry point) plays by itself.

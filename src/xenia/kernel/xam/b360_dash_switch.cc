@@ -707,8 +707,7 @@ void RepairMissingThisThunks(UserModule* module, uint32_t build) {
     return xe::load_and_swap<uint32_t>(memory->TranslateVirtual(address));
   };
   auto in_text = [&](uint32_t address) {
-    return address >= text_start && address + 8 <= text_end &&
-           !(address & 3);
+    return address >= text_start && address + 8 <= text_end && !(address & 3);
   };
   // Target of an "addi r3, r3, -4; b Target" thunk, or 0.
   auto thunk_target = [&](uint32_t address) -> uint32_t {
@@ -739,8 +738,8 @@ void RepairMissingThisThunks(UserModule* module, uint32_t build) {
   }
   uint32_t repaired = 0;
   for (const auto& range : data) {
-    for (uint32_t at = range.start;
-         at + 4 + kSameSlotsAfter * 4 <= range.end; at += 4) {
+    for (uint32_t at = range.start; at + 4 + kSameSlotsAfter * 4 <= range.end;
+         at += 4) {
       auto found = thunk_slots.find(word(at));
       if (found == thunk_slots.end()) {
         continue;

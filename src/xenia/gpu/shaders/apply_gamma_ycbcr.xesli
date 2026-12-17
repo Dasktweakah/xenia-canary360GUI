@@ -1,0 +1,36 @@
+/**
+ ******************************************************************************
+ * Xenia : Xbox 360 Emulator Research Project                                 *
+ ******************************************************************************
+ * Copyright 2026 Ben Vanik. All rights reserved.                             *
+ * Released under the BSD license - see LICENSE in the root for more details. *
+ ******************************************************************************
+ */
+
+#ifndef XENIA_GPU_SHADERS_APPLY_GAMMA_YCBCR_XESLI_
+#define XENIA_GPU_SHADERS_APPLY_GAMMA_YCBCR_XESLI_
+
+// Basically360: a YCbCr front buffer (VdSwap's color space - 1 BT.601, 2 or 3
+// BT.709 - passed in the lowest bits of the gamma ramp's first entry) holds
+// Cr, Y, Cb in R, G, B, video range. The console's display controller turns it
+// into RGB before the gamma ramp; so does this. (The Kinect dashboard's video
+// player hands its frames over like this.)
+float3_xe XeApplyGammaYCbCrToRGB(float3_xe color, uint color_space) {
+  if (color_space == 0u) {
+    return color;
+  }
+  float y = (color.g - 16.0f / 255.0f) * (255.0f / 219.0f);
+  float cb = (color.b - 128.0f / 255.0f) * (255.0f / 224.0f);
+  float cr = (color.r - 128.0f / 255.0f) * (255.0f / 224.0f);
+  float3_xe rgb;
+  if (color_space >= 2u) {
+    rgb = float3_xe(y + 1.5748f * cr, y - 0.187324f * cb - 0.468124f * cr,
+                    y + 1.8556f * cb);
+  } else {
+    rgb = float3_xe(y + 1.402f * cr, y - 0.344136f * cb - 0.714136f * cr,
+                    y + 1.772f * cb);
+  }
+  return saturate_xe(rgb);
+}
+
+#endif  // XENIA_GPU_SHADERS_APPLY_GAMMA_YCBCR_XESLI_

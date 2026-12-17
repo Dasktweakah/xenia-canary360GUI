@@ -1544,10 +1544,15 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
         context.SetIs8bpc(!use_pwl_gamma_ramp);
 
         // Basically360: a new front buffer color space goes into the table.
-        if (!use_pwl_gamma_ramp &&
-            gamma_ramp_table_color_space_ != swap_color_space_) {
-          gamma_ramp_table_color_space_ = swap_color_space_;
+        if (gamma_ramp_color_space_ != swap_color_space_) {
+          XELOGI(
+              "Basically360: front buffer color space {} (format {}, {} gamma "
+              "ramp)",
+              swap_color_space_, uint32_t(frontbuffer_format),
+              use_pwl_gamma_ramp ? "PWL" : "256-entry");
+          gamma_ramp_color_space_ = swap_color_space_;
           gamma_ramp_256_entry_table_current_frame_ = UINT32_MAX;
+          gamma_ramp_pwl_current_frame_ = UINT32_MAX;
         }
 
         // Update the gamma ramp if it's out of date.
@@ -1595,10 +1600,8 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
                     : static_cast<const void*>(gamma_ramp_256_entry_table()),
                 gamma_ramp_size);
           }
-          if (!use_pwl_gamma_ramp) {
-            MarkGammaRampColorSpace(gamma_ramp_frame_upload,
-                                    gamma_ramp_table_color_space_);
-          }
+          MarkGammaRampColorSpace(gamma_ramp_frame_upload, use_pwl_gamma_ramp,
+                                  gamma_ramp_color_space_);
           bool gamma_ramp_has_upload_buffer =
               gamma_ramp_upload_buffer_memory_ != VK_NULL_HANDLE;
           ui::vulkan::util::FlushMappedMemoryRange(

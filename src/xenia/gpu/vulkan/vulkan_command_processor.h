@@ -699,9 +699,9 @@ class VulkanCommandProcessor final : public CommandProcessor {
   std::array<VkBufferView, 2 * kMaxFramesInFlight> gamma_ramp_buffer_views_{};
   // UINT32_MAX if outdated.
   uint32_t gamma_ramp_256_entry_table_current_frame_ = UINT32_MAX;
-  // Basically360: the color space in the uploaded table (see
+  // Basically360: the color space in the uploaded ramps (see
   // MarkGammaRampColorSpace).
-  uint32_t gamma_ramp_table_color_space_ = 0;
+  uint32_t gamma_ramp_color_space_ = 0;
   uint32_t gamma_ramp_pwl_current_frame_ = UINT32_MAX;
 
   VkDescriptorSetLayout swap_descriptor_set_layout_sampled_image_ =

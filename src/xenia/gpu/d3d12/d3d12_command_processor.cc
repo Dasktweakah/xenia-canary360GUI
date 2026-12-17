@@ -2385,10 +2385,15 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
         // frame (will close the frame after this anyway, so can't write
         // multiple times per frame).
         // Basically360: a new front buffer color space goes into the table.
-        if (!use_pwl_gamma_ramp &&
-            gamma_ramp_table_color_space_ != swap_color_space_) {
-          gamma_ramp_table_color_space_ = swap_color_space_;
+        if (gamma_ramp_color_space_ != swap_color_space_) {
+          XELOGI(
+              "Basically360: front buffer color space {} (format {}, {} gamma "
+              "ramp)",
+              swap_color_space_, uint32_t(frontbuffer_format),
+              use_pwl_gamma_ramp ? "PWL" : "256-entry");
+          gamma_ramp_color_space_ = swap_color_space_;
           gamma_ramp_256_entry_table_up_to_date_ = false;
+          gamma_ramp_pwl_up_to_date_ = false;
         }
         if (!(use_pwl_gamma_ramp ? gamma_ramp_pwl_up_to_date_
                                  : gamma_ramp_256_entry_table_up_to_date_)) {
@@ -2427,11 +2432,9 @@ void D3D12CommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
                     : static_cast<const void*>(gamma_ramp_256_entry_table()),
                 gamma_ramp_size_bytes);
           }
-          if (!use_pwl_gamma_ramp) {
-            MarkGammaRampColorSpace(gamma_ramp_upload_buffer_mapping_ +
-                                        gamma_ramp_upload_offset_bytes,
-                                    gamma_ramp_table_color_space_);
-          }
+          MarkGammaRampColorSpace(gamma_ramp_upload_buffer_mapping_ +
+                                      gamma_ramp_upload_offset_bytes,
+                                  use_pwl_gamma_ramp, gamma_ramp_color_space_);
           PushTransitionBarrier(gamma_ramp_buffer_.Get(),
                                 gamma_ramp_buffer_state_,
                                 D3D12_RESOURCE_STATE_COPY_DEST);

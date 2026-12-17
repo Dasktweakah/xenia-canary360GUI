@@ -378,6 +378,8 @@ bool CheckDashSwitch(std::string_view guest_path) {
       options.push_back("--b360_dash_support_dir=" + xe::path_to_utf8(current));
     }
   }
+  // As if the console were started on that version: its boot animation.
+  options.push_back("--b360_switched_dash=true");
   XELOGI("Basically360: switching to dashboard {} ({})", build, target);
   if (!StartDashboard(target, options)) {
     std::lock_guard<std::mutex> lock(mutex_);

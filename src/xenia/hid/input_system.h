@@ -61,6 +61,8 @@ class InputSystem {
   uint64_t last_input_interrupt_time() const {
     return last_input_interrupt_time_.load(std::memory_order_relaxed);
   }
+  // Input the guest is given some other way (b360_test_input) counts too.
+  void NoteInput();
 
   bool GetVibrationCvar();
   void ToggleVibration();
@@ -78,7 +80,6 @@ class InputSystem {
  private:
   typedef std::pair<uint16_t, uint16_t> joystick_value;
 
-  void NoteInput();
   std::atomic<uint64_t> last_input_interrupt_time_{0};
   X_INPUT_GAMEPAD last_gamepad_[XUserMaxUserCount] = {};
 

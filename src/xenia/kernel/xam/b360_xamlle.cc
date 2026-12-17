@@ -1526,6 +1526,9 @@ bool XamLleTestKeystroke(uint16_t* virtual_key, uint16_t* flags) {
          now >= test_presses_[test_next_].ms) {
     const TestPress& press = test_presses_[test_next_++];
     XELOGI("Basically360 test input: {} at {} ms", press.name, now);
+    if (auto input_system = kernel_state()->emulator()->input_system()) {
+      input_system->NoteInput();
+    }
     if (press.vk) {
       *virtual_key = press.vk;
       *flags = 0x0001;  // KEYDOWN

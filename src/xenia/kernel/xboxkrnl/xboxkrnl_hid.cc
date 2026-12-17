@@ -7,6 +7,9 @@
  ******************************************************************************
  */
 
+#include "xenia/emulator.h"
+#include "xenia/hid/input_system.h"
+#include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 
@@ -28,6 +31,28 @@ dword_result_t HidReadKeys_entry(dword_t unk1, unknown_t unk2, unknown_t unk3) {
   return 0xC000009D;
 }
 DECLARE_XBOXKRNL_EXPORT1(HidReadKeys, kInput, kStub);
+
+// Basically360: when a controller was last used (interrupt time, 100 ns
+// since boot). xam's screen dimmer asks for it (with each player's pad and
+// its own record of input) to tell whether anyone's played lately - without
+// it the dimmer read whatever was on its stack, and the screen went dim at
+// random, with or without input, and stayed dim.
+dword_result_t HidGetLastInputTime_entry(lpqword_t time_ptr) {
+  if (!time_ptr) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  auto input_system = kernel_state()->emulator()->input_system();
+  *time_ptr = input_system ? input_system->last_input_interrupt_time() : 0;
+  return X_STATUS_SUCCESS;
+}
+DECLARE_XBOXKRNL_EXPORT1(HidGetLastInputTime, kInput, kImplemented);
+
+// A chatpad's last keystroke: there's none (xam then goes by the rest).
+dword_result_t XInputdGetLastTextInputTime_entry(dword_t user_index,
+                                                 lpqword_t time_ptr) {
+  return 0xC000009D;  // STATUS_DEVICE_NOT_CONNECTED
+}
+DECLARE_XBOXKRNL_EXPORT1(XInputdGetLastTextInputTime, kInput, kStub);
 
 }  // namespace xboxkrnl
 }  // namespace kernel

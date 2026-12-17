@@ -11,6 +11,9 @@
 
 #include "xenia/hid/input_system.h"
 
+#include <cstdlib>
+
+#include "xenia/base/clock.h"
 #include "xenia/base/profiling.h"
 #include "xenia/hid/hid_flags.h"
 #include "xenia/hid/input_driver.h"
@@ -139,6 +142,23 @@ X_RESULT InputSystem::GetState(uint32_t user_index, uint32_t flags,
       if (out_state->gamepad.buttons != 0) {
         last_used_slot = user_index;
       }
+      if (user_index < XUserMaxUserCount) {
+        // A press or a real move since the last one noted (not a stick's
+        // jitter, which would keep the screen from ever dimming).
+        X_INPUT_GAMEPAD& last = last_gamepad_[user_index];
+        const X_INPUT_GAMEPAD& now = out_state->gamepad;
+        auto moved = [](int a, int b, int by) { return std::abs(a - b) > by; };
+        if (last.buttons != now.buttons ||
+            moved(last.left_trigger, now.left_trigger, 32) ||
+            moved(last.right_trigger, now.right_trigger, 32) ||
+            moved(last.thumb_lx, now.thumb_lx, 2048) ||
+            moved(last.thumb_ly, now.thumb_ly, 2048) ||
+            moved(last.thumb_rx, now.thumb_rx, 2048) ||
+            moved(last.thumb_ry, now.thumb_ry, 2048)) {
+          last = now;
+          NoteInput();
+        }
+      }
       return result;
     }
   }
@@ -202,6 +222,11 @@ X_RESULT InputSystem::GetKeystroke(uint32_t user_index, uint32_t flags,
   return any_connected ? X_ERROR_EMPTY : X_ERROR_DEVICE_NOT_CONNECTED;
 }
 
+void InputSystem::NoteInput() {
+  last_input_interrupt_time_.store(Clock::QueryGuestInterruptTime(),
+                                   std::memory_order_relaxed);
+}
+
 void InputSystem::SetScriptedButtons(uint16_t buttons) {
   // X_INPUT_GAMEPAD_* bit -> VK_PAD_*.
   static const std::pair<uint16_t, uint16_t> kKeys[] = {
@@ -226,6 +251,7 @@ void InputSystem::SetScriptedButtons(uint16_t buttons) {
   }
   scripted_buttons_ = buttons;
   ++scripted_changes_;
+  NoteInput();
 }
 
 bool InputSystem::GetVibrationCvar() { return cvars::vibration; }

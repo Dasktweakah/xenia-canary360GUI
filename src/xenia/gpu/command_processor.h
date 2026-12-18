@@ -10,6 +10,7 @@
 #ifndef XENIA_GPU_COMMAND_PROCESSOR_H_
 #define XENIA_GPU_COMMAND_PROCESSOR_H_
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <functional>
@@ -660,6 +661,24 @@ class CommandProcessor {
   // "Desired" is for the external thread managing the post-processing effect.
   SwapPostEffect swap_post_effect_desired_ = SwapPostEffect::kNone;
   SwapPostEffect swap_post_effect_actual_ = SwapPostEffect::kNone;
+
+  // Basically360: the front buffer's color space as VdSwap got it - 0 RGB, 1
+  // YCbCr (BT.601), 2 YCbCr (BT.709). The console's display controller turns a
+  // YCbCr front buffer into RGB itself; the Kinect dashboard's video player
+  // hands it YCbCr (Cr, Y, Cb in R, G, B). Passed to the gamma ramp shaders in
+  // bits of the ramp's first entry that the display doesn't use: the 2-bit
+  // alpha of the 256-entry table's (R10G10B10A2), the low 2 bits of the PWL
+  // ramp's base (bits 0:5 are hardwired to zero).
+  uint32_t swap_color_space_ = 0;
+  static void MarkGammaRampColorSpace(void* ramp_upload, bool pwl,
+                                      uint32_t color_space) {
+    uint32_t entry;
+    std::memcpy(&entry, ramp_upload, sizeof(entry));
+    color_space = std::min(color_space, 3u);
+    entry = pwl ? (entry & ~3u) | color_space
+                : (entry & 0x3FFFFFFFu) | (color_space << 30);
+    std::memcpy(ramp_upload, &entry, sizeof(entry));
+  }
 
  private:
   reg::DC_LUT_30_COLOR gamma_ramp_256_entry_table_[256] = {};

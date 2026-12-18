@@ -9,6 +9,8 @@
 
 #include "../../ui/shaders/xesl.xesli"
 
+#include "apply_gamma_ycbcr.xesli"
+
 float XeApplyPWLGamma(uint input_value, uint2_xe ramp_value) {
   // output = base + (multiplier * delta) / increment
   // https://developer.amd.com/wordpress/media/2012/10/RRG-216M56-03oOEM.pdf
@@ -19,7 +21,7 @@ float XeApplyPWLGamma(uint input_value, uint2_xe ramp_value) {
   // instead of `>> 6` to preserve them (if the render target is 16bpc rather
   // than 10bpc, for instance).
   return saturate_xe(
-      (float(ramp_value.x) +
+      (float(ramp_value.x & 0xFFC0u) +
        float((input_value & 7u) * ramp_value.y) * (1.0f / 8.0f)) *
       (1.0f / (64.0f * 1023.0f)));
 }
@@ -72,8 +74,14 @@ entry_inputs_end_code_begin_xe
   uint2_xe pixel_index = uint2_xe(in_pixel_coord_xe.xy);
 #endif  // XE_APPLY_GAMMA_COMPUTE
   // UNORM conversion according to the Direct3D 10+ rules.
+  // Basically360: a YCbCr front buffer (see apply_gamma_ycbcr.xesli); the
+  // color space is in the lowest 2 bits of the first entry's base, which are
+  // hardwired to zero (and masked in XeApplyPWLGamma).
   uint3_xe apply_gamma_input = uint3_xe(
-      texel_fetch_2d_xe(xe_apply_gamma_source, pixel_index, 0).rgb * 1023.0f +
+      XeApplyGammaYCbCrToRGB(
+          texel_fetch_2d_xe(xe_apply_gamma_source, pixel_index, 0).rgb,
+          texel_fetch_buffer_xe(xe_apply_gamma_ramp, 0u).x & 3u) *
+          1023.0f +
       0.5f);
   // TODO(Triang3l): If this is ever used for gamma other than 128 entries for a
   // 10bpc front buffer, handle the increment from DC_LUTA/B_CONTROL. Currently

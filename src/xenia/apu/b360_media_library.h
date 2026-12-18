@@ -47,7 +47,8 @@ struct MediaFile {
   std::u16string relative_path;
   std::u16string name;
   uint64_t size = 0;
-  uint64_t modified = 0;  // FILETIME
+  uint64_t modified = 0;     // FILETIME
+  uint32_t duration_ms = 0;  // videos: 0 if unknown
 };
 
 struct MediaAlbum {

@@ -10,6 +10,7 @@
 #ifndef XENIA_HID_INPUT_SYSTEM_H_
 #define XENIA_HID_INPUT_SYSTEM_H_
 
+#include <atomic>
 #include <bitset>
 #include <deque>
 #include <memory>
@@ -54,6 +55,15 @@ class InputSystem {
   X_RESULT GetKeystroke(uint32_t user_index, uint32_t flags,
                         X_INPUT_KEYSTROKE* out_keystroke);
 
+  // Basically360: the guest interrupt time (100 ns since boot) when a
+  // controller's state last changed - as the console's HidGetLastInputTime
+  // gives it to xam, whose screen dimmer goes by it. 0: none yet.
+  uint64_t last_input_interrupt_time() const {
+    return last_input_interrupt_time_.load(std::memory_order_relaxed);
+  }
+  // Input the guest is given some other way (b360_test_input) counts too.
+  void NoteInput();
+
   bool GetVibrationCvar();
   void ToggleVibration();
 
@@ -69,6 +79,9 @@ class InputSystem {
 
  private:
   typedef std::pair<uint16_t, uint16_t> joystick_value;
+
+  std::atomic<uint64_t> last_input_interrupt_time_{0};
+  X_INPUT_GAMEPAD last_gamepad_[XUserMaxUserCount] = {};
 
   std::mutex scripted_mutex_;
   uint16_t scripted_buttons_ = 0;

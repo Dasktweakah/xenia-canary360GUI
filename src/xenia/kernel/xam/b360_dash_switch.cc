@@ -646,6 +646,148 @@ void GuardGamercardScene(UserModule* module, uint32_t build) {
         build, guarded);
   }
 }
+
+// The media player's software WMA decoder (seen in Kinect 13604: the class
+// the dashboard's Media Foundation picks for WMA audio, subtypes 0x160-0x163
+// and 0x168) inherits a helper class that keeps a critical section at its
+// +0xAC and exposes a second interface at its +4. That interface's vtable in
+// the helper class has, in slot 3, a thunk (addi r3, r3, -4; b Method) that
+// moves "this" back to the helper before calling Method, which locks
+// [this+0xAC]. The decoder's own copy of that vtable has Method itself in
+// slot 3, without the thunk, so its GetStreamCount / GetStreamLimits lock
+// [helper+4+0xAC] - 4 bytes into the real critical section. There the "lock
+// count" is the real one's recursion count (0, so "taken") and the event is
+// never signalled, so the first such call waits forever: the playback
+// session stops while building the sound path and every video with a sound
+// track stays on "opening". (A console's kernel happens to let that wait
+// through - the misread event's "signal state" is the real one's non-empty
+// wait list head - which is why the dashboard shipped like this.)
+//
+// Repair: find each helper vtable slot that is such a thunk, then any other
+// vtable that holds the thunk's target in the same slot with the same next
+// four slots (the same interface, built from the same helper), and put the
+// thunk there.
+void RepairMissingThisThunks(UserModule* module, uint32_t build) {
+  auto* memory = kernel_state()->memory();
+  const uint32_t base = module->xex_module()->base_address();
+  auto le32 = [&](uint32_t address) {
+    return xe::load<uint32_t>(memory->TranslateVirtual(address));
+  };
+  auto le16 = [&](uint32_t address) {
+    return xe::load<uint16_t>(memory->TranslateVirtual(address));
+  };
+  if (le16(base) != 0x5A4D) {  // MZ
+    return;
+  }
+  const uint32_t pe = base + le32(base + 0x3C);
+  if (le32(pe) != 0x00004550) {  // PE\0\0
+    return;
+  }
+  const uint32_t section_count = le16(pe + 6);
+  const uint32_t sections = pe + 24 + le16(pe + 20);
+  uint32_t text_start = 0, text_end = 0;
+  struct Range {
+    uint32_t start, end;
+  };
+  std::vector<Range> data;
+  for (uint32_t i = 0; i < section_count; ++i) {
+    const uint32_t header = sections + i * 40;
+    const uint32_t start = base + le32(header + 12);
+    const uint32_t end = start + le32(header + 8);
+    if (std::memcmp(memory->TranslateVirtual(header), ".text\0", 6) == 0) {
+      text_start = start;
+      text_end = end;
+    } else if (std::memcmp(memory->TranslateVirtual(header), ".rdata\0", 7) ==
+               0) {
+      data.push_back({start, end});
+    }
+  }
+  if (!text_start || data.empty()) {
+    return;
+  }
+  auto word = [&](uint32_t address) {
+    return xe::load_and_swap<uint32_t>(memory->TranslateVirtual(address));
+  };
+  auto in_text = [&](uint32_t address) {
+    return address >= text_start && address + 8 <= text_end && !(address & 3);
+  };
+  // Target of an "addi r3, r3, -4; b Target" thunk, or 0.
+  auto thunk_target = [&](uint32_t address) -> uint32_t {
+    if (!in_text(address) || word(address) != 0x3863FFFCu) {
+      return 0;
+    }
+    const uint32_t b = word(address + 4);
+    if ((b & 0xFC000003u) != 0x48000000u) {
+      return 0;
+    }
+    const int32_t offset = int32_t((b & 0x03FFFFFCu) << 6) >> 6;
+    return address + 4 + uint32_t(offset);
+  };
+  // Target -> the vtable slots that hold a thunk to it.
+  constexpr uint32_t kSameSlotsAfter = 4;
+  std::map<uint32_t, std::vector<uint32_t>> thunk_slots;
+  for (const auto& range : data) {
+    for (uint32_t at = range.start; at + 4 <= range.end; at += 4) {
+      const uint32_t value = word(at);
+      if (!in_text(value)) {
+        continue;
+      }
+      const uint32_t target = thunk_target(value);
+      if (target && at + 4 + kSameSlotsAfter * 4 <= range.end) {
+        thunk_slots[target].push_back(at);
+      }
+    }
+  }
+  uint32_t repaired = 0;
+  for (const auto& range : data) {
+    for (uint32_t at = range.start; at + 4 + kSameSlotsAfter * 4 <= range.end;
+         at += 4) {
+      auto found = thunk_slots.find(word(at));
+      if (found == thunk_slots.end()) {
+        continue;
+      }
+      for (const uint32_t slot : found->second) {
+        // The same next slots, all different methods (not a row of
+        // pure-virtual stubs, which many unrelated vtables share)...
+        bool same = true;
+        for (uint32_t i = 1; i <= kSameSlotsAfter && same; ++i) {
+          const uint32_t method = word(at + i * 4);
+          same = method == word(slot + i * 4) && in_text(method);
+          for (uint32_t j = 1; j < i && same; ++j) {
+            same = method != word(at + j * 4);
+          }
+        }
+        // ...in a vtable of a second interface: its own IUnknown slots
+        // before this one are thunks too.
+        bool secondary = false;
+        for (uint32_t i = 1; i <= 3 && at - i * 4 >= range.start; ++i) {
+          secondary |= thunk_target(word(at - i * 4)) != 0;
+        }
+        if (!same || !secondary) {
+          continue;
+        }
+        const uint32_t thunk = word(slot);
+        XELOGI(
+            "Basically360: dashboard {}: vtable slot {:08X} called {:08X} "
+            "without moving \"this\" (as {:08X} does) - now goes through "
+            "{:08X}",
+            build, at, found->first, slot, thunk);
+        if (auto heap = memory->LookupHeap(at)) {
+          const uint32_t page = heap->page_size();
+          heap->Protect(at & ~(page - 1), page,
+                        kMemoryProtectRead | kMemoryProtectWrite);
+        }
+        xe::store_and_swap<uint32_t>(memory->TranslateVirtual(at), thunk);
+        ++repaired;
+        break;
+      }
+    }
+  }
+  if (repaired) {
+    XELOGI("Basically360: dashboard {}: {} vtable slot(s) repaired", build,
+           repaired);
+  }
+}
 }  // namespace
 
 void PatchDashCode(UserModule* module) {
@@ -659,6 +801,7 @@ void PatchDashCode(UserModule* module) {
   }
   const uint32_t build = info->version().build;
   GuardGamercardScene(module, build);
+  RepairMissingThisThunks(module, build);
   // Only with the patched package (the one with the Dashboard row) in place.
   std::error_code error;
   if (!std::filesystem::is_regular_file(

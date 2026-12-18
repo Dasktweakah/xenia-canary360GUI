@@ -453,6 +453,19 @@ void XObject::UpdateNativeHandle(X_HANDLE removed_handle) {
   }
 }
 
+// Basically360: whether the current guest call came from the title's own
+// code (its return address lies above the system modules: the kernel and
+// xam.xex live below 0x82000000, titles at 0x82000000 and the dashboard at
+// 0x92000000).
+static bool IsTitleCaller() {
+  auto thread = XThread::GetCurrentThread();
+  if (!thread || !thread->thread_state()) {
+    return false;
+  }
+  const uint32_t lr = uint32_t(thread->thread_state()->context()->lr);
+  return lr >= 0x82000000u && lr < 0xA0000000u;
+}
+
 object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state,
                                              void* native_ptr,
                                              X_OBJECT_TYPES as_type,
@@ -527,10 +540,18 @@ object_ref<XObject> XObject::GetNativeObject(KernelState* kernel_state,
         // (Only timers in a module's own data, such as xam's task timer:
         // binding the ones in pool memory too - xam's network stack's 200 ms
         // timer, whose DPC then ran - stalled the dashboard's GPU.)
+        // Timers that the title itself (code above the system modules, such
+        // as dash.xex at 0x92000000) keeps in its heap are bound too: the
+        // Kinect dashboard's video screen waits on 8 objects, two of them
+        // heap timers, and every such wait failed with
+        // STATUS_INVALID_PARAMETER, so the player's status messages never
+        // reached the screen and the video never started.
         const uint32_t guest_ptr =
             kernel_state->memory()->HostToGuestVirtual(native_ptr);
-        if (cvars::b360_bind_guest_timers && guest_ptr >= 0x80000000u &&
-            guest_ptr < 0xA0000000u) {
+        const bool in_module_data =
+            guest_ptr >= 0x80000000u && guest_ptr < 0xA0000000u;
+        if (cvars::b360_bind_guest_timers &&
+            (in_module_data || IsTitleCaller())) {
           timer->SetNativePointer(guest_ptr, true);
         }
         result = timer;

@@ -52,8 +52,9 @@ DEFINE_string(
     trace_guest_addresses, "",
     "Basically360: guest code addresses (hex, separated by commas or spaces) "
     "at which to log the thread, r3-r8 (with any text they point to) and the "
-    "link register each time the instruction is reached. A trace point just "
-    "after a call shows that call's result in r3.",
+    "link register (plus f0-f2) each time the instruction is reached. A trace "
+    "point just after a call shows that call's result in r3. Add m after an "
+    "address to also dump 64 bytes at r4, or mN for rN (e.g. 92001234m6).",
     "CPU");
 
 // Breakpoints:

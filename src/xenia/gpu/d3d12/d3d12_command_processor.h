@@ -769,6 +769,9 @@ class D3D12CommandProcessor final : public CommandProcessor {
   Microsoft::WRL::ComPtr<ID3D12Resource> gamma_ramp_upload_buffer_;
   uint8_t* gamma_ramp_upload_buffer_mapping_ = nullptr;
   bool gamma_ramp_256_entry_table_up_to_date_ = false;
+  // Basically360: the color space in the uploaded ramps (see
+  // MarkGammaRampColorSpace).
+  uint32_t gamma_ramp_color_space_ = 0;
   bool gamma_ramp_pwl_up_to_date_ = false;
 
   struct ApplyGammaConstants {

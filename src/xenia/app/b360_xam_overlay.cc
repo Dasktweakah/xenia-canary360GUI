@@ -513,6 +513,13 @@ void XamOverlayDrawer::Draw(ui::UIDrawContext& context) {
   if (surface.ms_since_set > 500 && !kernel::xam::b360::XamLleUiActive()) {
     return;
   }
+  // A YCbCr title (the Kinect dashboard's video player) is given to xam
+  // black (VdSwap), so with none of its screens open its surface - otherwise
+  // a plain copy of the title - would black it out (as its backdrop, dimmed):
+  // laid only while one is open, over the title dimmed here.
+  if (surface.title_color_space && !kernel::xam::b360::XamLleUiActive()) {
+    return;
+  }
   if (!logged_) {
     logged_ = true;
     XELOGI(

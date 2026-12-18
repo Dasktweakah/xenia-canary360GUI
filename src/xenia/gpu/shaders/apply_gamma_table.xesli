@@ -9,6 +9,8 @@
 
 #include "../../ui/shaders/xesl.xesli"
 
+#include "apply_gamma_ycbcr.xesli"
+
 #ifdef XE_APPLY_GAMMA_COMPUTE
 #ifdef XE_APPLY_GAMMA_FXAA_LUMA
   #define XE_APPLY_GAMMA_DEST_FORMAT image_format_rgba16f_xe
@@ -57,9 +59,13 @@ entry_inputs_end_code_begin_xe
   uint2_xe pixel_index = uint2_xe(in_pixel_coord_xe.xy);
 #endif  // XE_APPLY_GAMMA_COMPUTE
   // UNORM conversion according to the Direct3D 10+ rules.
-  uint3_xe apply_gamma_input = uint3_xe(
-      texel_fetch_2d_xe(xe_apply_gamma_source, pixel_index, 0).rgb * 255.0f +
-      0.5f);
+  // Basically360: a YCbCr front buffer (see apply_gamma_ycbcr.xesli); the
+  // color space is in the otherwise unused 2-bit alpha of the first entry.
+  float3_xe apply_gamma_source_color = XeApplyGammaYCbCrToRGB(
+      texel_fetch_2d_xe(xe_apply_gamma_source, pixel_index, 0).rgb,
+      uint(texel_fetch_buffer_xe(xe_apply_gamma_ramp, 0u).a * 3.0f + 0.5f));
+  uint3_xe apply_gamma_input =
+      uint3_xe(apply_gamma_source_color * 255.0f + 0.5f);
   // The ramp has blue in bits 0:9, green in 10:19, red in 20:29 - BGR passed as
   // an R10G10B10A2 buffer.
   float4_xe apply_gamma_output;

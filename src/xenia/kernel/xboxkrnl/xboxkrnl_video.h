@@ -32,6 +32,9 @@ struct XamOverlaySurface {
   uint32_t frames_run;
   // Milliseconds since xam last handed over a frame.
   int64_t ms_since_set;
+  // The color space of the title's last front buffer (VdSwap): 0 RGB, 1 or 2
+  // YCbCr - which xam's copy of the title can't show (it's given it black).
+  uint32_t title_color_space;
 };
 // False when xam hasn't handed over a surface.
 bool GetXamOverlaySurface(XamOverlaySurface& out);

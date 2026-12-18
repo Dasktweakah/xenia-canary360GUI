@@ -707,7 +707,14 @@ bool COMMAND_PROCESSOR::ExecutePacketType3_XE_SWAP(uint32_t packet,
   uint32_t frontbuffer_ptr = reader_.ReadAndSwap<uint32_t>();
   uint32_t frontbuffer_width = reader_.ReadAndSwap<uint32_t>();
   uint32_t frontbuffer_height = reader_.ReadAndSwap<uint32_t>();
-  reader_.AdvanceRead((count - 4) * sizeof(uint32_t));
+  // Basically360: the front buffer's color space (VdSwap), when given.
+  if (count >= 5) {
+    swap_color_space_ = reader_.ReadAndSwap<uint32_t>();
+    reader_.AdvanceRead((count - 5) * sizeof(uint32_t));
+  } else {
+    swap_color_space_ = 0;
+    reader_.AdvanceRead((count - 4) * sizeof(uint32_t));
+  }
 
   COMMAND_PROCESSOR::IssueSwap(frontbuffer_ptr, frontbuffer_width,
                                frontbuffer_height);

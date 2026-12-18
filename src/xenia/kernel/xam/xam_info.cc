@@ -1015,7 +1015,11 @@ qword_result_t XapiFormatTimeOut_entry(lpqword_t result,
   }
 
   *result = static_cast<int64_t>(-10000) * dwMilliseconds;
-  return result.host_address();
+  // The guest gets its own address back (64-bit results are now returned
+  // whole, so a host pointer would reach it as one); Xenia's own callers,
+  // with a host pointer, the host address.
+  return result.guest_address() ? uint64_t(result.guest_address())
+                                : uint64_t(result.host_address());
 }
 DECLARE_XAM_EXPORT1(XapiFormatTimeOut, kNone, kImplemented);
 

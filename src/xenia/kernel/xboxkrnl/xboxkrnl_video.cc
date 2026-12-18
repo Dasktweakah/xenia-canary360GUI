@@ -604,6 +604,7 @@ std::atomic<bool> system_cb_pending_{false};
 std::atomic<uint32_t> system_cb_count_{0};
 std::atomic<uint32_t> system_cb_run_{0};
 std::atomic<int64_t> system_cb_set_ms_{0};
+std::atomic<uint32_t> title_color_space_{0};
 int64_t NowMs() {
   return std::chrono::duration_cast<std::chrono::milliseconds>(
              std::chrono::steady_clock::now().time_since_epoch())
@@ -636,6 +637,7 @@ bool GetXamOverlaySurface(XamOverlaySurface& out) {
   out.height = height;
   out.frames_run = system_cb_run_.load();
   out.ms_since_set = NowMs() - system_cb_set_ms_.load();
+  out.title_color_space = title_color_space_.load(std::memory_order_relaxed);
   return true;
 }
 
@@ -892,7 +894,8 @@ void VdSwap_entry(
   assert_true(texture_format == gpu::xenos::TextureFormat::k_8_8_8_8 ||
               texture_format ==
                   gpu::xenos::TextureFormat::k_2_10_10_10_AS_16_16_16_16);
-  assert_true(color_space == 0);  // RGB(0)
+  // 0 RGB; 1 YCbCr (the Kinect dashboard's video player) - passed on to the
+  // swap, whose output converts it as the console's display does.
   assert_true(*width == 1 + gpu_fetch.size_2d.width);
   assert_true(*height == 1 + gpu_fetch.size_2d.height);
 
@@ -917,6 +920,19 @@ void VdSwap_entry(
     dwords[offset++] = gpu_fetch.dword_5;
   };
 
+  // Basically360: the title's frontbuffer as xam's commands get it (below).
+  // A YCbCr one (the Kinect dashboard's video player) would come out of xam's
+  // dimmed copy of it unconverted - purple and green - as only the swap's
+  // output converts it: xam gets it with every channel read as 0 and alpha as
+  // 1 instead (the texture fetch swizzle), so its backdrop is plain black,
+  // which the overlay leaves see-through and dims the converted title behind
+  // itself (b360_xam_overlay_backdrop).
+  title_color_space_.store(color_space, std::memory_order_relaxed);
+  xenos::xe_gpu_texture_fetch_t xam_fetch = gpu_fetch;
+  if (color_space) {
+    xam_fetch.swizzle = XE_GPU_MAKE_TEXTURE_SWIZZLE(0, 0, 0, 1);
+  }
+
   // Basically360: xam's system screens (the system command buffer it handed
   // over, as the title's Direct3D passes it here) - its commands run in this
   // frame, with the title's frontbuffer in fetch constant 0 (b360_xam_fetch0:
@@ -924,7 +940,14 @@ void VdSwap_entry(
   // behind its windows), and the frontbuffer's fetch constant written again
   // after them for the swap.
   if (unk3 && system_cb_pending_.load() && cvars::b360_xam_fetch0) {
-    write_fetch();
+    dwords[offset++] =
+        xenos::MakePacketType0(gpu::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0, 6);
+    dwords[offset++] = xam_fetch.dword_0;
+    dwords[offset++] = xam_fetch.dword_1;
+    dwords[offset++] = xam_fetch.dword_2;
+    dwords[offset++] = xam_fetch.dword_3;
+    dwords[offset++] = xam_fetch.dword_4;
+    dwords[offset++] = xam_fetch.dword_5;
     // ...and in fetch constant 15, the one xam's commands leave alone (they
     // set 0-14 and 16-31) and its first draw - the title behind its windows,
     // dimmed - samples (its pixel shader's texture fetch, const_index 15):
@@ -932,12 +955,12 @@ void VdSwap_entry(
     // through to go by.
     dwords[offset++] = xenos::MakePacketType0(
         gpu::XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + 15 * 6, 6);
-    dwords[offset++] = gpu_fetch.dword_0;
-    dwords[offset++] = gpu_fetch.dword_1;
-    dwords[offset++] = gpu_fetch.dword_2;
-    dwords[offset++] = gpu_fetch.dword_3;
-    dwords[offset++] = gpu_fetch.dword_4;
-    dwords[offset++] = gpu_fetch.dword_5;
+    dwords[offset++] = xam_fetch.dword_0;
+    dwords[offset++] = xam_fetch.dword_1;
+    dwords[offset++] = xam_fetch.dword_2;
+    dwords[offset++] = xam_fetch.dword_3;
+    dwords[offset++] = xam_fetch.dword_4;
+    dwords[offset++] = xam_fetch.dword_5;
   }
   if (unk3 && system_cb_pending_.load()) {
     const uint32_t commands = xe::load_and_swap<uint32_t>(unk3.as<uint8_t*>());
@@ -1086,12 +1109,13 @@ void VdSwap_entry(
   // Write in the GPU texture fetch.
   write_fetch();
 
-  dwords[offset++] = xenos::MakePacketType3(xenos::PM4_XE_SWAP, 4);
+  dwords[offset++] = xenos::MakePacketType3(xenos::PM4_XE_SWAP, 5);
   dwords[offset++] = xe::gpu::xenos::kSwapSignature;
   dwords[offset++] = frontbuffer_physical_address;
 
   dwords[offset++] = *width;
   dwords[offset++] = *height;
+  dwords[offset++] = color_space;
 
   // Fill the rest of the buffer with NOP packets.
   for (uint32_t i = offset; i < 64; i++) {

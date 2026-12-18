@@ -124,12 +124,17 @@ static std::string TracePointText(Memory* memory, uint32_t value) {
   return out.size() >= 2 ? " \"" + out + "\"" : std::string();
 }
 
+namespace {
+struct TracePointSpec {
+  uint32_t address;
+  // Register whose target to dump 64 bytes of ("m" = r4, "mN" = rN), or -1.
+  int dump_register;
+};
+}  // namespace
+
 static void TracePoint(PPCContext* ppc_context, void* arg0, void* arg1) {
-  uint32_t address = uint32_t(reinterpret_cast<uintptr_t>(arg0));
-  // Bit 0 set ("m" after the address in trace_guest_addresses): also dump the
-  // 64 bytes r4 points at (for example a message or request object).
-  const bool dump_r4 = address & 1;
-  address &= ~1u;
+  auto spec = static_cast<const TracePointSpec*>(arg0);
+  const uint32_t address = spec->address;
   uint32_t r[6];
   std::string text;
   for (int i = 0; i < 6; ++i) {
@@ -142,26 +147,30 @@ static void TracePoint(PPCContext* ppc_context, void* arg0, void* arg1) {
   XELOGI(
       "trace {:08X} thread {:X}: r3={:08X} r4={:08X} r5={:08X} r6={:08X} "
       "r7={:08X} r8={:08X} r9={:08X} r10={:08X} r11={:08X} r31={:08X} "
-      "ctr={:08X} lr={:08X}{}",
+      "ctr={:08X} lr={:08X} f0={} f1={} f2={}{}",
       address, ppc_context->thread_id, r[0], r[1], r[2], r[3], r[4], r[5],
       uint32_t(ppc_context->r[9]), uint32_t(ppc_context->r[10]),
       uint32_t(ppc_context->r[11]), uint32_t(ppc_context->r[31]),
-      uint32_t(ppc_context->ctr), uint32_t(ppc_context->lr), text);
+      uint32_t(ppc_context->ctr), uint32_t(ppc_context->lr), ppc_context->f[0],
+      ppc_context->f[1], ppc_context->f[2], text);
+  if (spec->dump_register < 0) {
+    return;
+  }
   auto memory = static_cast<Memory*>(arg1);
-  const uint32_t r4 = uint32_t(ppc_context->r[4]);
-  if (dump_r4 && r4 >= 0x10000 && r4 < 0xFFFF0000) {
-    auto heap = memory->LookupHeap(r4);
+  const uint32_t target = uint32_t(ppc_context->r[spec->dump_register]);
+  if (target >= 0x10000 && target < 0xFFFF0000) {
+    auto heap = memory->LookupHeap(target);
     uint32_t protect = 0;
-    if (heap && heap->QueryProtect(r4, &protect) &&
+    if (heap && heap->QueryProtect(target, &protect) &&
         (protect & kMemoryProtectRead) &&
-        heap->QueryProtect(r4 + 63, &protect) &&
+        heap->QueryProtect(target + 63, &protect) &&
         (protect & kMemoryProtectRead)) {
-      auto p = memory->TranslateVirtual<const uint8_t*>(r4);
+      auto p = memory->TranslateVirtual<const uint8_t*>(target);
       std::string words;
       for (int i = 0; i < 16; ++i) {
         words += fmt::format(" {:08X}", xe::load_and_swap<uint32_t>(p + i * 4));
       }
-      XELOGI("trace {:08X} [r4]:{}", address, words);
+      XELOGI("trace {:08X} [r{}]:{}", address, spec->dump_register, words);
     }
   }
 }
@@ -197,15 +206,25 @@ bool PPCFrontend::Initialize() {
       }
       char* parse_end = nullptr;
       uint32_t address = uint32_t(std::strtoul(item.c_str(), &parse_end, 16));
-      const bool dump_r4 =
-          parse_end && (*parse_end == 'm' || *parse_end == 'M');
+      // "m" after the address dumps 64 bytes at r4, "mN" at rN.
+      int dump_register = -1;
+      if (parse_end && (*parse_end == 'm' || *parse_end == 'M')) {
+        dump_register = 4;
+        if (parse_end[1]) {
+          int n = std::atoi(parse_end + 1);
+          if (n >= 0 && n < 32) {
+            dump_register = n;
+          }
+        }
+      }
       if (!address || builtins_.trace_points.count(address)) {
         continue;
       }
-      builtins_.trace_points[address] = processor_->DefineBuiltin(
-          fmt::format("TracePoint_{:08X}", address), TracePoint,
-          reinterpret_cast<void*>(uintptr_t(address | (dump_r4 ? 1 : 0))),
-          processor_->memory());
+      // Lives as long as the process (one per traced address).
+      auto spec = new TracePointSpec{address, dump_register};
+      builtins_.trace_points[address] =
+          processor_->DefineBuiltin(fmt::format("TracePoint_{:08X}", address),
+                                    TracePoint, spec, processor_->memory());
     }
     if (!builtins_.trace_points.empty()) {
       XELOGI("Tracing {} guest addresses", builtins_.trace_points.size());

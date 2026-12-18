@@ -10,6 +10,7 @@
 #include "xenia/gpu/vulkan/vulkan_command_processor.h"
 
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 
 #include "xenia/apu/audio_system.h"
@@ -46,6 +47,18 @@ DEFINE_bool(vulkan_depth_bias_force_unorm, true,
             "float depth buffer shrinks with the depth, and decals may "
             "Z-fight, especially with reversed depth.",
             "Vulkan");
+
+DEFINE_int32(b360_force_swap_color_space, -1,
+             "Basically360 (diagnostics): treat every front buffer as this "
+             "color space (0 RGB, 1 YCbCr BT.601, 2 YCbCr BT.709); -1 uses "
+             "VdSwap's.",
+             "GPU");
+DEFINE_string(b360_log_ps_constants, "",
+              "Basically360 (diagnostics): ucode hash (hex, as in the "
+              "--dump_shaders file names) of a pixel shader whose float "
+              "constants c0-c15 and c248-c255 and texture fetch constants "
+              "0-1 are logged at its first 8 draws.",
+              "GPU");
 
 namespace xe {
 namespace gpu {
@@ -1535,6 +1548,23 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
         // TODO(Triang3l): FXAA can result in more than 8 bits of precision.
         context.SetIs8bpc(!use_pwl_gamma_ramp);
 
+        // Basically360: a new front buffer color space goes into the table.
+        if (cvars::b360_force_swap_color_space >= 0) {
+          swap_color_space_ = uint32_t(cvars::b360_force_swap_color_space);
+        }
+        bool b360_log_ramp = false;
+        if (gamma_ramp_color_space_ != swap_color_space_) {
+          b360_log_ramp = true;
+          XELOGI(
+              "Basically360: front buffer color space {} (format {}, {} gamma "
+              "ramp)",
+              swap_color_space_, uint32_t(frontbuffer_format),
+              use_pwl_gamma_ramp ? "PWL" : "256-entry");
+          gamma_ramp_color_space_ = swap_color_space_;
+          gamma_ramp_256_entry_table_current_frame_ = UINT32_MAX;
+          gamma_ramp_pwl_current_frame_ = UINT32_MAX;
+        }
+
         // Update the gamma ramp if it's out of date.
         uint32_t& gamma_ramp_frame_index_ref =
             use_pwl_gamma_ramp ? gamma_ramp_pwl_current_frame_
@@ -1579,6 +1609,17 @@ void VulkanCommandProcessor::IssueSwap(uint32_t frontbuffer_ptr,
                     ? static_cast<const void*>(gamma_ramp_pwl_rgb())
                     : static_cast<const void*>(gamma_ramp_256_entry_table()),
                 gamma_ramp_size);
+          }
+          MarkGammaRampColorSpace(gamma_ramp_frame_upload, use_pwl_gamma_ramp,
+                                  gamma_ramp_color_space_);
+          if (b360_log_ramp) {
+            uint32_t entry;
+            std::memcpy(&entry, gamma_ramp_frame_upload, sizeof(entry));
+            XELOGI(
+                "Basically360: gamma ramp uploaded, first entry {:08X} "
+                "(upload offset {}, frame {}, upload buffer {})",
+                entry, gamma_ramp_upload_offset, swap_frame_index,
+                gamma_ramp_upload_buffer_memory_ != VK_NULL_HANDLE);
           }
           bool gamma_ramp_has_upload_buffer =
               gamma_ramp_upload_buffer_memory_ != VK_NULL_HANDLE;
@@ -2482,6 +2523,34 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
     if (memexport_ranges_.empty()) {
       // This draw has no effect.
       return true;
+    }
+  }
+  if (pixel_shader && !cvars::b360_log_ps_constants.empty()) {
+    static uint32_t logged = 0;
+    const uint64_t wanted =
+        std::strtoull(cvars::b360_log_ps_constants.c_str(), nullptr, 16);
+    if (logged < 8 && pixel_shader->ucode_data_hash() == wanted) {
+      ++logged;
+      auto constant = [&](uint32_t index) {
+        const uint32_t r = XE_GPU_REG_SHADER_CONSTANT_256_X + index * 4;
+        return fmt::format("c{} ({:g}, {:g}, {:g}, {:g})", index,
+                           regs.Get<float>(r), regs.Get<float>(r + 1),
+                           regs.Get<float>(r + 2), regs.Get<float>(r + 3));
+      };
+      for (uint32_t i = 0; i < 16; ++i) {
+        XELOGI("B360 ps {:016X} draw {}: {}", wanted, logged, constant(i));
+      }
+      for (uint32_t i = 248; i < 256; ++i) {
+        XELOGI("B360 ps {:016X} draw {}: {}", wanted, logged, constant(i));
+      }
+      for (uint32_t f = 0; f < 2; ++f) {
+        const uint32_t r = XE_GPU_REG_SHADER_CONSTANT_FETCH_00_0 + f * 6;
+        XELOGI(
+            "B360 ps {:016X} draw {}: tf{} {:08X} {:08X} {:08X} {:08X} "
+            "{:08X} {:08X}",
+            wanted, logged, f, regs[r], regs[r + 1], regs[r + 2], regs[r + 3],
+            regs[r + 4], regs[r + 5]);
+      }
     }
   }
   if (pixel_shader && pixel_shader->memexport_eM_written() != 0 &&

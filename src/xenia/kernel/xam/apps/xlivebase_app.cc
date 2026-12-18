@@ -473,7 +473,7 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
 void XLiveBaseApp::LogMarshalledArguments(uint32_t message, uint32_t buffer_ptr,
                                           uint32_t buffer_length) {
   auto valid = [](uint32_t address) {
-    return address >= 0x30000000 && address < 0xA0000000;
+    return address >= 0x00010000 && address < 0xFFFF0000;
   };
   uint32_t block = 0;
   if (valid(buffer_length)) {
@@ -481,6 +481,7 @@ void XLiveBaseApp::LogMarshalledArguments(uint32_t message, uint32_t buffer_ptr,
   } else if (buffer_length == 0x28 && valid(buffer_ptr)) {
     block = xe::load_and_swap<uint32_t>(memory_->TranslateVirtual(buffer_ptr));
   }
+  XELOGI("  XLIVEBASE {:08X} block {:08X}", message, block);
   if (!valid(block)) {
     return;
   }

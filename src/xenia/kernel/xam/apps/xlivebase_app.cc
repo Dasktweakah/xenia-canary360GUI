@@ -19,6 +19,8 @@
 #include "xenia/kernel/xam/b360_bridge.h"
 #include "xenia/kernel/xam/b360_live_web.h"
 #include "xenia/kernel/xam/lan_live.h"
+#include "xenia/kernel/xam/user_profile.h"
+#include "xenia/kernel/xam/xam_state.h"
 #include "xenia/kernel/xenumerator.h"
 
 DECLARE_bool(xnet_online);
@@ -370,6 +372,66 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
           "-> {}, handle {:08X}",
           user_index, peer_count, starting_index, peers_to_return, returned,
           e->handle());
+      return X_E_SUCCESS;
+    }
+    case 0x0005801C: {
+      // One XUID's online state: (xuid, *state, *session id), marshalled
+      // like XFriendsCreateEnumerator (0x58020). NXE 9199 (0x921EB360), Kinect
+      // 13604, Blades 6770 and Metro all have it; NXE/Kinect's My Xbox gamer
+      // card shows "Signed In" only when the profile's own XUID answers
+      // ONLINE, else "Disconnected". Basically360 (b360_local_live): a
+      // profile signed in here to the pretend Xbox LIVE is online; the
+      // dashboard's friends (b360 bridge) as their list says; anyone else is
+      // offline. Nothing goes to Xbox Live.
+      if (!buffer_length) {
+        return X_E_INVALIDARG;
+      }
+      auto args = memory_->TranslateVirtual<uint8_t*>(buffer_length);
+      const uint32_t arg_count = xe::load_and_swap<uint32_t>(args + 0x200);
+      if (arg_count < 2) {
+        XELOGW("XLiveBase 5801C (XUID state): {} marshalled arguments",
+               arg_count);
+        return X_E_INVALIDARG;
+      }
+      auto arg_size = [&](uint32_t i) {
+        return xe::load_and_swap<uint32_t>(args + i * 16);
+      };
+      auto arg_address = [&](uint32_t i) {
+        return uint32_t(xe::load_and_swap<uint64_t>(args + i * 16 + 8));
+      };
+      const uint32_t xuid_ptr = arg_address(0);
+      const uint64_t xuid =
+          xuid_ptr && arg_size(0) >= 8
+              ? xe::load_and_swap<uint64_t>(memory_->TranslateVirtual(xuid_ptr))
+              : 0;
+      uint32_t state = 0;
+      if (xuid && (cvars::b360_local_live || cvars::xnet_online)) {
+        for (uint32_t i = 0; i < 4; ++i) {
+          auto user = kernel_state_->xam_state()->GetUserProfile(i);
+          if (user && user->signin_state() == 2 &&
+              (user->xuid() == xuid || user->GetOnlineXUID() == xuid)) {
+            state = 0x1;  // XONLINE_FRIENDSTATE_FLAG_ONLINE
+          }
+        }
+        if (!state) {
+          for (const auto& f : b360::Friends()) {
+            if (f.xuid == xuid) {
+              state = f.state & 0x000F00FF;
+            }
+          }
+        }
+      }
+      if (const uint32_t state_ptr = arg_address(1)) {
+        xe::store_and_swap<uint32_t>(memory_->TranslateVirtual(state_ptr),
+                                     state);
+      }
+      if (arg_count >= 3) {
+        if (const uint32_t session_ptr = arg_address(2)) {
+          std::memset(memory_->TranslateVirtual(session_ptr), 0,
+                      std::min<uint32_t>(arg_size(2), 8));
+        }
+      }
+      XELOGD("XLiveBase 5801C: state of {:016X} -> {:08X}", xuid, state);
       return X_E_SUCCESS;
     }
     case 0x00058023: {

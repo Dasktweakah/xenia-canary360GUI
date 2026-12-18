@@ -1496,7 +1496,8 @@ dword_result_t XamShowGamerCardUIForXUID_entry(dword_t user_index,
   std::string tag;
   for (uint32_t i = 0; i < XUserMaxUserCount; i++) {
     auto user = kernel_state()->xam_state()->GetUserProfile(i);
-    if (user && user->xuid() == uint64_t(xuid_player)) {
+    if (user && (user->xuid() == uint64_t(xuid_player) ||
+                 user->GetOnlineXUID() == uint64_t(xuid_player))) {
       tag = user->name();
     }
   }

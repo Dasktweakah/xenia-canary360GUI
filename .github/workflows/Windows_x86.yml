@@ -11,6 +11,8 @@ jobs:
     runs-on: ${{ (github.repository == 'Dasktweakah/xenia-canary360GUI' && github.event_name == 'push') && fromJSON('["self-hosted","Windows","X64"]') || 'windows-2025-vs2026' }}
 
     # PowerShell 7 like GitHub's machines (Windows PowerShell 5.1 blocks the scripts and writes UTF-16).
+    # The self-hosted runner needs pwsh.exe installed for all users (C:\Program Files\PowerShell\7, on the
+    # machine PATH); winget's PowerShell 7.7 package is MSIX-only and won't install for the runner service.
     defaults:
       run:
         shell: pwsh

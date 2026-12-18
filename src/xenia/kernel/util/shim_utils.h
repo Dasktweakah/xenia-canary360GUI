@@ -338,7 +338,14 @@ class ResultBase : public Result {
  public:
   ResultBase(T value) : value_(value) {}
   void Store(PPCContext* ppc_context) {
-    ppc_context->r[3] = uint64_t(int32_t(value_));
+    if constexpr (sizeof(T) == sizeof(uint64_t)) {
+      // Basically360: a 64-bit result whole (KeQueryInterruptTime) - cut to
+      // 32 bits and sign-extended, xam's idle clock wrapped every 7 minutes
+      // and couldn't be compared with HidGetLastInputTime's.
+      ppc_context->r[3] = uint64_t(value_);
+    } else {
+      ppc_context->r[3] = uint64_t(int32_t(value_));
+    }
   }
   ResultBase() = delete;
   ResultBase& operator=(const ResultBase&) = delete;

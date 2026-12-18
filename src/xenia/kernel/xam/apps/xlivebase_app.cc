@@ -458,7 +458,50 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
       "Unimplemented XLIVEBASE message app={:08X}, msg={:08X}, arg1={:08X}, "
       "arg2={:08X}",
       app_id(), message, buffer_ptr, buffer_length);
+  LogMarshalledArguments(message, buffer_ptr, buffer_length);
   return X_E_FAIL;
+}
+
+// Basically360: what an unknown message was given, for working out what it
+// is. The XDK's wrappers marshal their arguments into a block of 16-byte
+// entries {be u32 size, u32, be u64 address} with the count at +0x200: an
+// in-process call passes the block as its second argument, an I/O request
+// (0x28 bytes) holds it in its first word.
+void XLiveBaseApp::LogMarshalledArguments(uint32_t message, uint32_t buffer_ptr,
+                                          uint32_t buffer_length) {
+  auto valid = [](uint32_t address) {
+    return address >= 0x30000000 && address < 0xA0000000;
+  };
+  uint32_t block = 0;
+  if (valid(buffer_length)) {
+    block = buffer_length;
+  } else if (buffer_length == 0x28 && valid(buffer_ptr)) {
+    block = xe::load_and_swap<uint32_t>(memory_->TranslateVirtual(buffer_ptr));
+  }
+  if (!valid(block)) {
+    return;
+  }
+  auto args = memory_->TranslateVirtual<uint8_t*>(block);
+  const uint32_t count = xe::load_and_swap<uint32_t>(args + 0x200);
+  if (count > 32) {
+    return;
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint32_t size = xe::load_and_swap<uint32_t>(args + i * 16);
+    const uint32_t address =
+        uint32_t(xe::load_and_swap<uint64_t>(args + i * 16 + 8));
+    std::string hex;
+    std::string text;
+    if (valid(address)) {
+      auto p = memory_->TranslateVirtual<uint8_t*>(address);
+      for (uint32_t b = 0; b < std::min<uint32_t>(size, 64); ++b) {
+        hex += fmt::format("{:02X}", p[b]);
+        text += (p[b] >= 0x20 && p[b] < 0x7F) ? char(p[b]) : '.';
+      }
+    }
+    XELOGI("  XLIVEBASE {:08X} arg {}: {} bytes at {:08X}: {} |{}|", message, i,
+           size, address, hex, text);
+  }
 }
 
 }  // namespace apps

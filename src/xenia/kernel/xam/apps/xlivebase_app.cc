@@ -487,6 +487,20 @@ void XLiveBaseApp::LogMarshalledArguments(uint32_t message, uint32_t buffer_ptr,
   auto args = memory_->TranslateVirtual<uint8_t*>(block);
   const uint32_t count = xe::load_and_swap<uint32_t>(args + 0x200);
   if (count > 32) {
+    // Not a block of entries (an I/O request's own serialized form): its
+    // first 0x200 bytes as they are.
+    std::string hex;
+    std::string text;
+    for (uint32_t b = 0; b < 0x200; ++b) {
+      hex += fmt::format("{:02X}", args[b]);
+      text += (args[b] >= 0x20 && args[b] < 0x7F) ? char(args[b]) : '.';
+      if ((b & 0x3F) == 0x3F) {
+        XELOGI("  XLIVEBASE {:08X} +{:03X}: {} |{}|", message, b & ~0x3Fu, hex,
+               text);
+        hex.clear();
+        text.clear();
+      }
+    }
     return;
   }
   for (uint32_t i = 0; i < count; ++i) {

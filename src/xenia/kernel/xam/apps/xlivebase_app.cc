@@ -376,7 +376,8 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
     }
     case 0x0005801C: {
       // One XUID's online state: (xuid, *state, *session id), marshalled
-      // like XFriendsCreateEnumerator (0x58020). NXE 9199 (0x921EB360), Kinect
+      // like XFriendsCreateEnumerator (0x58020) (NXE's wrapper 0x921EA258
+      // stores every entry with size 4). NXE 9199 (0x921EB360), Kinect
       // 13604, Blades 6770 and Metro all have it; NXE/Kinect's My Xbox gamer
       // card shows "Signed In" only when the profile's own XUID answers
       // ONLINE, else "Disconnected". Basically360 (b360_local_live): a
@@ -400,8 +401,10 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
         return uint32_t(xe::load_and_swap<uint64_t>(args + i * 16 + 8));
       };
       const uint32_t xuid_ptr = arg_address(0);
+      // (Each entry's size says 4 - the wrapper marks every argument so - but
+      // the first points at the whole 8-byte XUID.)
       const uint64_t xuid =
-          xuid_ptr && arg_size(0) >= 8
+          xuid_ptr
               ? xe::load_and_swap<uint64_t>(memory_->TranslateVirtual(xuid_ptr))
               : 0;
       uint32_t state = 0;

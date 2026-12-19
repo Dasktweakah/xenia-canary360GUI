@@ -452,6 +452,17 @@ dword_result_t XapipGetLocale_entry(dword_t buffer_length,
                                     lpstring_t buffer_ptr) {
   char16_t buffer[7];
   auto result = XamProfileGetLiveLegalLocale_entry(0, 7, buffer);
+  // XamProfileGetLiveLegalLocale stores guest (big-endian) UTF-16; turn it
+  // back to host order before converting, or "en-US" comes out as
+  // U+6500 U+6E00 ... in both the old and the buffer answer.
+  if (result == X_E_SUCCESS) {
+    for (auto& c : buffer) {
+      if (!c) {
+        break;
+      }
+      c = xe::byte_swap(c);
+    }
+  }
 
   const uint32_t dash_build = b360::DashBuild();
   if (dash_build && dash_build < kFirstDashWithBufferXapipGetLocale) {

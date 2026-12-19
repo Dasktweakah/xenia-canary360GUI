@@ -156,12 +156,15 @@ uint32_t ReadTitleId(vfs::Entry* entry) {
   if (!entry || entry->Open(vfs::FileAccess::kFileReadData, &file) || !file) {
     return 0;
   }
-  std::vector<uint8_t> header(0x2000);
+  // (The whole header: an Arcade game's can be 12 KB and more.)
+  std::vector<uint8_t> header(0x20000);
   size_t read = 0;
   file->ReadSync(std::span<uint8_t>(header.data(), header.size()), 0, &read);
   file->Destroy();
   header.resize(read);
   if (read < 0x18 || std::memcmp(header.data(), "XEX2", 4)) {
+    XELOGW("Basically360: the disc's default.xex isn't an XEX2 ({} bytes)",
+           read);
     return 0;
   }
   const uint32_t count = xe::load_and_swap<uint32_t>(header.data() + 0x14);
@@ -174,6 +177,7 @@ uint32_t ReadTitleId(vfs::Entry* entry) {
       }
     }
   }
+  XELOGW("Basically360: no title ID in the disc's default.xex");
   return 0;
 }
 

@@ -467,8 +467,7 @@ dword_result_t XapipGetLocale_entry(dword_t buffer_length,
       locale = "en-US";
     }
     string_util::copy_truncating(
-        kernel_memory()->TranslateVirtual<char*>(old_style_locale), locale,
-        16);
+        kernel_memory()->TranslateVirtual<char*>(old_style_locale), locale, 16);
     return old_style_locale;
   }
 

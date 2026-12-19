@@ -583,10 +583,10 @@ dword_result_t XamContentClose_entry(lpstring_t root_name,
                                      pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
   // Closes a previously opened root from XamContentCreate*.
   // (Basically360: or XamContentOpenFileInternal.)
-  auto result = b360::CloseContentFile(root_name.value())
-                    ? X_ERROR_SUCCESS
-                    : kernel_state()->content_manager()->CloseContent(
-                          root_name.value());
+  auto result =
+      b360::CloseContentFile(root_name.value())
+          ? X_ERROR_SUCCESS
+          : kernel_state()->content_manager()->CloseContent(root_name.value());
 
   if (overlapped_ptr) {
     kernel_state()->CompleteOverlappedImmediateEx(

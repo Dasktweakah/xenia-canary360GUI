@@ -655,14 +655,15 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       const uint32_t data_size = xe::load_and_swap<uint32_t>(buffer + 0x04);
       const uint32_t name_chars = xe::load_and_swap<uint32_t>(buffer + 0x08);
       const uint32_t name_ptr = xe::load_and_swap<uint32_t>(buffer + 0x0C);
-      const uint32_t image_size_ptr = xe::load_and_swap<uint32_t>(buffer + 0x10);
+      const uint32_t image_size_ptr =
+          xe::load_and_swap<uint32_t>(buffer + 0x10);
       const uint32_t image_ptr = xe::load_and_swap<uint32_t>(buffer + 0x14);
       if (!data_ptr || data_size < 0x18) {
         return X_E_INVALIDARG;
       }
-      std::vector<uint8_t> data(memory_->TranslateVirtual<uint8_t*>(data_ptr),
-                                memory_->TranslateVirtual<uint8_t*>(data_ptr) +
-                                    data_size);
+      std::vector<uint8_t> data(
+          memory_->TranslateVirtual<uint8_t*>(data_ptr),
+          memory_->TranslateVirtual<uint8_t*>(data_ptr) + data_size);
       if (std::memcmp(data.data(), "XDBF", 4)) {
         XELOGW("XGI 0xB003C: no title data at {:08X} ({} bytes)", data_ptr,
                data_size);
@@ -688,7 +689,8 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       }
       const auto icon = spa.title_icon();
       if (image_size_ptr) {
-        auto* size = memory_->TranslateVirtual<xe::be<uint32_t>*>(image_size_ptr);
+        auto* size =
+            memory_->TranslateVirtual<xe::be<uint32_t>*>(image_size_ptr);
         if (image_ptr && !icon.empty() && icon.size() <= *size) {
           std::memcpy(memory_->TranslateVirtual(image_ptr), icon.data(),
                       icon.size());

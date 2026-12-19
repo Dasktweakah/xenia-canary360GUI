@@ -1148,9 +1148,9 @@ dword_result_t XexTransformImageKey_entry(lpvoid_t info_ptr, dword_t size) {
   if (!info_ptr || size < 0x158) {
     return X_STATUS_INVALID_PARAMETER;
   }
-  static constexpr uint8_t kRetailKey[16] = {
-      0x20, 0xB1, 0x85, 0xA5, 0x9D, 0x28, 0xFD, 0xC3,
-      0x40, 0x58, 0x3F, 0xBB, 0x08, 0x96, 0xBF, 0x91};
+  static constexpr uint8_t kRetailKey[16] = {0x20, 0xB1, 0x85, 0xA5, 0x9D, 0x28,
+                                             0xFD, 0xC3, 0x40, 0x58, 0x3F, 0xBB,
+                                             0x08, 0x96, 0xBF, 0x91};
   uint8_t round_keys[176];
   aes_key_schedule_128(kRetailKey, round_keys);
   uint8_t* key = info_ptr.as<uint8_t*>() + 0x148;

@@ -136,8 +136,12 @@ std::filesystem::path FindGameIn(const std::filesystem::path& folder) {
   // so the game itself is picked rather than an add-on.
   auto rank = [](const std::filesystem::path& p) {
     const auto type = xe::path_to_utf8(p.parent_path().filename());
-    if (type == "00007000") return 0;
-    if (type == "000D0000") return 1;
+    if (type == "00007000") {
+      return 0;
+    }
+    if (type == "000D0000") {
+      return 1;
+    }
     return 2;
   };
   std::ranges::sort(found, [&](const auto& a, const auto& b) {
@@ -149,8 +153,7 @@ std::filesystem::path FindGameIn(const std::filesystem::path& folder) {
 // The title ID in default.xex's execution info (XEX2 optional header 40006).
 uint32_t ReadTitleId(vfs::Entry* entry) {
   vfs::File* file = nullptr;
-  if (!entry || entry->Open(vfs::FileAccess::kFileReadData, &file) ||
-      !file) {
+  if (!entry || entry->Open(vfs::FileAccess::kFileReadData, &file) || !file) {
     return 0;
   }
   std::vector<uint8_t> header(0x2000);
@@ -258,7 +261,8 @@ void PutDiscInTray() {
     if (std::filesystem::is_directory(art, ec)) {
       auto art_device = std::make_unique<vfs::HostPathDevice>(
           device_path + "\\NXEArt", art, true);
-      if (art_device->Initialize() && fs->RegisterDevice(std::move(art_device))) {
+      if (art_device->Initialize() &&
+          fs->RegisterDevice(std::move(art_device))) {
         XELOGI("Basically360: the disc's NXEArt comes from {}",
                xe::path_to_utf8(art));
       }
@@ -373,9 +377,10 @@ uint32_t OpenContentFile(std::string_view root_name, std::string_view path) {
     // A package file (a real disc's NXEArt): mounted like other content.
     auto host = dynamic_cast<vfs::HostPathEntry*>(entry);
     if (!host) {
-      XELOGW("Basically360: XamContentOpenFileInternal({}, {}): only packages "
-             "on the host can be opened",
-             root_name, path);
+      XELOGW(
+          "Basically360: XamContentOpenFileInternal({}, {}): only packages "
+          "on the host can be opened",
+          root_name, path);
       return X_ERROR_FILE_NOT_FOUND;
     }
     root.package =

@@ -23,9 +23,9 @@
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_bridge.h"
+#include "xenia/kernel/xam/b360_disc_tray.h"
 #include "xenia/kernel/xam/b360_live_web.h"
 #include "xenia/kernel/xam/b360_online.h"
-#include "xenia/kernel/xam/b360_disc_tray.h"
 #include "xenia/kernel/xam/b360_relaunch.h"
 #include "xenia/kernel/xam/b360_xamres.h"
 #include "xenia/kernel/xam/xam.h"
@@ -714,8 +714,8 @@ void XamLoaderLaunchTitle_entry(lpstring_t raw_name_ptr, dword_t flags) {
                                &disc_inside)) {
       loader_data.host_path = disc_host;
       loader_data.launch_path = disc_inside;
-      XELOGI("Basically360: starting the disc in the tray: {} ({})",
-             disc_host, disc_inside);
+      XELOGI("Basically360: starting the disc in the tray: {} ({})", disc_host,
+             disc_inside);
     }
     xam->SaveLoaderData();
     // Basically360: the resident 360 dashboard starting a title - beside it.

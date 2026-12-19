@@ -13,6 +13,7 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/util/xfiletime.h"
+#include "xenia/kernel/xam/b360_dash_switch.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xenumerator.h"
 #include "xenia/kernel/xthread.h"
@@ -436,10 +437,41 @@ dword_result_t XamProfileGetLiveLegalLocale_entry(qword_t xuid,
 }
 DECLARE_XAM_EXPORT1(XamProfileGetLiveLegalLocale, kLocale, kImplemented);
 
+// Dashboards before the 16xxx Metro builds (NXE 7356 to Metro V1 15574) were
+// built against an older xam whose XapipGetLocale() took no arguments and
+// gave back a pointer to the locale as a narrow string ("en-US"). They run
+// on 17559's xam, whose XapipGetLocale(length, buffer) writes into a buffer
+// and returns an error code. Called the old way, r3 and r4 hold whatever was
+// left in them (NXE 7356/7357 pass a code address and a title id), so the
+// string went to a random guest address and the dash got 0 back: its box-art
+// URLs read ".../<title id>/(null)/largeboxart.jpg". For those dashboards,
+// answer the old way.
+constexpr uint32_t kFirstDashWithBufferXapipGetLocale = 16000;
+
 dword_result_t XapipGetLocale_entry(dword_t buffer_length,
                                     lpstring_t buffer_ptr) {
   char16_t buffer[7];
   auto result = XamProfileGetLiveLegalLocale_entry(0, 7, buffer);
+
+  const uint32_t dash_build = b360::DashBuild();
+  if (dash_build && dash_build < kFirstDashWithBufferXapipGetLocale) {
+    static uint32_t old_style_locale = 0;
+    if (!old_style_locale) {
+      old_style_locale = kernel_memory()->SystemHeapAlloc(16);
+    }
+    if (!old_style_locale) {
+      return 0;
+    }
+    auto locale = result == X_E_SUCCESS ? to_utf8(buffer) : std::string();
+    if (locale.empty()) {
+      locale = "en-US";
+    }
+    string_util::copy_truncating(
+        kernel_memory()->TranslateVirtual<char*>(old_style_locale), locale,
+        16);
+    return old_style_locale;
+  }
+
   if (result == X_E_SUCCESS) {
     string_util::copy_truncating(buffer_ptr, to_utf8(buffer), buffer_length);
   }

@@ -1137,6 +1137,30 @@ void XeCryptAesCbc_entry(pointer_t<XECRYPT_AES_STATE> state_ptr,
 }
 DECLARE_XBOXKRNL_EXPORT1(XeCryptAesCbc, kNone, kImplemented);
 
+// Basically360: the 360's dashboards read a game disc's default.xex
+// themselves (for its title name and picture): they hand the kernel a copy
+// of the xex's security info from its RSA signature on (0x174 bytes,
+// dash.xex 9199 0x92204B58) and read the image key back, decrypted, at
+// +0x148 (the key field, security info +0x150). The signature isn't checked
+// here; the key is decrypted with the retail key (devkit xexes, whose key
+// is all zeros, read wrongly and the dashboard just shows no name).
+dword_result_t XexTransformImageKey_entry(lpvoid_t info_ptr, dword_t size) {
+  if (!info_ptr || size < 0x158) {
+    return X_STATUS_INVALID_PARAMETER;
+  }
+  static constexpr uint8_t kRetailKey[16] = {
+      0x20, 0xB1, 0x85, 0xA5, 0x9D, 0x28, 0xFD, 0xC3,
+      0x40, 0x58, 0x3F, 0xBB, 0x08, 0x96, 0xBF, 0x91};
+  uint8_t round_keys[176];
+  aes_key_schedule_128(kRetailKey, round_keys);
+  uint8_t* key = info_ptr.as<uint8_t*>() + 0x148;
+  uint8_t plain[16];
+  aes_decrypt_128(round_keys, key, plain);
+  std::memcpy(key, plain, sizeof(plain));
+  return X_STATUS_SUCCESS;
+}
+DECLARE_XBOXKRNL_EXPORT1(XexTransformImageKey, kNone, kSketchy);
+
 void XeCryptHmacSha_entry(lpvoid_t key, dword_t key_size_in, lpvoid_t inp_1,
                           dword_t inp_1_size, lpvoid_t inp_2,
                           dword_t inp_2_size, lpvoid_t inp_3,

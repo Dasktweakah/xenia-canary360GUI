@@ -19,6 +19,8 @@
 #include "xenia/kernel/xam/b360_bridge.h"
 #include "xenia/kernel/xam/b360_live_web.h"
 #include "xenia/kernel/xam/lan_live.h"
+#include "xenia/kernel/xam/user_profile.h"
+#include "xenia/kernel/xam/xam_state.h"
 #include "xenia/kernel/xenumerator.h"
 
 DECLARE_bool(xnet_online);
@@ -372,6 +374,69 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
           e->handle());
       return X_E_SUCCESS;
     }
+    case 0x0005801C: {
+      // One XUID's online state: (xuid, *state, *session id), marshalled
+      // like XFriendsCreateEnumerator (0x58020) (NXE's wrapper 0x921EA258
+      // stores every entry with size 4). NXE 9199 (0x921EB360), Kinect
+      // 13604, Blades 6770 and Metro all have it; NXE/Kinect's My Xbox gamer
+      // card shows "Signed In" only when the profile's own XUID answers
+      // ONLINE, else "Disconnected". Basically360 (b360_local_live): a
+      // profile signed in here to the pretend Xbox LIVE is online; the
+      // dashboard's friends (b360 bridge) as their list says; anyone else is
+      // offline. Nothing goes to Xbox Live.
+      if (!buffer_length) {
+        return X_E_INVALIDARG;
+      }
+      auto args = memory_->TranslateVirtual<uint8_t*>(buffer_length);
+      const uint32_t arg_count = xe::load_and_swap<uint32_t>(args + 0x200);
+      if (arg_count < 2) {
+        XELOGW("XLiveBase 5801C (XUID state): {} marshalled arguments",
+               arg_count);
+        return X_E_INVALIDARG;
+      }
+      auto arg_size = [&](uint32_t i) {
+        return xe::load_and_swap<uint32_t>(args + i * 16);
+      };
+      auto arg_address = [&](uint32_t i) {
+        return uint32_t(xe::load_and_swap<uint64_t>(args + i * 16 + 8));
+      };
+      const uint32_t xuid_ptr = arg_address(0);
+      // (Each entry's size says 4 - the wrapper marks every argument so - but
+      // the first points at the whole 8-byte XUID.)
+      const uint64_t xuid =
+          xuid_ptr
+              ? xe::load_and_swap<uint64_t>(memory_->TranslateVirtual(xuid_ptr))
+              : 0;
+      uint32_t state = 0;
+      if (xuid && (cvars::b360_local_live || cvars::xnet_online)) {
+        for (uint32_t i = 0; i < 4; ++i) {
+          auto user = kernel_state_->xam_state()->GetUserProfile(i);
+          if (user && user->signin_state() == 2 &&
+              (user->xuid() == xuid || user->GetOnlineXUID() == xuid)) {
+            state = 0x1;  // XONLINE_FRIENDSTATE_FLAG_ONLINE
+          }
+        }
+        if (!state) {
+          for (const auto& f : b360::Friends()) {
+            if (f.xuid == xuid) {
+              state = f.state & 0x000F00FF;
+            }
+          }
+        }
+      }
+      if (const uint32_t state_ptr = arg_address(1)) {
+        xe::store_and_swap<uint32_t>(memory_->TranslateVirtual(state_ptr),
+                                     state);
+      }
+      if (arg_count >= 3) {
+        if (const uint32_t session_ptr = arg_address(2)) {
+          std::memset(memory_->TranslateVirtual(session_ptr), 0,
+                      std::min<uint32_t>(arg_size(2), 8));
+        }
+      }
+      XELOGD("XLiveBase 5801C: state of {:016X} -> {:08X}", xuid, state);
+      return X_E_SUCCESS;
+    }
     case 0x00058023: {
       XELOGD(
           "CXLiveMessaging::XMessageGameInviteGetAcceptedInfo({:08X}, {:08X}) "
@@ -396,7 +461,65 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
       "Unimplemented XLIVEBASE message app={:08X}, msg={:08X}, arg1={:08X}, "
       "arg2={:08X}",
       app_id(), message, buffer_ptr, buffer_length);
+  LogMarshalledArguments(message, buffer_ptr, buffer_length);
   return X_E_FAIL;
+}
+
+// Basically360: what an unknown message was given, for working out what it
+// is. The XDK's wrappers marshal their arguments into a block of 16-byte
+// entries {be u32 size, u32, be u64 address} with the count at +0x200: an
+// in-process call passes the block as its second argument, an I/O request
+// (0x28 bytes) holds it in its first word.
+void XLiveBaseApp::LogMarshalledArguments(uint32_t message, uint32_t buffer_ptr,
+                                          uint32_t buffer_length) {
+  auto valid = [](uint32_t address) {
+    return address >= 0x00010000 && address < 0xFFFF0000;
+  };
+  uint32_t block = 0;
+  if (valid(buffer_length)) {
+    block = buffer_length;
+  } else if (buffer_length == 0x28 && valid(buffer_ptr)) {
+    block = xe::load_and_swap<uint32_t>(memory_->TranslateVirtual(buffer_ptr));
+  }
+  XELOGI("  XLIVEBASE {:08X} block {:08X}", message, block);
+  if (!valid(block)) {
+    return;
+  }
+  auto args = memory_->TranslateVirtual<uint8_t*>(block);
+  const uint32_t count = xe::load_and_swap<uint32_t>(args + 0x200);
+  if (count > 32) {
+    // Not a block of entries (an I/O request's own serialized form): its
+    // first 0x200 bytes as they are.
+    std::string hex;
+    std::string text;
+    for (uint32_t b = 0; b < 0x200; ++b) {
+      hex += fmt::format("{:02X}", args[b]);
+      text += (args[b] >= 0x20 && args[b] < 0x7F) ? char(args[b]) : '.';
+      if ((b & 0x3F) == 0x3F) {
+        XELOGI("  XLIVEBASE {:08X} +{:03X}: {} |{}|", message, b & ~0x3Fu, hex,
+               text);
+        hex.clear();
+        text.clear();
+      }
+    }
+    return;
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    const uint32_t size = xe::load_and_swap<uint32_t>(args + i * 16);
+    const uint32_t address =
+        uint32_t(xe::load_and_swap<uint64_t>(args + i * 16 + 8));
+    std::string hex;
+    std::string text;
+    if (valid(address)) {
+      auto p = memory_->TranslateVirtual<uint8_t*>(address);
+      for (uint32_t b = 0; b < std::min<uint32_t>(size, 64); ++b) {
+        hex += fmt::format("{:02X}", p[b]);
+        text += (p[b] >= 0x20 && p[b] < 0x7F) ? char(p[b]) : '.';
+      }
+    }
+    XELOGI("  XLIVEBASE {:08X} arg {}: {} bytes at {:08X}: {} |{}|", message, i,
+           size, address, hex, text);
+  }
 }
 
 }  // namespace apps

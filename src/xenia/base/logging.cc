@@ -10,6 +10,7 @@
 #include "xenia/base/logging.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 
@@ -58,6 +59,12 @@ DEFINE_uint32(log_mask, 0,
               "Kernel = 1, Apu = 2, Cpu = 4, Gpu = 8.",
               "Logging");
 
+DEFINE_bool(b360_log_timestamps, false,
+            "Basically360 (diagnostics): start every log line with the time "
+            "since Xenia started (seconds.milliseconds), to see where time "
+            "goes - such as a stall.",
+            "Logging");
+
 DEFINE_int32(
     log_level, 2,
     "Maximum level to be logged. (0=error, 1=warning, 2=info, 3=debug)",
@@ -76,7 +83,8 @@ Logger* logger_ = nullptr;
 struct LogLine {
   size_t buffer_length;
   uint32_t thread_id;
-  uint16_t _pad_0;  // (2b) padding
+  uint32_t time_ms;  // since the logger started (b360_log_timestamps)
+  uint16_t _pad_0;   // (2b) padding
   bool terminate;
   char prefix_char;
 };
@@ -248,6 +256,8 @@ class Logger {
   }
 
  private:
+  const std::chrono::steady_clock::time_point start_time_ =
+      std::chrono::steady_clock::now();
   static constexpr size_t kBufferSize = 8_MiB;
   uint8_t buffer_[kBufferSize] = {};
 
@@ -338,6 +348,13 @@ class Logger {
             fmt::format_to_n(prefix + 3, sizeof(prefix) - 3, "{:08X}",
                              line.thread_id);
             Write(prefix, sizeof(prefix) - 1);
+            if (cvars::b360_log_timestamps) {
+              char stamp[24];
+              auto end =
+                  fmt::format_to_n(stamp, sizeof(stamp) - 1, "{:6}.{:03} ",
+                                   line.time_ms / 1000, line.time_ms % 1000);
+              Write(stamp, end.size);
+            }
           }
 
           if (line.buffer_length) {
@@ -420,6 +437,10 @@ class Logger {
     LogLine line = {};
     line.buffer_length = buffer_length;
     line.thread_id = thread_id;
+    line.time_ms =
+        uint32_t(std::chrono::duration_cast<std::chrono::milliseconds>(
+                     std::chrono::steady_clock::now() - start_time_)
+                     .count());
     line.prefix_char = prefix_char;
     line.terminate = terminate;
 

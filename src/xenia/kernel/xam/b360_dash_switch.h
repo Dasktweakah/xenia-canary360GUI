@@ -37,6 +37,19 @@ uint32_t DashBuild();
 uint32_t PatchDashSection(const std::string& name, uint32_t address,
                           uint32_t* size);
 
+// Blades before 6683 (1888 to 5787) take their gamer card from xam's
+// "gamercrd" section, but run on 17559's xam, whose gamer card is a newer
+// package (XUIZ 3, XUIB 8 scenes) their XUI can't read: the signed-in Games
+// blade is never built and the dash crashes (1888 is only guarded).
+// A section of xam's that the dashboard asks for, from
+//   <b360_dash_patches>/<build>/xam/<name>.xzp, or for those Blades
+//   <b360_dash_patches>/xam before 6683/<name>.xzp
+// (for gamercrd: Blades 6770's own "gamercar" section, XUIZ 1 with XUIB 5
+// scenes), in guest memory; otherwise address, unchanged.
+constexpr uint32_t kFirstDashWithOwnGamercard = 6683;
+uint32_t PatchXamSection(const std::string& name, uint32_t address,
+                         uint32_t* size);
+
 // A path the dashboard opened (NtCreateFile/NtOpenFile). The patched
 // Dashboard screen's rows point at file://game:/b360switch/<build>.xur: such a
 // path starts Xenia again on that dashboard (b360_dashboards says where its

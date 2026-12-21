@@ -9,6 +9,7 @@
 
 #include "xenia/kernel/xboxkrnl/xboxkrnl_modules.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/utf8.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
@@ -111,6 +112,11 @@ dword_result_t XexGetModuleSection_entry(lpvoid_t hmodule, lpstring_t name,
       if (module.get() == kernel_state()->GetExecutableModule().get()) {
         section_data = xam::b360::PatchDashSection(name.value(), section_data,
                                                    &section_size);
+      } else if (kernel_state()->title_id() == kDashboardID &&
+                 (xe::utf8::equal_case(module->name(), "xam") ||
+                  xe::utf8::equal_case(module->name(), "xam.xex"))) {
+        section_data = xam::b360::PatchXamSection(name.value(), section_data,
+                                                  &section_size);
       }
       *data_ptr = section_data;
       *size_ptr = section_size;

@@ -933,17 +933,17 @@ void VdSwap_entry(
   };
 
   // Basically360: the hardware scaler shows only its source area of the front
-  // buffer when it rescales one (front buffer size != output size) - the
-  // Kinect dashboard's video player, opening, presents 1920x1080 buffers with
-  // only an 852x480 "loading" area drawn (scaled to 1280x720 on the console);
-  // the whole buffer here showed the rest, untouched memory - green, as YCbCr.
-  // (Where the front buffer is the output size the scaler passes it through.)
+  // buffer, scaled to the output. The Kinect dashboard's video player uses
+  // that: opening, it presents 1920x1080 buffers with only an 852x480
+  // "loading" area drawn (scaled to 1280x720); at a 1080p output it plays in
+  // the top-left 1280x720 of 1920x1080 buffers (scaled to 1920x1080). The
+  // whole buffer here showed the rest - untouched memory - beside it. (Where
+  // the source is the whole front buffer, the usual set-up, nothing changes.)
   {
     const uint32_t fb_wh = scaler_front_buffer_wh_.load();
-    const uint32_t out_wh = scaler_output_wh_.load();
     const uint32_t src_wh = scaler_source_wh_.load();
     const uint32_t src_w = src_wh >> 16, src_h = src_wh & 0xFFFF;
-    if (fb_wh && fb_wh != out_wh && !scaler_source_xy_.load() &&
+    if (fb_wh && !scaler_source_xy_.load() &&
         (fb_wh >> 16) == *width && (fb_wh & 0xFFFF) == *height && src_w &&
         src_h && src_w <= *width && src_h <= *height &&
         (src_w < *width || src_h < *height)) {

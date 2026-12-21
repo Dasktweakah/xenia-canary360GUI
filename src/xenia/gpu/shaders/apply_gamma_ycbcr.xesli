@@ -19,6 +19,14 @@ float3_xe XeApplyGammaYCbCrToRGB(float3_xe color, uint color_space) {
   if (color_space == 0u) {
     return color;
   }
+  // Cr = Y = Cb = 0 is far outside video range (black is 128, 16, 128) and no
+  // real frame has it: it's memory nothing was drawn into yet, or a draw made
+  // with Xenia's placeholder pixel shader (transparent black, used while the
+  // real pipeline is still compiling - the video player's first frames). On a
+  // real display controller it would come out bright green; show black.
+  if (color.r == 0.0f && color.g == 0.0f && color.b == 0.0f) {
+    return float3_xe(0.0f, 0.0f, 0.0f);
+  }
   float y = (color.g - 16.0f / 255.0f) * (255.0f / 219.0f);
   float cb = (color.b - 128.0f / 255.0f) * (255.0f / 224.0f);
   float cr = (color.r - 128.0f / 255.0f) * (255.0f / 224.0f);

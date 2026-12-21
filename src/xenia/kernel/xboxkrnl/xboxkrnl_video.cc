@@ -727,6 +727,12 @@ DECLARE_XBOXKRNL_EXPORT1(VdSetSystemCommandBufferGpuIdentifierAddress, kVideo,
 // r4 = 19
 // no op?
 
+// Basically360: the hardware scaler's set-up (VdInitializeScalerCommandBuffer).
+static std::atomic<uint32_t> scaler_source_xy_{0};
+static std::atomic<uint32_t> scaler_source_wh_{0};
+static std::atomic<uint32_t> scaler_output_wh_{0};
+static std::atomic<uint32_t> scaler_front_buffer_wh_{0};
+
 dword_result_t VdInitializeScalerCommandBuffer_entry(
     dword_t scaler_source_xy,      // ((uint16_t)y << 16) | (uint16_t)x
     dword_t scaler_source_wh,      // ((uint16_t)h << 16) | (uint16_t)w
@@ -745,6 +751,12 @@ dword_result_t VdInitializeScalerCommandBuffer_entry(
   // We could fake the commands here, but I'm not sure the game checks for
   // anything but success (non-zero ret).
   // For now, we just fill it with NOPs.
+  // Basically360: the source area, output size and front buffer size kept for
+  // VdSwap (each word is (w << 16) | h, as the dashboards pass them).
+  scaler_source_xy_.store(scaler_source_xy);
+  scaler_source_wh_.store(scaler_source_wh);
+  scaler_output_wh_.store(scaled_output_wh);
+  scaler_front_buffer_wh_.store(front_buffer_wh);
   auto dest = dest_ptr.as_array<uint32_t>();
   for (size_t i = 0; i < dest_count; ++i) {
     dest[i] = 0x80000000;
@@ -919,6 +931,33 @@ void VdSwap_entry(
     dwords[offset++] = gpu_fetch.dword_4;
     dwords[offset++] = gpu_fetch.dword_5;
   };
+
+  // Basically360: the hardware scaler shows only its source area of the front
+  // buffer when it rescales one (front buffer size != output size) - the
+  // Kinect dashboard's video player, opening, presents 1920x1080 buffers with
+  // only an 852x480 "loading" area drawn (scaled to 1280x720 on the console);
+  // the whole buffer here showed the rest, untouched memory - green, as YCbCr.
+  // (Where the front buffer is the output size the scaler passes it through.)
+  {
+    const uint32_t fb_wh = scaler_front_buffer_wh_.load();
+    const uint32_t out_wh = scaler_output_wh_.load();
+    const uint32_t src_wh = scaler_source_wh_.load();
+    const uint32_t src_w = src_wh >> 16, src_h = src_wh & 0xFFFF;
+    if (fb_wh && fb_wh != out_wh && !scaler_source_xy_.load() &&
+        (fb_wh >> 16) == *width && (fb_wh & 0xFFFF) == *height && src_w &&
+        src_h && src_w <= *width && src_h <= *height &&
+        (src_w < *width || src_h < *height)) {
+      gpu_fetch.size_2d.width = src_w - 1;
+      gpu_fetch.size_2d.height = src_h - 1;
+      static std::atomic<uint32_t> logged_crop{0};
+      if (logged_crop.fetch_add(1) < 2) {
+        XELOGI(
+            "VdSwap: showing the scaler's source area {}x{} of the {}x{} front "
+            "buffer",
+            src_w, src_h, uint32_t(*width), uint32_t(*height));
+      }
+    }
+  }
 
   // Basically360: the title's frontbuffer as xam's commands get it (below).
   // A YCbCr one (the Kinect dashboard's video player) would come out of xam's

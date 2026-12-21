@@ -1365,21 +1365,90 @@ void KernelState::CompleteOverlappedDeferredEx(
     }
   }
   auto global_lock = global_critical_region_.Acquire();
-  dispatch_queue_.push_back([this, completion_callback, overlapped_ptr,
+  const uint64_t request = ++next_deferred_overlapped_;
+  deferred_overlapped_[request] = {overlapped_ptr, false, false};
+  dispatch_queue_.push_back([this, request, completion_callback, overlapped_ptr,
                              pre_callback, post_callback]() {
     if (pre_callback) {
       pre_callback();
     }
     // 5454082B infinitely loads free roam in netplay without sleep.
     xe::threading::Sleep(kDeferredOverlappedDelayMillis);
-    uint32_t extended_error, length;
-    auto result = completion_callback(extended_error, length);
-    CompleteOverlappedEx(overlapped_ptr, result, extended_error, length);
+    // Basically360: a request the title cancelled (XMsgCancelIORequest) in
+    // the meantime doesn't run - the title may already have freed or reused
+    // its buffers and the overlapped (the old Blades dashboards cancel a
+    // profile read, free its results buffer and start a new one; the old
+    // read landing in the freed block broke their heap).
+    bool cancelled;
+    {
+      auto lock = global_critical_region_.Acquire();
+      auto it = deferred_overlapped_.find(request);
+      cancelled = it == deferred_overlapped_.end() || it->second.cancelled;
+      if (cancelled) {
+        if (it != deferred_overlapped_.end()) {
+          deferred_overlapped_.erase(it);
+        }
+      } else {
+        it->second.running = true;
+      }
+    }
+    if (!cancelled) {
+      uint32_t extended_error, length;
+      auto result = completion_callback(extended_error, length);
+      CompleteOverlappedEx(overlapped_ptr, result, extended_error, length);
+      auto lock = global_critical_region_.Acquire();
+      deferred_overlapped_.erase(request);
+    }
     if (post_callback) {
       post_callback();
     }
   });
   dispatch_cond_.notify_all();
+}
+
+bool KernelState::CancelOverlappedDeferred(uint32_t overlapped_ptr, bool wait) {
+  bool found = false;
+  bool cancelled_any = false;
+  // A request that has already started can't be stopped; with wait, the
+  // caller is held until it is done (as XMsgCancelIORequest does), but not
+  // forever - a request can be a dialog that stays up until it's answered.
+  const auto give_up =
+      std::chrono::steady_clock::now() + std::chrono::seconds(10);
+  while (true) {
+    bool running = false;
+    {
+      auto global_lock = global_critical_region_.Acquire();
+      for (auto& item : deferred_overlapped_) {
+        auto& entry = item.second;
+        if (entry.overlapped_ptr != overlapped_ptr) {
+          continue;
+        }
+        found = true;
+        if (entry.running) {
+          running = true;
+        } else if (!entry.cancelled) {
+          entry.cancelled = true;
+          cancelled_any = true;
+        }
+      }
+    }
+    if (!running || !wait) {
+      break;
+    }
+    if (std::chrono::steady_clock::now() >= give_up) {
+      XELOGW(
+          "Basically360: XMsgCancelIORequest({:08X}) - the request is still "
+          "running after 10 s; not waiting any longer",
+          overlapped_ptr);
+      break;
+    }
+    xe::threading::Sleep(std::chrono::milliseconds(1));
+  }
+  if (cancelled_any) {
+    CompleteOverlappedEx(overlapped_ptr, X_ERROR_CANCELLED,
+                         X_HRESULT_FROM_WIN32(X_ERROR_CANCELLED), 0);
+  }
+  return found;
 }
 
 bool KernelState::Save(ByteStream* stream) {

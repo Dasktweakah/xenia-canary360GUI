@@ -389,6 +389,20 @@ bool DashHomepageFile(const std::string& name, std::vector<uint8_t>* body) {
   if (!DashEpixFile(want, &text, section)) {
     return false;
   }
+  // NXE 7356-7371's built-in homepage.xml never closes its <helptext> tags
+  // ("...%<helptext>"): as a Live page it doesn't parse, and the dash shows
+  // "Some Xbox LIVE content is temporarily unavailable (8b010008)". Close
+  // each one that's opened again before any other tag.
+  for (size_t p = text.find("<helptext>"); p != std::string::npos;
+       p = text.find("<helptext>", p)) {
+    p += 10;
+    size_t next = text.find('<', p);
+    if (next != std::string::npos &&
+        text.compare(next, 10, "<helptext>") == 0) {
+      text.insert(next + 1, "/");
+      p = next + 11;
+    }
+  }
   body->assign(text.begin(), text.end());
   XELOGI("Basically360 web: {} is the dashboard's own built-in {} ({})", name,
          want, section);

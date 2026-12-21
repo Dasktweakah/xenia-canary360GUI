@@ -74,6 +74,7 @@ DEFINE_uint32(b360_fade_from_pid, 0,
               "Kernel");
 
 DECLARE_path(b360_dash_support_dir);
+DECLARE_bool(b360_local_live);
 
 namespace xe {
 namespace kernel {
@@ -788,6 +789,98 @@ void RepairMissingThisThunks(UserModule* module, uint32_t build) {
            repaired);
   }
 }
+
+// NXE 7356 to 7371 check Microsoft's signature on every Epix page themselves
+// (a "YTGR" header verified through XeKeysVerifyRSASignature) instead of
+// asking xam (XamVerifyXSignerSignature, as 8495 and later do). The pretend
+// Xbox LIVE's pages carry no signature, so the check fails and the dash shows
+// "Some Xbox LIVE content is temporarily unavailable (8b010008)" with an
+// empty Xbox LIVE channel. Their own checker already takes an unsigned page
+// (TRUST_E_NOSIGNATURE) on a development console when "signedcontentonly"
+// is off:
+//   rlwinm r11, r11, 0, 27, 27   ; XboxHardwareInfo->Flags & 0x10
+//   cmplwi cr6, r11, 0x10
+//   bne    cr6, fail             ; <- not a development console
+//   lis/addi r11, settings
+//   lwz    r11, 0x24(r11)        ; signedcontentonly
+//   cmpwi  cr6, r11, 0
+//   bne    cr6, fail
+//   lis/ori r11, 0x800B0100      ; TRUST_E_NOSIGNATURE -> accepted
+// Drop the console check (only the first bne), so the pages are taken as
+// they are, as xam's XamVerifyXSignerSignature does for later dashboards.
+void AcceptUnsignedEpixPages(UserModule* module, uint32_t build) {
+  if (!cvars::b360_local_live) {
+    return;
+  }
+  auto* memory = kernel_state()->memory();
+  const uint32_t base = module->xex_module()->base_address();
+  auto le32 = [&](uint32_t address) {
+    return xe::load<uint32_t>(memory->TranslateVirtual(address));
+  };
+  auto le16 = [&](uint32_t address) {
+    return xe::load<uint16_t>(memory->TranslateVirtual(address));
+  };
+  if (le16(base) != 0x5A4D) {  // MZ
+    return;
+  }
+  const uint32_t pe = base + le32(base + 0x3C);
+  if (le32(pe) != 0x00004550) {  // PE\0\0
+    return;
+  }
+  const uint32_t section_count = le16(pe + 6);
+  const uint32_t sections = pe + 24 + le16(pe + 20);
+  uint32_t text_start = 0, text_end = 0;
+  for (uint32_t i = 0; i < section_count; ++i) {
+    const uint32_t header = sections + i * 40;
+    if (std::memcmp(memory->TranslateVirtual(header), ".text\0", 6) == 0) {
+      text_start = base + le32(header + 12);
+      text_end = text_start + le32(header + 8);
+      break;
+    }
+  }
+  if (!text_start) {
+    return;
+  }
+  struct Word {
+    uint32_t mask, value;
+  };
+  static constexpr Word kPattern[] = {
+      {0xFFFFFFFFu, 0x556B06F6u},  // rlwinm r11, r11, 0, 27, 27
+      {0xFFFFFFFFu, 0x2B0B0010u},  // cmplwi cr6, r11, 0x10
+      {0xFFFF0003u, 0x409A0000u},  // bne cr6, fail
+      {0xFFFF0000u, 0x3D600000u},  // lis r11, settings@h
+      {0xFFFF0000u, 0x396B0000u},  // addi r11, r11, settings@l
+      {0xFFFFFFFFu, 0x816B0024u},  // lwz r11, 0x24(r11)
+      {0xFFFFFFFFu, 0x2F0B0000u},  // cmpwi cr6, r11, 0
+      {0xFFFF0003u, 0x409A0000u},  // bne cr6, fail
+      {0xFFFFFFFFu, 0x3D60800Bu},  // lis r11, 0x800B
+      {0xFFFFFFFFu, 0x616B0100u},  // ori r11, r11, 0x0100
+  };
+  constexpr uint32_t kLength = uint32_t(std::size(kPattern)) * 4;
+  for (uint32_t at = text_start; at + kLength <= text_end; at += 4) {
+    bool match = true;
+    for (uint32_t i = 0; match && i < std::size(kPattern); ++i) {
+      const uint32_t w =
+          xe::load_and_swap<uint32_t>(memory->TranslateVirtual(at + i * 4));
+      match = (w & kPattern[i].mask) == kPattern[i].value;
+    }
+    if (!match) {
+      continue;
+    }
+    const uint32_t branch = at + 8;
+    if (auto heap = memory->LookupHeap(branch)) {
+      const uint32_t page = heap->page_size();
+      heap->Protect(branch & ~(page - 1), page,
+                    kMemoryProtectRead | kMemoryProtectWrite);
+    }
+    xe::store_and_swap<uint32_t>(memory->TranslateVirtual(branch),
+                                 0x60000000u);  // nop
+    XELOGI(
+        "Basically360: dashboard {}: Epix pages without Microsoft's "
+        "signature accepted (check at {:08X})",
+        build, at);
+  }
+}
 }  // namespace
 
 void PatchDashCode(UserModule* module) {
@@ -802,6 +895,7 @@ void PatchDashCode(UserModule* module) {
   const uint32_t build = info->version().build;
   GuardGamercardScene(module, build);
   RepairMissingThisThunks(module, build);
+  AcceptUnsignedEpixPages(module, build);
   // Only with the patched package (the one with the Dashboard row) in place.
   std::error_code error;
   if (!std::filesystem::is_regular_file(

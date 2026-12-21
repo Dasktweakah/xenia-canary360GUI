@@ -19,6 +19,7 @@
 #include "xenia/emulator.h"
 #include "xenia/hid/input_system.h"
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xam/stats_store.h"
@@ -33,6 +34,7 @@
 DECLARE_int32(user_language);
 DECLARE_int32(user_country);
 DECLARE_bool(xam_signin_live);
+DECLARE_bool(b360_local_live);
 
 namespace xe {
 namespace kernel {
@@ -66,6 +68,17 @@ X_HRESULT_result_t XamUserGetXUID_entry(dword_t user_index, dword_t type_mask,
   if (type & (2 | 4)) {
     // maybe online profile?
     xuid = user_profile->xuid();
+    // Basically360: the dashboard asking for the online XUID (type 2) of a
+    // profile signed in to the pretend Xbox LIVE gets its 0009... one, as a
+    // console's xam gives. NXE, Kinect and Blades check its top bits: an
+    // offline (E0...) XUID is a local profile, shown as "Disconnected".
+    // Games keep the offline one they've always had.
+    if ((type & 2) && cvars::b360_local_live &&
+        kernel_state()->title_id() == kDashboardID &&
+        user_profile->IsLiveEnabled() && user_profile->signin_state() == 2 &&
+        user_profile->GetOnlineXUID()) {
+      xuid = user_profile->GetOnlineXUID();
+    }
     result = X_E_SUCCESS;
   } else if (type & 1) {
     // maybe offline profile?

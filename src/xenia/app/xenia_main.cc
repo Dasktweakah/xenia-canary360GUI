@@ -14,6 +14,7 @@
 #include <string>
 #include <thread>
 
+#include "xenia/app/b360_ui_watchdog.h"
 #include "xenia/app/discord/discord_presence.h"
 #include "xenia/app/emulator_window.h"
 #include "xenia/base/assert.h"
@@ -599,10 +600,15 @@ bool EmulatorApp::OnInitialize() {
   assert_not_null(emulator_thread_event_);
   emulator_thread_ = std::thread(&EmulatorApp::EmulatorThread, this);
 
+  // Basically360: --b360_ui_watchdog logs where Xenia is stuck whenever the
+  // window stops answering.
+  b360::StartUiWatchdog(app_context(), emulator_.get());
+
   return true;
 }
 
 void EmulatorApp::OnDestroy() {
+  b360::StopUiWatchdog();
   ShutdownEmulatorThreadFromUIThread();
 
   if (cvars::discord) {

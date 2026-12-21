@@ -139,3 +139,14 @@ jobs:
           if-no-files-found: error
           retention-days: 7
           archive: false
+
+      # Basically360: the exe's symbols (to read call stacks from the log,
+      # e.g. --b360_ui_watchdog's).
+      - name: Upload Xenia Canary symbols
+        if: ${{ steps.prepare_artifacts.outcome == 'success' }}
+        uses: actions/upload-artifact@v7
+        with:
+          name: xenia_canary_windows_pdb
+          path: build\bin\Windows\Release\xenia_canary.pdb
+          if-no-files-found: warn
+          retention-days: 7

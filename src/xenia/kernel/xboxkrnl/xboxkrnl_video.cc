@@ -943,10 +943,9 @@ void VdSwap_entry(
     const uint32_t fb_wh = scaler_front_buffer_wh_.load();
     const uint32_t src_wh = scaler_source_wh_.load();
     const uint32_t src_w = src_wh >> 16, src_h = src_wh & 0xFFFF;
-    if (fb_wh && !scaler_source_xy_.load() &&
-        (fb_wh >> 16) == *width && (fb_wh & 0xFFFF) == *height && src_w &&
-        src_h && src_w <= *width && src_h <= *height &&
-        (src_w < *width || src_h < *height)) {
+    if (fb_wh && !scaler_source_xy_.load() && (fb_wh >> 16) == *width &&
+        (fb_wh & 0xFFFF) == *height && src_w && src_h && src_w <= *width &&
+        src_h <= *height && (src_w < *width || src_h < *height)) {
       gpu_fetch.size_2d.width = src_w - 1;
       gpu_fetch.size_2d.height = src_h - 1;
       static std::atomic<uint32_t> logged_crop{0};

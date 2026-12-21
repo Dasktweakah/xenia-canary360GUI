@@ -874,9 +874,11 @@ DECLARE_XBOXKRNL_EXPORT1(RtlGetStackLimits, kNone, kImplemented);
 // LDIResetDecompression. The dashboards' disc watch thread unpacks the in-tray
 // game's default.xex this way, one compressed block per call. The console's
 // avatar app (avatarcore in xam) feeds chunks that are each a whole LZX stream
-// of their own. Both are served: every call is decoded as the stream's next
-// frame and as a stream of its own; the stand-alone decode wins when it works
-// (as before), the continued one otherwise, and the winner's state is kept.
+// of their own. A handle's second call tells the two apart (only one reading
+// works, or the stand-alone one if both do) and later calls keep that mode,
+// trying the other one only if it fails. (A raw block read as a stream of its
+// own can come out the right size, so trying "stand-alone first" on every call
+// broke default.xex at its first uncompressed block.)
 namespace {
 
 struct LdiBuffer {
@@ -965,6 +967,8 @@ struct LdiStream {
 struct LdiHandle {
   uint32_t window = 0x8000;
   std::unique_ptr<LdiStream> stream;
+  uint32_t calls = 0;    // since the last reset
+  bool chained = false;  // calls continue one stream
 };
 
 std::mutex ldi_mutex_;
@@ -1016,25 +1020,62 @@ dword_result_t LDIDecompress_entry(dword_t handle, lpvoid_t src,
   // buffer), so read from a copy.
   std::vector<uint8_t> in(src.as<uint8_t*>(), src.as<uint8_t*>() + src_len);
 
-  // As a stream of its own.
-  auto fresh = std::make_unique<LdiStream>(state.window);
-  std::vector<uint8_t> fresh_out(out_len);
-  if (fresh->Decode(in, fresh_out.data(), out_len)) {
-    std::memcpy(dst.as<uint8_t*>(), fresh_out.data(), out_len);
-    state.stream = std::move(fresh);
+  auto decode_fresh = [&](std::vector<uint8_t>& out) {
+    auto fresh = std::make_unique<LdiStream>(state.window);
+    if (!fresh->Decode(in, out.data(), out_len)) {
+      return std::unique_ptr<LdiStream>();
+    }
+    return fresh;
+  };
+  auto decode_next = [&](std::vector<uint8_t>& out) {
+    return state.stream && state.stream->Decode(in, out.data(), out_len);
+  };
+  std::vector<uint8_t> out(out_len);
+  bool ok = false;
+  if (state.calls == 0 || !state.stream) {
+    // First frame: both readings are the same.
+    if (auto fresh = decode_fresh(out)) {
+      state.stream = std::move(fresh);
+      ok = true;
+    }
+  } else if (state.calls == 1) {
+    std::vector<uint8_t> next_out(out_len);
+    auto fresh = decode_fresh(out);
+    if (fresh) {
+      state.stream = std::move(fresh);
+      state.chained = false;
+      ok = true;
+    } else if (decode_next(next_out)) {
+      out.swap(next_out);
+      state.chained = true;
+      ok = true;
+    }
+  } else if (state.chained) {
+    ok = decode_next(out);
+    if (!ok) {
+      if (auto fresh = decode_fresh(out)) {
+        state.stream = std::move(fresh);
+        state.chained = false;
+        ok = true;
+      }
+    }
+  } else {
+    if (auto fresh = decode_fresh(out)) {
+      state.stream = std::move(fresh);
+      ok = true;
+    } else {
+      ok = decode_next(out);
+      state.chained = ok;
+    }
+  }
+  if (ok) {
+    std::memcpy(dst.as<uint8_t*>(), out.data(), out_len);
     *dst_len = out_len;
+    state.calls++;
     return 0;
   }
-  // As the next frame of the stream so far.
-  if (state.stream) {
-    std::vector<uint8_t> next_out(out_len);
-    if (state.stream->Decode(in, next_out.data(), out_len)) {
-      std::memcpy(dst.as<uint8_t*>(), next_out.data(), out_len);
-      *dst_len = out_len;
-      return 0;
-    }
-    state.stream.reset();
-  }
+  state.stream.reset();
+  state.calls = 0;
   XELOGW("LDIDecompress: {} bytes -> {} failed", uint32_t(src_len), out_len);
   return 1;
 }
@@ -1047,6 +1088,8 @@ dword_result_t LDIResetDecompression_entry(dword_t handle) {
     return 1;
   }
   it->second.stream.reset();
+  it->second.calls = 0;
+  it->second.chained = false;
   return 0;
 }
 DECLARE_XBOXKRNL_EXPORT1(LDIResetDecompression, kMemory, kImplemented);

@@ -7,7 +7,11 @@
  ******************************************************************************
  */
 
+#include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <cwctype>
+#include <memory>
 #include <mutex>
 #include <unordered_map>
 #include <vector>
@@ -15,14 +19,17 @@
 #include "xenia/kernel/xboxkrnl/xboxkrnl_rtl.h"
 
 #include "xenia/base/atomic.h"
+#include "xenia/base/math.h"
 #include "xenia/base/pe_image.h"
-#include "xenia/cpu/lzx.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_threading.h"
 #include "xenia/kernel/xthread.h"
+
+#include "third_party/mspack/lzx.h"
+#include "third_party/mspack/mspack.h"
 
 namespace xe {
 namespace kernel {
@@ -861,13 +868,110 @@ void RtlGetStackLimits_entry(lpdword_t out_end, lpdword_t out_base,
 }
 DECLARE_XBOXKRNL_EXPORT1(RtlGetStackLimits, kNone, kImplemented);
 
-// LDI ("LZX decompression interface"): the console's own avatar app
-// (avatarcore in xam) unpacks each chunk of the avatar asset pack with these.
-// Every chunk is an independent LZX block, so each call decodes from a fresh
-// state; the handle only remembers the window size.
-static std::mutex ldi_mutex_;
-static std::unordered_map<uint32_t, uint32_t> ldi_windows_;
-static uint32_t ldi_next_handle_ = 0x4C440001;
+// LDI ("LZX decompression interface"). Like the Cabinet LDI it comes from,
+// one call decodes one frame (up to 32 KB of output) and the decoder state
+// (window, Huffman tables, repeat offsets) carries over to the next call until
+// LDIResetDecompression. The dashboards' disc watch thread unpacks the in-tray
+// game's default.xex this way, one compressed block per call. The console's
+// avatar app (avatarcore in xam) feeds chunks that are each a whole LZX stream
+// of their own. Both are served: every call is decoded as the stream's next
+// frame and as a stream of its own; the stand-alone decode wins when it works
+// (as before), the continued one otherwise, and the winner's state is kept.
+namespace {
+
+struct LdiBuffer {
+  uint8_t* data = nullptr;
+  size_t size = 0;
+  size_t offset = 0;
+};
+
+int LdiRead(mspack_file* file, void* buffer, int chars) {
+  auto b = reinterpret_cast<LdiBuffer*>(file);
+  size_t n = std::min(size_t(std::max(chars, 0)), b->size - b->offset);
+  std::memcpy(buffer, b->data + b->offset, n);
+  b->offset += n;
+  return int(n);
+}
+
+int LdiWrite(mspack_file* file, void* buffer, int chars) {
+  auto b = reinterpret_cast<LdiBuffer*>(file);
+  size_t n = std::min(size_t(std::max(chars, 0)), b->size - b->offset);
+  std::memcpy(b->data + b->offset, buffer, n);
+  b->offset += n;
+  return int(n);
+}
+
+void* LdiAlloc(mspack_system*, size_t chars) { return std::calloc(chars, 1); }
+void LdiFree(void* ptr) { std::free(ptr); }
+void LdiCopy(void* src, void* dest, size_t chars) {
+  std::memmove(dest, src, chars);
+}
+void LdiMessage(mspack_file*, const char*, ...) {}
+
+// One LZX decoder whose input and output are switched to each call's buffers.
+struct LdiStream {
+  mspack_system sys = {};
+  LdiBuffer in, out;
+  lzxd_stream* lzx = nullptr;
+
+  explicit LdiStream(uint32_t window) {
+    sys.read = LdiRead;
+    sys.write = LdiWrite;
+    sys.alloc = LdiAlloc;
+    sys.free = LdiFree;
+    sys.copy = LdiCopy;
+    sys.message = LdiMessage;
+    uint32_t window_bits = 15;
+    xe::bit_scan_forward(window, &window_bits);
+    lzx = lzxd_init(&sys, reinterpret_cast<mspack_file*>(&in),
+                    reinterpret_cast<mspack_file*>(&out), int(window_bits), 0,
+                    0x8000, 0, 0);
+  }
+  ~LdiStream() {
+    if (lzx) {
+      lzxd_free(lzx);
+    }
+  }
+  LdiStream(const LdiStream&) = delete;
+  LdiStream& operator=(const LdiStream&) = delete;
+
+  // Decodes the next frame from `src` into `dst`; false if the data is not
+  // that (the stream is then unusable).
+  bool Decode(std::vector<uint8_t>& src, uint8_t* dst, uint32_t dst_len) {
+    if (!lzx || lzx->error || !dst_len) {
+      return false;
+    }
+    in = {src.data(), src.size(), 0};
+    out = {dst, dst_len, 0};
+    // Each call's data ends its frame (16-bit aligned), so whatever the bit
+    // reader had fetched past it was the 2 zero bytes it pads with.
+    lzx->i_ptr = lzx->i_end = lzx->inbuf;
+    lzx->bit_buffer = 0;
+    lzx->bits_left = 0;
+    lzx->input_end = 0;
+    if (dst_len < 0x8000) {
+      lzxd_set_output_length(lzx, lzx->offset + dst_len);
+    }
+    // Asking for the whole frame would make it start on the next one; take
+    // all but its last byte, then that byte from what it kept back.
+    if (lzxd_decompress(lzx, off_t(dst_len) - 1) != MSPACK_ERR_OK ||
+        lzxd_decompress(lzx, 1) != MSPACK_ERR_OK) {
+      return false;
+    }
+    return out.offset == dst_len;
+  }
+};
+
+struct LdiHandle {
+  uint32_t window = 0x8000;
+  std::unique_ptr<LdiStream> stream;
+};
+
+std::mutex ldi_mutex_;
+std::unordered_map<uint32_t, LdiHandle> ldi_handles_;
+uint32_t ldi_next_handle_ = 0x4C440001;
+
+}  // namespace
 
 dword_result_t LDICreateDecompression_entry(lpdword_t data_block_max,
                                             lpdword_t config, dword_t alloc,
@@ -889,7 +993,7 @@ dword_result_t LDICreateDecompression_entry(lpdword_t data_block_max,
   }
   std::lock_guard<std::mutex> lock(ldi_mutex_);
   uint32_t handle = ldi_next_handle_++;
-  ldi_windows_[handle] = window;
+  ldi_handles_[handle].window = window;
   *handle_out = handle;
   return 0;
 }
@@ -898,43 +1002,58 @@ DECLARE_XBOXKRNL_EXPORT1(LDICreateDecompression, kMemory, kImplemented);
 dword_result_t LDIDecompress_entry(dword_t handle, lpvoid_t src,
                                    dword_t src_len, lpvoid_t dst,
                                    lpdword_t dst_len) {
-  uint32_t window;
-  {
-    std::lock_guard<std::mutex> lock(ldi_mutex_);
-    auto it = ldi_windows_.find(handle);
-    if (it == ldi_windows_.end()) {
-      return 1;
-    }
-    window = it->second;
-  }
   if (!src || !dst || !dst_len || !src_len) {
     return 1;
   }
-  uint32_t out_len = *dst_len;
+  std::lock_guard<std::mutex> lock(ldi_mutex_);
+  auto it = ldi_handles_.find(handle);
+  if (it == ldi_handles_.end()) {
+    return 1;
+  }
+  LdiHandle& state = it->second;
+  uint32_t out_len = std::min(uint32_t(*dst_len), 0x8000u);
   // The avatar app decodes in place (compressed bytes sit later in the same
   // buffer), so read from a copy.
   std::vector<uint8_t> in(src.as<uint8_t*>(), src.as<uint8_t*>() + src_len);
-  int result = lzx_decompress(in.data(), in.size(), dst.as<uint8_t*>(), out_len,
-                              window, nullptr, 0);
-  if (result) {
-    XELOGW("LDIDecompress: {} bytes -> {} failed ({})", uint32_t(src_len),
-           out_len, result);
-    return 1;
+
+  // As a stream of its own.
+  auto fresh = std::make_unique<LdiStream>(state.window);
+  std::vector<uint8_t> fresh_out(out_len);
+  if (fresh->Decode(in, fresh_out.data(), out_len)) {
+    std::memcpy(dst.as<uint8_t*>(), fresh_out.data(), out_len);
+    state.stream = std::move(fresh);
+    *dst_len = out_len;
+    return 0;
   }
-  *dst_len = out_len;
-  return 0;
+  // As the next frame of the stream so far.
+  if (state.stream) {
+    std::vector<uint8_t> next_out(out_len);
+    if (state.stream->Decode(in, next_out.data(), out_len)) {
+      std::memcpy(dst.as<uint8_t*>(), next_out.data(), out_len);
+      *dst_len = out_len;
+      return 0;
+    }
+    state.stream.reset();
+  }
+  XELOGW("LDIDecompress: {} bytes -> {} failed", uint32_t(src_len), out_len);
+  return 1;
 }
 DECLARE_XBOXKRNL_EXPORT1(LDIDecompress, kMemory, kImplemented);
 
 dword_result_t LDIResetDecompression_entry(dword_t handle) {
   std::lock_guard<std::mutex> lock(ldi_mutex_);
-  return ldi_windows_.count(handle) ? 0 : 1;
+  auto it = ldi_handles_.find(handle);
+  if (it == ldi_handles_.end()) {
+    return 1;
+  }
+  it->second.stream.reset();
+  return 0;
 }
 DECLARE_XBOXKRNL_EXPORT1(LDIResetDecompression, kMemory, kImplemented);
 
 dword_result_t LDIDestroyDecompression_entry(dword_t handle) {
   std::lock_guard<std::mutex> lock(ldi_mutex_);
-  ldi_windows_.erase(handle);
+  ldi_handles_.erase(handle);
   return 0;
 }
 DECLARE_XBOXKRNL_EXPORT1(LDIDestroyDecompression, kMemory, kImplemented);

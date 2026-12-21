@@ -88,6 +88,17 @@ DEFINE_int32(
     "HID");
 
 DEFINE_bool(
+    b360_sdl_directinput, false,
+    "Basically360: let SDL look for DirectInput controllers (old USB gamepads, "
+    "wheels and joysticks that aren't XInput). Off by default: on some PCs "
+    "DirectInput's device scan waits on another USB device for up to a "
+    "minute, and SDL runs it on Xenia's window thread at start and again "
+    "whenever a device is plugged in, so the window freezes (\"Not "
+    "Responding\"). Xbox, PlayStation and Switch controllers don't need it "
+    "(XInput, HIDAPI and Raw Input find them).",
+    "HID");
+
+DEFINE_bool(
     split_screen, false,
     "Basically360, with controller_instance: live split screen on one "
     "monitor, one copy of Xenia per player started together in full screen. "
@@ -207,6 +218,10 @@ X_STATUS SDLInputDriver::Setup() {
       SDL_SetHint("SDL_JOYSTICK_WGI", "0");
       OpenInstanceTable();
     }
+    // Basically360: DirectInput's device scan can hang the window thread
+    // (see b360_sdl_directinput). Must be set before the joystick subsystem.
+    SDL_SetHint("SDL_DIRECTINPUT_ENABLED",
+                cvars::b360_sdl_directinput ? "1" : "0");
     // Initialize the event system early, so we catch device events for already
     // connected controllers.
     if (SDL_InitSubSystem(SDL_INIT_EVENTS) < 0) {

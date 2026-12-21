@@ -134,9 +134,10 @@ DEFINE_string(b360_xam_lle_patches, "",
               "Kernel");
 DEFINE_string(b360_xam_lle_hooks, "",
               "Basically360 (diagnostics): routines in the console's system "
-              "apps logged each time they're entered, with their first "
-              "arguments and caller - \"app@address\" items (hex, "
-              "comma-separated, e.g. signin@901183e0,hud@913f0000). Each "
+              "apps (and the dashboard: \"dash\") logged each time they're "
+              "entered, with their first arguments and caller - "
+              "\"app@address\" items (hex, comma-separated, e.g. "
+              "signin@901183e0,hud@913f0000,dash@921c3090). Each "
               "routine must start with mflr r12.",
               "Kernel");
 DEFINE_string(b360_xam_lle_later, "",
@@ -1393,7 +1394,9 @@ void XamLleHookModule(cpu::XexModule* module) {
   const uint32_t size = module->image_size();
   const std::string app = AppName(module->name());
   const bool is_xam = base == 0x815F0000u && app == "xam";
-  if ((base < 0x90000000u || base >= 0x92000000u || !size) && !is_xam) {
+  // System apps at 0x90000000-0x91FFFFFF, the dashboard's dash.xex at
+  // 0x92000000 (app "dash").
+  if ((base < 0x90000000u || base >= 0x94000000u || !size) && !is_xam) {
     return;
   }
   std::vector<uint32_t> wanted;

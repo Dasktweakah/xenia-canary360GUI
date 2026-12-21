@@ -9,8 +9,11 @@
 #include "xenia/kernel/xam/b360_disc_tray.h"
 
 #include <algorithm>
+#include <cctype>
 #include <cstring>
 #include <filesystem>
+#include <fstream>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <vector>
@@ -341,6 +344,45 @@ bool DiscLaunchTarget(std::string_view launch_path, std::string* host_path,
     *path_inside = inside;
   }
   return true;
+}
+
+bool DiscTrayPicture(std::string_view path, std::filesystem::path* file,
+                     std::vector<uint8_t>* body) {
+  // /global/<title ID>/<locale>/discintray.jpg
+  const auto parts = xe::utf8::split(path, "/", true);
+  if (parts.size() != 4 || !xe::utf8::equal_case(parts[0], "global") ||
+      parts[1].size() != 8 ||
+      !xe::utf8::equal_case(parts[3], "discintray.jpg")) {
+    return false;
+  }
+  uint32_t title_id = 0;
+  for (char c : parts[1]) {
+    const int v = std::isxdigit(static_cast<unsigned char>(c))
+                      ? (std::isdigit(static_cast<unsigned char>(c))
+                             ? c - '0'
+                             : (std::tolower(c) - 'a' + 10))
+                      : -1;
+    if (v < 0) {
+      return false;
+    }
+    title_id = (title_id << 4) | uint32_t(v);
+  }
+  // (A b360_disc_art folder is the disc's own; others go by title ID.)
+  const auto folder = !cvars::b360_disc_art.empty() && title_id != DiscTitleId()
+                          ? xe::filesystem::GetExecutableFolder() / "b360" /
+                                "Disc art" / fmt::format("{:08X}", title_id)
+                          : ArtFolder(title_id);
+  std::error_code ec;
+  for (const char* name : {"discintray.jpg", "nxeslot.jpg"}) {
+    if (std::filesystem::is_regular_file(folder / name, ec)) {
+      *file = folder / name;
+      std::ifstream in(*file, std::ios::binary);
+      body->assign(std::istreambuf_iterator<char>(in),
+                   std::istreambuf_iterator<char>());
+      return !body->empty();
+    }
+  }
+  return false;
 }
 
 uint32_t OpenContentFile(std::string_view root_name, std::string_view path) {

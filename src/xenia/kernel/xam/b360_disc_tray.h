@@ -13,8 +13,10 @@
 #define XENIA_KERNEL_XAM_B360_DISC_TRAY_H_
 
 #include <cstdint>
+#include <filesystem>
 #include <string>
 #include <string_view>
+#include <vector>
 
 #include "xenia/xbox.h"
 
@@ -42,6 +44,14 @@ uint32_t DiscTitleId();
 // False if the pretend disc isn't in the tray or launch_path isn't on it.
 bool DiscLaunchTarget(std::string_view launch_path, std::string* host_path,
                       std::string* path_inside);
+
+// Xbox LIVE's picture of a game for the dashboards' "Play Game" tile, asked
+// for as /global/<title ID>/<locale>/discintray.jpg (NXE, Kinect: en-US;
+// Metro: zz-zz): discintray.jpg, else nxeslot.jpg, from that title's Disc
+// art folder (b360_disc_art, or "b360\Disc art\<Title ID>" beside
+// xenia_canary.exe). False if the path isn't one or there's no picture.
+bool DiscTrayPicture(std::string_view path, std::filesystem::path* file,
+                     std::vector<uint8_t>* body);
 
 // XamContentOpenFileInternal: opens the package (or folder) at guest path as
 // root_name ("NXEART" -> NXEART:\). Returns a Win32 error.

@@ -111,6 +111,15 @@ DECLARE_XAM_EXPORT1(XMsgStartIORequest, kNone, kImplemented);
 
 dword_result_t XMsgCancelIORequest_entry(
     pointer_t<XAM_OVERLAPPED> overlapped_ptr, dword_t wait) {
+  if (!overlapped_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+  // A request Xenia runs later (on its deferred queue) is really cancelled:
+  // it won't run and write into buffers the title frees after this call.
+  if (kernel_state()->CancelOverlappedDeferred(overlapped_ptr.guest_address(),
+                                               wait != 0)) {
+    return X_ERROR_SUCCESS;
+  }
   X_HANDLE event_handle = XOverlappedGetEvent(overlapped_ptr);
   if (event_handle && wait) {
     auto ev =

@@ -9,6 +9,7 @@
 
 #include "xenia/kernel/xboxkrnl/xboxkrnl_modules.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/utf8.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
@@ -89,9 +90,16 @@ dword_result_t XexGetModuleHandle_entry(lpstring_t module_name,
 }
 DECLARE_XBOXKRNL_EXPORT1(XexGetModuleHandle, kModules, kImplemented);
 
+// Whether the call returns into the title's own module (not xam's).
+static bool CalledFromTitle(const ppc_context_t& ctx) {
+  auto caller =
+      kernel_state()->GetUserModuleByAddress(static_cast<uint32_t>(ctx->lr));
+  return caller && caller.get() == kernel_state()->GetExecutableModule().get();
+}
+
 dword_result_t XexGetModuleSection_entry(lpvoid_t hmodule, lpstring_t name,
-                                         lpdword_t data_ptr,
-                                         lpdword_t size_ptr) {
+                                         lpdword_t data_ptr, lpdword_t size_ptr,
+                                         const ppc_context_t& ctx) {
   X_STATUS result = X_STATUS_SUCCESS;
 
   auto module = XModule::GetFromHModule(kernel_state(), hmodule);
@@ -111,6 +119,13 @@ dword_result_t XexGetModuleSection_entry(lpvoid_t hmodule, lpstring_t name,
       if (module.get() == kernel_state()->GetExecutableModule().get()) {
         section_data = xam::b360::PatchDashSection(name.value(), section_data,
                                                    &section_size);
+      } else if (kernel_state()->title_id() == kDashboardID &&
+                 (xe::utf8::equal_case(module->name(), "xam") ||
+                  xe::utf8::equal_case(module->name(), "xam.xex")) &&
+                 CalledFromTitle(ctx)) {
+        // Only the dashboard's own asks: xam reads its own sections too.
+        section_data = xam::b360::PatchXamSection(name.value(), section_data,
+                                                  &section_size);
       }
       *data_ptr = section_data;
       *size_ptr = section_size;

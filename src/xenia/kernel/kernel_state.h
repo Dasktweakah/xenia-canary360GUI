@@ -14,6 +14,7 @@
 #include <condition_variable>
 #include <functional>
 #include <list>
+#include <unordered_map>
 #include <vector>
 
 #include "xenia/base/bit_map.h"
@@ -327,6 +328,13 @@ class KernelState {
       uint32_t overlapped_ptr, std::function<void()> pre_callback = nullptr,
       std::function<void()> post_callback = nullptr);
 
+  // Basically360: XMsgCancelIORequest for a request that is still waiting in
+  // the deferred queue. It is dropped (it never runs, so it never writes into
+  // its buffers) and its overlapped completes now with ERROR_CANCELLED. With
+  // wait, a request that has already started is waited for. Returns false
+  // when no deferred request uses that overlapped.
+  bool CancelOverlappedDeferred(uint32_t overlapped_ptr, bool wait);
+
   bool Save(ByteStream* stream);
   bool Restore(ByteStream* stream);
 
@@ -411,6 +419,15 @@ class KernelState {
   util::NativeList dpc_list_;
   std::condition_variable_any dispatch_cond_;
   std::list<std::function<void()>> dispatch_queue_;
+  // Deferred overlapped requests not yet finished, by request number (guarded
+  // by the global critical region).
+  struct DeferredOverlapped {
+    uint32_t overlapped_ptr;
+    bool running;
+    bool cancelled;
+  };
+  std::unordered_map<uint64_t, DeferredOverlapped> deferred_overlapped_;
+  uint64_t next_deferred_overlapped_ = 0;
 
   uint32_t ke_timestamp_bundle_ptr_ = 0;
   std::unique_ptr<xe::threading::HighResolutionTimer> timestamp_timer_;

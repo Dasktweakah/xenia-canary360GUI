@@ -1137,6 +1137,35 @@ void XeCryptAesCbc_entry(pointer_t<XECRYPT_AES_STATE> state_ptr,
 }
 DECLARE_XBOXKRNL_EXPORT1(XeCryptAesCbc, kNone, kImplemented);
 
+// The newer AES calls (Metro 17502's own default.xex reader uses them,
+// 0x922676A4/0x92266F34): (key, key length, schedule) and
+// (schedule, input, size, output, chaining value). The schedule's layout is
+// the kernel's own, so the XECRYPT_AES_STATE above is used (0x160 bytes; the
+// dash keeps 0x1D8 for it). Only 128-bit keys, like the rest of this file.
+void XeCryptAesCreateKeySchedule_entry(lpvoid_t key, dword_t key_size,
+                                       pointer_t<XECRYPT_AES_STATE> state_ptr) {
+  if (key_size != 16) {
+    XELOGW("XeCryptAesCreateKeySchedule: {}-byte key (only 16 supported)",
+           uint32_t(key_size));
+  }
+  XeCryptAesKey_entry(state_ptr, key);
+}
+DECLARE_XBOXKRNL_EXPORT1(XeCryptAesCreateKeySchedule, kNone, kImplemented);
+
+void XeCryptAesCbcEncrypt_entry(pointer_t<XECRYPT_AES_STATE> state_ptr,
+                                lpvoid_t inp_ptr, dword_t inp_size,
+                                lpvoid_t out_ptr, lpvoid_t feed_ptr) {
+  XeCryptAesCbc_entry(state_ptr, inp_ptr, inp_size, out_ptr, feed_ptr, 1);
+}
+DECLARE_XBOXKRNL_EXPORT1(XeCryptAesCbcEncrypt, kNone, kImplemented);
+
+void XeCryptAesCbcDecrypt_entry(pointer_t<XECRYPT_AES_STATE> state_ptr,
+                                lpvoid_t inp_ptr, dword_t inp_size,
+                                lpvoid_t out_ptr, lpvoid_t feed_ptr) {
+  XeCryptAesCbc_entry(state_ptr, inp_ptr, inp_size, out_ptr, feed_ptr, 0);
+}
+DECLARE_XBOXKRNL_EXPORT1(XeCryptAesCbcDecrypt, kNone, kImplemented);
+
 // Basically360: the 360's dashboards read a game disc's default.xex
 // themselves (for its title name and picture): they hand the kernel a copy
 // of the xex's security info from its RSA signature on (0x174 bytes,

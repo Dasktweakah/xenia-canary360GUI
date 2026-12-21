@@ -16,6 +16,7 @@
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_disc_tray.h"
 #include "xenia/kernel/xam/b360_relaunch.h"
 #include "xenia/kernel/xam/xam_content_device.h"
 #include "xenia/kernel/xam/xam_module.h"
@@ -527,6 +528,35 @@ dword_result_t XamContentOpenFile_entry(
 }
 DECLARE_XAM_EXPORT1(XamContentOpenFile, kContent, kStub);
 
+// Basically360: opens a content package by its path as a root - the 360's
+// dashboards open a game disc's dashboard art (\Device\CdRom0\NXEArt) as
+// NXEART: this way (dash.xex 9199 0x921FF26C: user 0, "NXEART", the path,
+// flags 0x40, then zeros) and close it with XamContentClose.
+dword_result_t XamContentOpenFileInternal_entry(
+    dword_t user_index, lpstring_t root_name, lpstring_t path, dword_t flags,
+    lpdword_t disposition_ptr, lpdword_t license_mask_ptr,
+    pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  if (!root_name || !path) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+  const uint32_t result =
+      b360::OpenContentFile(root_name.value(), path.value());
+  if (result == X_ERROR_SUCCESS) {
+    if (disposition_ptr) {
+      *disposition_ptr = 1;  // opened
+    }
+    if (license_mask_ptr) {
+      *license_mask_ptr = 0xFFFFFFFF;
+    }
+  }
+  if (overlapped_ptr) {
+    kernel_state()->CompleteOverlappedImmediate(overlapped_ptr, result);
+    return X_ERROR_IO_PENDING;
+  }
+  return result;
+}
+DECLARE_XAM_EXPORT1(XamContentOpenFileInternal, kContent, kSketchy);
+
 dword_result_t XamContentFlush_entry(lpstring_t root_name,
                                      pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
   X_RESULT result = X_ERROR_SUCCESS;
@@ -552,8 +582,11 @@ DECLARE_XAM_EXPORT1(XamContentFlush, kContent, kStub);
 dword_result_t XamContentClose_entry(lpstring_t root_name,
                                      pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
   // Closes a previously opened root from XamContentCreate*.
+  // (Basically360: or XamContentOpenFileInternal.)
   auto result =
-      kernel_state()->content_manager()->CloseContent(root_name.value());
+      b360::CloseContentFile(root_name.value())
+          ? X_ERROR_SUCCESS
+          : kernel_state()->content_manager()->CloseContent(root_name.value());
 
   if (overlapped_ptr) {
     kernel_state()->CompleteOverlappedImmediateEx(
@@ -839,13 +872,19 @@ dword_result_t XamLoaderGetDvdTrayState_entry() {
 }
 DECLARE_XAM_EXPORT1(XamLoaderGetDvdTrayState, kNone, kImplemented);
 
+// (xam 17559: the third is the HD DVD drive's media type, 0 = none.)
 void XamLoaderGetMediaInfoEx_entry(lpdword_t media_type, lpdword_t title_id,
                                    lpdword_t unk3) {
+  // Basically360: the game in the disc tray (--b360_disc): what the
+  // dashboards' "Play Game" tile shows - nothing while the tray is open.
+  const bool disc = b360::DiscMounted();
+  const bool in_tray = disc && b360::DiscInTray();
   if (media_type) {
-    *media_type = X_DVD_DISC_STATE::XBOX_360_GAME_DISC;
+    *media_type = !disc || in_tray ? X_DVD_DISC_STATE::XBOX_360_GAME_DISC
+                                   : X_DVD_DISC_STATE::NO_DISC;
   }
   if (title_id) {
-    *title_id = 0;
+    *title_id = in_tray ? b360::DiscTitleId() : 0;
   }
   if (unk3) {
     *unk3 = 0;

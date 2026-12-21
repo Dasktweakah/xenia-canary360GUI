@@ -6,6 +6,7 @@
  */
 
 #include "xenia/kernel/xam/b360_live_web.h"
+#include "xenia/kernel/xam/b360_disc_tray.h"
 #include "xenia/kernel/xam/b360_startup_hold.h"
 
 #include <algorithm>
@@ -1003,6 +1004,11 @@ void Serve(Handle& r) {
   } else if (!bad && DashHomepageFile(file.filename().string(), &r.body)) {
     r.status = 200;
     r.content_type = ContentType(file);
+  } else if (!bad && b360::DiscTrayPicture(path, &file, &r.body)) {
+    // The "Play Game" tile's picture for the game in the disc tray, from its
+    // Disc art folder (b360_disc_art).
+    r.status = 200;
+    r.content_type = "image/jpeg";
   } else {
     r.status = 404;
     r.content_type = "text/plain";

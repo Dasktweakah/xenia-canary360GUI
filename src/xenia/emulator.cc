@@ -43,6 +43,7 @@
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/xam/achievement_manager.h"
+#include "xenia/kernel/xam/b360_disc_tray.h"
 #include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xam/xam_module.h"
@@ -639,6 +640,8 @@ X_STATUS Emulator::LaunchXexFile(const std::filesystem::path& path) {
              xe::path_to_utf8(cvars::b360_dash_support_dir));
     }
   }
+  // Basically360: a game in the disc tray for the dashboard (--b360_disc).
+  kernel::xam::b360::PutDiscInTray();
   X_STATUS result = CompleteLaunch(path, fs_path);
 
   if (XFAILED(result)) {

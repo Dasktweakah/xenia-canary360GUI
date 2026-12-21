@@ -14,19 +14,26 @@
 #include <cstring>
 
 #include <random>
+#include <span>
+#include <vector>
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
+#include "xenia/base/string.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/lan_live.h"
 #include "xenia/kernel/xam/stats_store.h"
 #include "xenia/kernel/xam/xam_state.h"
+#include "xenia/kernel/xam/xdbf/spa_info.h"
 
 DECLARE_bool(xnet_online);
 
 namespace xe {
 namespace kernel {
 namespace xam {
+
+XLanguage xeGetLanguage(bool extended_languages_support);
+
 namespace apps {
 /*
  * Most of the structs below were found in the Source SDK, provided as stubs.
@@ -634,6 +641,67 @@ X_HRESULT XgiApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       // Does not get sent a buffer
       XELOGD("XInvalidateGamerTileCache, unimplemented");
       return X_E_FAIL;
+    }
+    case 0x000B003C: {
+      // Basically360: a title's name and picture from its SPA (XDBF) data -
+      // the 360's dashboards ask with a game disc's default.xex resource
+      // ("Get Title Info", dash.xex 9199 0x921FF3C4): {data, size, name
+      // length in characters, name (UTF-16), &picture size (in: room, out:
+      // size), picture (PNG)}.
+      if (buffer_length < 0x18) {
+        return X_E_INVALIDARG;
+      }
+      const uint32_t data_ptr = xe::load_and_swap<uint32_t>(buffer + 0x00);
+      const uint32_t data_size = xe::load_and_swap<uint32_t>(buffer + 0x04);
+      const uint32_t name_chars = xe::load_and_swap<uint32_t>(buffer + 0x08);
+      const uint32_t name_ptr = xe::load_and_swap<uint32_t>(buffer + 0x0C);
+      const uint32_t image_size_ptr =
+          xe::load_and_swap<uint32_t>(buffer + 0x10);
+      const uint32_t image_ptr = xe::load_and_swap<uint32_t>(buffer + 0x14);
+      if (!data_ptr || data_size < 0x18) {
+        return X_E_INVALIDARG;
+      }
+      std::vector<uint8_t> data(
+          memory_->TranslateVirtual<uint8_t*>(data_ptr),
+          memory_->TranslateVirtual<uint8_t*>(data_ptr) + data_size);
+      if (std::memcmp(data.data(), "XDBF", 4)) {
+        XELOGW("XGI 0xB003C: no title data at {:08X} ({} bytes)", data_ptr,
+               data_size);
+        return X_E_FAIL;
+      }
+      SpaInfo spa(std::span<uint8_t>(data.data(), data.size()));
+      spa.Load();
+      if (!spa.title_id() && spa.title_icon().empty()) {
+        XELOGW("XGI 0xB003C: no title data at {:08X} ({} bytes)", data_ptr,
+               data_size);
+        return X_E_FAIL;
+      }
+      const std::string name =
+          spa.title_name(spa.GetExistingLanguage(xeGetLanguage(true)));
+      if (name_ptr && name_chars) {
+        const std::u16string wide = xe::to_utf16(name);
+        auto* out = memory_->TranslateVirtual<xe::be<uint16_t>*>(name_ptr);
+        const size_t n = std::min<size_t>(wide.size(), name_chars - 1);
+        for (size_t i = 0; i < n; ++i) {
+          out[i] = static_cast<uint16_t>(wide[i]);
+        }
+        out[n] = 0;
+      }
+      const auto icon = spa.title_icon();
+      if (image_size_ptr) {
+        auto* size =
+            memory_->TranslateVirtual<xe::be<uint32_t>*>(image_size_ptr);
+        if (image_ptr && !icon.empty() && icon.size() <= *size) {
+          std::memcpy(memory_->TranslateVirtual(image_ptr), icon.data(),
+                      icon.size());
+          *size = static_cast<uint32_t>(icon.size());
+        } else {
+          *size = 0;
+        }
+      }
+      XELOGI("XGI 0xB003C: title {:08X} \"{}\", picture {} bytes",
+             spa.title_id(), name, icon.size());
+      return X_E_SUCCESS;
     }
     case 0x000B003D: {
       // Used in 5451082A, 5553081E

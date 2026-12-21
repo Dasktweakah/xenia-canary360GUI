@@ -23,6 +23,7 @@
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_bridge.h"
+#include "xenia/kernel/xam/b360_disc_tray.h"
 #include "xenia/kernel/xam/b360_live_web.h"
 #include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xam/b360_relaunch.h"
@@ -706,6 +707,16 @@ void XamLoaderLaunchTitle_entry(lpstring_t raw_name_ptr, dword_t flags) {
   // Translate the launch path to a full path.
   if (raw_name_ptr && !raw_name_ptr.value().empty()) {
     loader_data.launch_path = xe::path_to_utf8(raw_name_ptr.value());
+    // Basically360: the dashboard's "Play Game" - the game in the disc tray
+    // (--b360_disc) starts from its package, image or folder.
+    std::string disc_host, disc_inside;
+    if (b360::DiscLaunchTarget(loader_data.launch_path, &disc_host,
+                               &disc_inside)) {
+      loader_data.host_path = disc_host;
+      loader_data.launch_path = disc_inside;
+      XELOGI("Basically360: starting the disc in the tray: {} ({})", disc_host,
+             disc_inside);
+    }
     xam->SaveLoaderData();
     // Basically360: the resident 360 dashboard starting a title - beside it.
     if (cvars::b360_dash_resident &&

@@ -695,7 +695,7 @@ DECLARE_XAM_EXPORT1(XamLoaderGetLaunchData, kNone, kSketchy);
   std::quick_exit(0);
 }
 
-void XamLoaderLaunchTitle_entry(lpstring_t raw_name_ptr, dword_t flags) {
+static void LaunchTitlePath(const std::string& raw_path, uint32_t flags) {
   auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
 
   auto& loader_data = xam->loader_data();
@@ -705,8 +705,8 @@ void XamLoaderLaunchTitle_entry(lpstring_t raw_name_ptr, dword_t flags) {
   std::string message;
 
   // Translate the launch path to a full path.
-  if (raw_name_ptr && !raw_name_ptr.value().empty()) {
-    loader_data.launch_path = xe::path_to_utf8(raw_name_ptr.value());
+  if (!raw_path.empty()) {
+    loader_data.launch_path = raw_path;
     // Basically360: the dashboard's "Play Game" - the game in the disc tray
     // (--b360_disc) starts from its package, image or folder.
     std::string disc_host, disc_inside;
@@ -762,6 +762,11 @@ void XamLoaderLaunchTitle_entry(lpstring_t raw_name_ptr, dword_t flags) {
   // This function does not return.
   kernel_state()->TerminateTitle();
 }
+
+void XamLoaderLaunchTitle_entry(lpstring_t raw_name_ptr, dword_t flags) {
+  LaunchTitlePath(raw_name_ptr ? xe::path_to_utf8(raw_name_ptr.value()) : "",
+                  flags);
+}
 DECLARE_XAM_EXPORT1(XamLoaderLaunchTitle, kNone, kSketchy);
 
 // Basically360: XamLoaderLaunchTitleEx (xam 0x816A0D70: path, mount root,
@@ -773,6 +778,16 @@ void XamLoaderLaunchTitleEx_entry(lpstring_t path, lpstring_t mount_root,
                                   lpstring_t command_line, dword_t flags) {
   if (path && !path.value().empty()) {
     XamLoaderLaunchTitle_entry(path, flags);
+    return;
+  }
+  // Basically360: the dashboard's "Play <game>" tile launches with no path
+  // and flag 2 (NXE 9199 0x921F690C: flags 0x4012; its hub pages relaunch the
+  // dashboard with 0x10 after setting launch data): the game in the disc tray.
+  if ((flags & 2) && kernel_state()->title_id() == kDashboardID &&
+      b360::DiscInTray()) {
+    XELOGI("XamLoaderLaunchTitleEx: the disc in the tray (flags {:08X})",
+           uint32_t(flags));
+    LaunchTitlePath("\\Device\\Cdrom0\\default.xex", flags);
     return;
   }
   auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");

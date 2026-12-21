@@ -155,6 +155,19 @@ Entry* VirtualFileSystem::ResolvePath(const std::string_view path) {
   auto it = std::ranges::find_if(std::as_const(devices_), [&](const auto& d) {
     return xe::utf8::starts_with(normalized_path, d->mount_path());
   });
+  if (it == devices_.cend() && !normalized_path.empty() &&
+      normalized_path.back() != '\\') {
+    // A device's own root named without its trailing separator (such as
+    // \Device\Cdrom0 linked to a package device): the parent folder of
+    // \Device\Cdrom0\default.xex.
+    normalized_path += '\\';
+    it = std::ranges::find_if(std::as_const(devices_), [&](const auto& d) {
+      return d->mount_path() == normalized_path;
+    });
+    if (it == devices_.cend()) {
+      normalized_path.pop_back();
+    }
+  }
   if (it == devices_.cend()) {
     // Supress logging the error for ShaderDumpxe:\CompareBackEnds as this is
     // not an actual problem nor something we care about.

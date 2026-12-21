@@ -213,6 +213,50 @@ uint32_t DashBuild() {
   return info->version().build;
 }
 
+namespace {
+// A package file (XUIZ) copied into guest memory, once per key: {address,
+// size}, or {0, 0} when none of paths is a package. Call with mutex_ held.
+std::pair<uint32_t, uint32_t> PackageCopy(
+    const std::string& key, const std::vector<std::filesystem::path>& paths,
+    uint32_t build, const std::string& name) {
+  auto it = sections_.find(key);
+  if (it != sections_.end()) {
+    return it->second;
+  }
+  std::pair<uint32_t, uint32_t> copy = {0, 0};
+  for (const auto& path : paths) {
+    std::error_code error;
+    if (!std::filesystem::is_regular_file(path, error)) {
+      continue;
+    }
+    std::ifstream file(path, std::ios::binary);
+    std::vector<char> data((std::istreambuf_iterator<char>(file)),
+                           std::istreambuf_iterator<char>());
+    // A package (XUIZ) at all? (A wrong file would only break the screens.)
+    if (data.size() <= 0x16 || std::memcmp(data.data(), "XUIZ", 4) != 0) {
+      XELOGW("Basically360: {} isn't a dashboard package (XUIZ) - not used",
+             xe::path_to_utf8(path));
+      continue;
+    }
+    auto* memory = kernel_state()->memory();
+    const uint32_t guest =
+        memory->SystemHeapAlloc(static_cast<uint32_t>(data.size()), 0x1000);
+    if (!guest) {
+      break;
+    }
+    std::memcpy(memory->TranslateVirtual(guest), data.data(), data.size());
+    copy = {guest, static_cast<uint32_t>(data.size())};
+    XELOGI(
+        "Basically360: dashboard {}'s package {} from {} ({} bytes, copy at "
+        "{:08X})",
+        build, name, xe::path_to_utf8(path), data.size(), guest);
+    break;
+  }
+  sections_.emplace(key, copy);
+  return copy;
+}
+}  // namespace
+
 uint32_t PatchDashSection(const std::string& name, uint32_t address,
                           uint32_t* size) {
   const uint32_t build = DashBuild();
@@ -221,41 +265,35 @@ uint32_t PatchDashSection(const std::string& name, uint32_t address,
   }
   const std::string key = Lower(name);
   std::lock_guard<std::mutex> lock(mutex_);
-  auto it = sections_.find(key);
-  if (it == sections_.end()) {
-    std::pair<uint32_t, uint32_t> copy = {0, 0};
-    const auto path = PatchesFolder() / std::to_string(build) / (key + ".xzp");
-    std::error_code error;
-    if (std::filesystem::is_regular_file(path, error)) {
-      std::ifstream file(path, std::ios::binary);
-      std::vector<char> data((std::istreambuf_iterator<char>(file)),
-                             std::istreambuf_iterator<char>());
-      // A package (XUIZ) at all? (A wrong file would only break the screens.)
-      if (data.size() > 0x16 && std::memcmp(data.data(), "XUIZ", 4) == 0) {
-        auto* memory = kernel_state()->memory();
-        const uint32_t guest =
-            memory->SystemHeapAlloc(static_cast<uint32_t>(data.size()), 0x1000);
-        if (guest) {
-          std::memcpy(memory->TranslateVirtual(guest), data.data(),
-                      data.size());
-          copy = {guest, static_cast<uint32_t>(data.size())};
-          XELOGI(
-              "Basically360: dashboard {}'s package {} from {} ({} bytes, "
-              "copy at {:08X})",
-              build, name, xe::path_to_utf8(path), data.size(), guest);
-        }
-      } else {
-        XELOGW("Basically360: {} isn't a dashboard package (XUIZ) - not used",
-               xe::path_to_utf8(path));
-      }
-    }
-    it = sections_.emplace(key, copy).first;
-  }
-  if (!it->second.first) {
+  const auto copy = PackageCopy(
+      key, {PatchesFolder() / std::to_string(build) / (key + ".xzp")}, build,
+      name);
+  if (!copy.first) {
     return address;
   }
-  *size = it->second.second;
-  return it->second.first;
+  *size = copy.second;
+  return copy.first;
+}
+
+uint32_t PatchXamSection(const std::string& name, uint32_t address,
+                         uint32_t* size) {
+  const uint32_t build = DashBuild();
+  if (!build || name.empty()) {
+    return address;
+  }
+  const std::string key = Lower(name);
+  std::vector<std::filesystem::path> paths = {
+      PatchesFolder() / std::to_string(build) / "xam" / (key + ".xzp")};
+  if (build < kFirstDashWithOwnGamercard) {
+    paths.push_back(PatchesFolder() / "xam before 6683" / (key + ".xzp"));
+  }
+  std::lock_guard<std::mutex> lock(mutex_);
+  const auto copy = PackageCopy("xam:" + key, paths, build, "xam:" + name);
+  if (!copy.first) {
+    return address;
+  }
+  *size = copy.second;
+  return copy.first;
 }
 
 // Starts Xenia again on target (a dash.xex) with options added to this one's

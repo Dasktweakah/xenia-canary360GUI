@@ -453,8 +453,14 @@ dword_result_t NtRemoveIoCompletion_entry(
     status = X_STATUS_INVALID_HANDLE;
   }
 
+  // The timeout is a signed 64-bit count of 100 ns ticks (negative =
+  // relative). Keep all 64 bits: truncating it to 32 bits turned a relative
+  // timeout such as -500000 (50 ms) into 0xFFF85EE0, which the wait read as
+  // about 49 days, so a thread pool that wakes up on a timeout to run its
+  // timers (the 360 dashboards' video player uses one to keep its audio
+  // buffers filled) never woke up again.
   uint64_t timeout_ticks =
-      timeout ? static_cast<uint32_t>(*timeout)
+      timeout ? static_cast<uint64_t>(static_cast<int64_t>(*timeout))
               : static_cast<uint64_t>(std::numeric_limits<int64_t>::min());
   XIOCompletion::IONotification notification;
   if (port->WaitForNotification(timeout_ticks, &notification)) {

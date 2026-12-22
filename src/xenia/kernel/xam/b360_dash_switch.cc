@@ -919,6 +919,41 @@ void AcceptUnsignedEpixPages(UserModule* module, uint32_t build) {
         build, at);
   }
 }
+// Kinect beta 12209's home page (XM_INIT at 0x921C3090) gives up when its
+// AvatarWaveIndicatorScene can't be made (0x921C23E8, its call at
+// 0x921C328C): that scene's init loads controlpack's Wavatar.AvatarAnimation,
+// which fails while avatars are off (XamAvatarInitialize fails), so the hub
+// is torn down and the dash sits on the loading spinner. 12275 and every
+// later build ignore that result; make 12209 do the same (the blt after the
+// call becomes a nop - r31 is set again by the next call).
+void IgnoreWaveIndicatorFailure(UserModule* module, uint32_t build) {
+  if (build != 12209) {
+    return;
+  }
+  auto* memory = kernel_state()->memory();
+  auto word = [&](uint32_t address) {
+    return xe::load_and_swap<uint32_t>(memory->TranslateVirtual(address));
+  };
+  constexpr uint32_t kCall = 0x921C328C;
+  if (word(kCall - 4) != 0x7FA3EB78u ||  // mr r3, r29
+      word(kCall) != 0x4BFFF15Du ||      // bl 0x921C23E8
+      word(kCall + 4) != 0x7C7F1B79u ||  // or. r31, r3, r3
+      word(kCall + 8) != 0x4180006Cu) {  // blt 0x921C3300
+    return;
+  }
+  const uint32_t branch = kCall + 8;
+  if (auto heap = memory->LookupHeap(branch)) {
+    const uint32_t page = heap->page_size();
+    heap->Protect(branch & ~(page - 1), page,
+                  kMemoryProtectRead | kMemoryProtectWrite);
+  }
+  xe::store_and_swap<uint32_t>(memory->TranslateVirtual(branch),
+                               0x60000000u);  // nop
+  XELOGI(
+      "Basically360: dashboard 12209: home page no longer needs the avatar "
+      "wave indicator (check at {:08X})",
+      branch);
+}
 }  // namespace
 
 void PatchDashCode(UserModule* module) {
@@ -934,6 +969,7 @@ void PatchDashCode(UserModule* module) {
   GuardGamercardScene(module, build);
   RepairMissingThisThunks(module, build);
   AcceptUnsignedEpixPages(module, build);
+  IgnoreWaveIndicatorFailure(module, build);
   // Only with the patched package (the one with the Dashboard row) in place.
   std::error_code error;
   if (!std::filesystem::is_regular_file(

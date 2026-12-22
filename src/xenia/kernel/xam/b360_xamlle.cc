@@ -134,9 +134,10 @@ DEFINE_string(b360_xam_lle_patches, "",
               "Kernel");
 DEFINE_string(b360_xam_lle_hooks, "",
               "Basically360 (diagnostics): routines in the console's system "
-              "apps logged each time they're entered, with their first "
-              "arguments and caller - \"app@address\" items (hex, "
-              "comma-separated, e.g. signin@901183e0,hud@913f0000). Each "
+              "apps (and the dashboard: \"dash\") logged each time they're "
+              "entered, with their first arguments and caller - "
+              "\"app@address\" items (hex, comma-separated, e.g. "
+              "signin@901183e0,hud@913f0000,dash@921c3090). Each "
               "routine must start with mflr r12.",
               "Kernel");
 DEFINE_string(b360_xam_lle_later, "",
@@ -1393,7 +1394,9 @@ void XamLleHookModule(cpu::XexModule* module) {
   const uint32_t size = module->image_size();
   const std::string app = AppName(module->name());
   const bool is_xam = base == 0x815F0000u && app == "xam";
-  if ((base < 0x90000000u || base >= 0x92000000u || !size) && !is_xam) {
+  // System apps at 0x90000000-0x91FFFFFF, the dashboard's dash.xex at
+  // 0x92000000 (app "dash").
+  if ((base < 0x90000000u || base >= 0x94000000u || !size) && !is_xam) {
     return;
   }
   std::vector<uint32_t> wanted;
@@ -1436,6 +1439,51 @@ void XamLleHookModule(cpu::XexModule* module) {
     }
   }
   room = (room + 0x1F) & ~0xFu;
+  if (room_end <= room && !is_xam) {
+    // No padding after the import thunks (the dashboard's are followed by
+    // data): the zeros between the end of a code section (its PE header's
+    // virtual size) and the next section.
+    room = room_end = 0;
+    auto byte_at = [&](uint32_t a) {
+      return *memory->TranslateVirtual<uint8_t*>(a);
+    };
+    auto le32 = [&](uint32_t a) {
+      return uint32_t(byte_at(a)) | uint32_t(byte_at(a + 1)) << 8 |
+             uint32_t(byte_at(a + 2)) << 16 | uint32_t(byte_at(a + 3)) << 24;
+    };
+    auto le16 = [&](uint32_t a) {
+      return uint32_t(byte_at(a)) | uint32_t(byte_at(a + 1)) << 8;
+    };
+    const uint32_t pe = base + le32(base + 0x3C);
+    if (pe + 0x18 < base + size && le32(pe) == 0x00004550) {  // "PE\0\0"
+      const uint32_t count = le16(pe + 6);
+      const uint32_t table = pe + 0x18 + le16(pe + 0x14);
+      for (uint32_t i = 0; i < count && table + i * 40 + 40 <= base + size;
+           ++i) {
+        const uint32_t entry = table + i * 40;
+        const uint32_t va = le32(entry + 12), vsize = le32(entry + 8);
+        if (!(le32(entry + 36) & 0x20)) {  // IMAGE_SCN_CNT_CODE
+          continue;
+        }
+        const uint32_t start = (base + va + vsize + 0xF) & ~0xFu;
+        uint32_t end = base + size;
+        for (uint32_t j = 0; j < count; ++j) {
+          const uint32_t other = base + le32(table + j * 40 + 12);
+          if (other >= start && other < end) {
+            end = other;
+          }
+        }
+        uint32_t zeros = start;
+        while (zeros + 4 <= end && word(zeros) == 0) {
+          zeros += 4;
+        }
+        if (zeros - start > room_end - room) {
+          room = start;
+          room_end = zeros;
+        }
+      }
+    }
+  }
   if (is_xam) {
     // xam.xex's last code page's padding, above the trace stubs.
     room = 0x81A7C000u;

@@ -10,6 +10,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_dash_switch.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 #include "xenia/kernel/xconfig.h"
 #include "xenia/xbox.h"
@@ -31,6 +32,19 @@ X_STATUS xeExGetXConfigSetting(X_CONFIG_CATEGORY category,
       return X_STATUS_BUFFER_TOO_SMALL;
     }
     kernel_state()->xconfig()->ReadSetting(category, setting_id, buffer);
+    // Basically360: the Kinect betas 12209, 12275 and 12293 test retail flag
+    // 0x40000000 (their "Kinect set up" bit; no other dashboard reads it) and,
+    // with it clear and a Kinect sensor reported, start Kinect setup from the
+    // loading screen (XamSetDashContext(3), noobe.xzp) - which never comes up
+    // here, so they sit on the spinner. A console that's been set up has it.
+    if (category == XCONFIG_USER_CATEGORY &&
+        setting_id == XCONFIG_USER_RETAIL_FLAGS) {
+      const uint32_t build = xam::b360::DashBuild();
+      if (build >= 12209 && build <= 12293) {
+        auto flags = static_cast<xe::be<uint32_t>*>(buffer);
+        *flags = *flags | X_RETAIL_FLAGS::KinectBetaInitialized;
+      }
+    }
   }
 
   if (required_size) {

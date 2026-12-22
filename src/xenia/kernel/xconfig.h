@@ -467,6 +467,9 @@ enum X_RETAIL_FLAGS : uint32_t {
   IPTVDisabled = 0x02000000,
   // Kinect
   KinectInitialized = 0x20000000,
+  // Kinect betas 12209-12293 only: their own "Kinect set up" bit. With it
+  // clear they open Kinect setup (noobe.xzp) instead of the home page.
+  KinectBetaInitialized = 0x40000000,
   KinectDisabled = 0x80000000,
 
   // Other

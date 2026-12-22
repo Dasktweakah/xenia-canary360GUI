@@ -455,6 +455,24 @@ constexpr std::string_view kMediaDeviceName = "\\Device\\B360Media";
 // open our files from a file:// address (as it does "VideoContent:\\...").
 constexpr std::string_view kMediaDriveName = "B360Media:";
 
+// The media folder as a device. The Kinect dashboard shows "<video>.jpg" from
+// beside a video as its picture; its picture loader also takes PNG (with
+// transparency), so a missing "<name>.jpg" falls back to "<name>.png".
+class MediaFolderDevice : public vfs::HostPathDevice {
+ public:
+  using vfs::HostPathDevice::HostPathDevice;
+  vfs::Entry* ResolvePath(const std::string_view path) override {
+    vfs::Entry* entry = vfs::HostPathDevice::ResolvePath(path);
+    if (!entry && path.size() > 4 &&
+        xe::utf8::lower_ascii(path.substr(path.size() - 4)) == ".jpg") {
+      std::string png(path.substr(0, path.size() - 4));
+      png += ".png";
+      entry = vfs::HostPathDevice::ResolvePath(png);
+    }
+    return entry;
+  }
+};
+
 void WriteMediaName(uint8_t* at, const std::u16string& text) {
   // 40 characters with the terminator.
   const size_t n = std::min<size_t>(text.size(), 39);
@@ -483,8 +501,8 @@ void XmpApp::RefreshMediaLibrary() {
     fs->UnregisterDevice(kMediaDeviceName);
     media_device_registered_ = false;
   }
-  auto device = std::make_unique<vfs::HostPathDevice>(kMediaDeviceName,
-                                                      library.root(), true);
+  auto device = std::make_unique<MediaFolderDevice>(kMediaDeviceName,
+                                                    library.root(), true);
   if (device->Initialize() && fs->RegisterDevice(std::move(device))) {
     media_device_registered_ = true;
     if (!fs->IsSymbolicLinkRegistered(kMediaDriveName)) {

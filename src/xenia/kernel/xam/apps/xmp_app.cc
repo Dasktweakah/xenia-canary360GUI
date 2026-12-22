@@ -34,18 +34,19 @@
 #include "third_party/stb/stb_image_write.h"
 
 DEFINE_string(
-    b360_media_sources, "0:0xFFFF7BFF:5",
+    b360_media_sources, "0:0xFF7F7BFF:5",
     "Basically360: media sources XMPGetMediaSources reports to the dashboards' "
     "Video, Music and Picture Library, separated by commas. Each is "
     "type[:flags[:kind]] (numbers, 0x allowed) for the source record's words "
     "at 0x28, 0x2C and 0x30: type 0 hard drive, 1-3 portable device, 4 disc, "
     "6-7 computer; flags 0x400 camera, 0x8000 Zune (always cleared: the "
-    "dashboards then look for a Zune logo that isn't there and show no icon); "
+    "dashboards then look for a Zune logo that isn't there and show no icon), "
+    "0x4000 + 0x800000 media from a computer (cleared on types 0-5); "
     "kind 5 is a usable source. Default: the hard drive. Empty: no sources.",
     "Kernel");
 
 DEFINE_string(
-    b360_media_picture_source, "2:0xFFFF7BCF:5",
+    b360_media_picture_source, "2:0xFF7F7BCF:5",
     "Basically360: a source (type:flags:kind, as in b360_media_sources) the "
     "dashboards' Picture and Video Libraries show b360\\Media\\Pictures and "
     "b360\\Media\\Videos on, after b360_media_sources. Their Hard Drive rows "
@@ -1070,6 +1071,15 @@ bool XmpApp::WriteMediaSource(uint32_t index, uint32_t guest_address) {
   // shrdres.xzp, so the row and side panel had no icon at all. Older saved
   // configs still carry the old defaults with this bit, so clear it here.
   words[1] &= ~0x8000u;
+  // 0x4000 together with 0x800000 makes the Kinect dashboard treat a source as
+  // a computer's (dash 13604: 9228C288). For any other source it then has no
+  // thumbnail maker (9228EF80 fails), never checks the video, and marks every
+  // row "not playable" (a no-entry sign), even though the video plays. With
+  // the bit gone it opens the file and shows "<name>.jpg" beside the video as
+  // the row's picture, as on a console.
+  if (words[0] < 6) {
+    words[1] &= ~0x800000u;
+  }
   uint8_t* entry = memory_->TranslateVirtual<uint8_t*>(guest_address);
   std::memset(entry, 0, 0xB4);
   const std::string id = fmt::format("b360src{}", index);

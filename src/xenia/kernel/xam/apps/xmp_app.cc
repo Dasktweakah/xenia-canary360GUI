@@ -29,23 +29,25 @@
 #include "xenia/apu/audio_media_player.h"
 #include "xenia/apu/b360_media_library.h"
 #include "xenia/vfs/devices/host_path_device.h"
+#include "xenia/vfs/devices/host_path_entry.h"
 
 #include "third_party/stb/stb_image.h"
 #include "third_party/stb/stb_image_write.h"
 
 DEFINE_string(
-    b360_media_sources, "0:0xFFFF7BFF:5",
+    b360_media_sources, "0:0xFF7F7BFF:5",
     "Basically360: media sources XMPGetMediaSources reports to the dashboards' "
     "Video, Music and Picture Library, separated by commas. Each is "
     "type[:flags[:kind]] (numbers, 0x allowed) for the source record's words "
     "at 0x28, 0x2C and 0x30: type 0 hard drive, 1-3 portable device, 4 disc, "
     "6-7 computer; flags 0x400 camera, 0x8000 Zune (always cleared: the "
-    "dashboards then look for a Zune logo that isn't there and show no icon); "
+    "dashboards then look for a Zune logo that isn't there and show no icon), "
+    "0x4000 + 0x800000 media from a computer (cleared on types 0-5); "
     "kind 5 is a usable source. Default: the hard drive. Empty: no sources.",
     "Kernel");
 
 DEFINE_string(
-    b360_media_picture_source, "2:0xFFFF7BCF:5",
+    b360_media_picture_source, "2:0xFF7F7BCF:5",
     "Basically360: a source (type:flags:kind, as in b360_media_sources) the "
     "dashboards' Picture and Video Libraries show b360\\Media\\Pictures and "
     "b360\\Media\\Videos on, after b360_media_sources. Their Hard Drive rows "
@@ -454,6 +456,41 @@ constexpr std::string_view kMediaDeviceName = "\\Device\\B360Media";
 // open our files from a file:// address (as it does "VideoContent:\\...").
 constexpr std::string_view kMediaDriveName = "B360Media:";
 
+// The media folder as a device. The Kinect dashboard shows "<video>.jpg" from
+// beside a video as its picture (it looks the name up in the folder). Its
+// picture loader also takes PNG, transparency included, so a "<name>.png"
+// with no "<name>.jpg" beside it also answers to "<name>.jpg".
+class MediaFolderDevice : public vfs::HostPathDevice {
+ public:
+  using vfs::HostPathDevice::HostPathDevice;
+  bool Initialize() override {
+    if (!vfs::HostPathDevice::Initialize()) {
+      return false;
+    }
+    auto* videos = dynamic_cast<vfs::HostPathEntry*>(ResolvePath("Videos"));
+    if (!videos) {
+      return true;
+    }
+    std::vector<std::pair<std::string, std::filesystem::path>> aliases;
+    for (const auto& child : videos->children()) {
+      const std::string& name = child->name();
+      if (name.size() <= 4 ||
+          xe::utf8::lower_ascii(name.substr(name.size() - 4)) != ".png") {
+        continue;
+      }
+      std::string jpg = name.substr(0, name.size() - 4) + ".jpg";
+      if (!videos->GetChild(jpg)) {
+        aliases.emplace_back(
+            jpg, static_cast<vfs::HostPathEntry*>(child.get())->host_path());
+      }
+    }
+    for (const auto& [jpg, host_file] : aliases) {
+      videos->AddFileAlias(jpg, host_file);
+    }
+    return true;
+  }
+};
+
 void WriteMediaName(uint8_t* at, const std::u16string& text) {
   // 40 characters with the terminator.
   const size_t n = std::min<size_t>(text.size(), 39);
@@ -482,8 +519,8 @@ void XmpApp::RefreshMediaLibrary() {
     fs->UnregisterDevice(kMediaDeviceName);
     media_device_registered_ = false;
   }
-  auto device = std::make_unique<vfs::HostPathDevice>(kMediaDeviceName,
-                                                      library.root(), true);
+  auto device = std::make_unique<MediaFolderDevice>(kMediaDeviceName,
+                                                    library.root(), true);
   if (device->Initialize() && fs->RegisterDevice(std::move(device))) {
     media_device_registered_ = true;
     if (!fs->IsSymbolicLinkRegistered(kMediaDriveName)) {
@@ -1070,6 +1107,15 @@ bool XmpApp::WriteMediaSource(uint32_t index, uint32_t guest_address) {
   // shrdres.xzp, so the row and side panel had no icon at all. Older saved
   // configs still carry the old defaults with this bit, so clear it here.
   words[1] &= ~0x8000u;
+  // 0x4000 together with 0x800000 makes the Kinect dashboard treat a source as
+  // a computer's (dash 13604: 9228C288). For any other source it then has no
+  // thumbnail maker (9228EF80 fails), never checks the video, and marks every
+  // row "not playable" (a no-entry sign), even though the video plays. With
+  // the bit gone it opens the file and shows "<name>.jpg" beside the video as
+  // the row's picture, as on a console.
+  if (words[0] < 6) {
+    words[1] &= ~0x800000u;
+  }
   uint8_t* entry = memory_->TranslateVirtual<uint8_t*>(guest_address);
   std::memset(entry, 0, 0xB4);
   const std::string id = fmt::format("b360src{}", index);

@@ -328,7 +328,15 @@ X_STATUS VirtualFileSystem::OpenFile(Entry* root_entry,
           dynamic_cast<const xe::vfs::HostPathEntry*>(parent_entry);
 
       if (host_path) {
-        auto const file_path = host_path->host_path() / entry->name();
+        // Check the file the entry stands for. An alias entry (see
+        // HostPathEntry::AddFileAlias) has a name that differs from its host
+        // file, so folder / name would not exist and the alias would be
+        // dropped on its first open.
+        const auto* entry_host =
+            dynamic_cast<const xe::vfs::HostPathEntry*>(entry);
+        auto const file_path = entry_host
+                                   ? entry_host->host_path()
+                                   : host_path->host_path() / entry->name();
 
         if (!std::filesystem::exists(file_path)) {
           // Remove cached entry

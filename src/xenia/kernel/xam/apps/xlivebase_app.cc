@@ -18,6 +18,7 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/xam/b360_bridge.h"
 #include "xenia/kernel/xam/b360_live_web.h"
+#include "xenia/kernel/xam/b360_title_storage.h"
 #include "xenia/kernel/xam/lan_live.h"
 #include "xenia/kernel/xam/user_profile.h"
 #include "xenia/kernel/xam/xam_state.h"
@@ -456,6 +457,12 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
              buffer_length);
       return X_E_SUCCESS;
     }
+  }
+  // Basically360: the Blades dashboards' own Xbox LIVE client asks for title
+  // storage files (livepack.xex, mediasite.xzp) through packed calls.
+  if (auto result =
+          b360storage::HandleRequest(message, buffer_ptr, buffer_length)) {
+    return *result;
   }
   XELOGE(
       "Unimplemented XLIVEBASE message app={:08X}, msg={:08X}, arg1={:08X}, "

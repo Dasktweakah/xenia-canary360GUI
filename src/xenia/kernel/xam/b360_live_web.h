@@ -13,6 +13,7 @@
 #define XENIA_KERNEL_XAM_B360_LIVE_WEB_H_
 
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 
@@ -26,6 +27,10 @@ constexpr char kHost[] = "b360.live";
 
 // True if the pretend web host is on (b360_local_live).
 bool Enabled();
+
+// The folder the pretend host is served from (b360_live_web_root, or
+// "Xbox LIVE web" in the storage root).
+std::filesystem::path WebRoot();
 
 // A LiveHive value from <web root>\livehive.txt (lines of name=value), if
 // the file names it.

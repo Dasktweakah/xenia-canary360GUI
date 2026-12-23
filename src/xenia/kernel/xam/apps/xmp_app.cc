@@ -29,6 +29,7 @@
 #include "xenia/apu/audio_media_player.h"
 #include "xenia/apu/b360_media_library.h"
 #include "xenia/vfs/devices/host_path_device.h"
+#include "xenia/vfs/devices/host_path_entry.h"
 
 #include "third_party/stb/stb_image.h"
 #include "third_party/stb/stb_image_write.h"
@@ -456,20 +457,37 @@ constexpr std::string_view kMediaDeviceName = "\\Device\\B360Media";
 constexpr std::string_view kMediaDriveName = "B360Media:";
 
 // The media folder as a device. The Kinect dashboard shows "<video>.jpg" from
-// beside a video as its picture; its picture loader also takes PNG (with
-// transparency), so a missing "<name>.jpg" falls back to "<name>.png".
+// beside a video as its picture (it looks the name up in the folder). Its
+// picture loader also takes PNG, transparency included, so a "<name>.png"
+// with no "<name>.jpg" beside it also answers to "<name>.jpg".
 class MediaFolderDevice : public vfs::HostPathDevice {
  public:
   using vfs::HostPathDevice::HostPathDevice;
-  vfs::Entry* ResolvePath(const std::string_view path) override {
-    vfs::Entry* entry = vfs::HostPathDevice::ResolvePath(path);
-    if (!entry && path.size() > 4 &&
-        xe::utf8::lower_ascii(path.substr(path.size() - 4)) == ".jpg") {
-      std::string png(path.substr(0, path.size() - 4));
-      png += ".png";
-      entry = vfs::HostPathDevice::ResolvePath(png);
+  bool Initialize() override {
+    if (!vfs::HostPathDevice::Initialize()) {
+      return false;
     }
-    return entry;
+    auto* videos = dynamic_cast<vfs::HostPathEntry*>(ResolvePath("Videos"));
+    if (!videos) {
+      return true;
+    }
+    std::vector<std::pair<std::string, std::filesystem::path>> aliases;
+    for (const auto& child : videos->children()) {
+      const std::string& name = child->name();
+      if (name.size() <= 4 ||
+          xe::utf8::lower_ascii(name.substr(name.size() - 4)) != ".png") {
+        continue;
+      }
+      std::string jpg = name.substr(0, name.size() - 4) + ".jpg";
+      if (!videos->GetChild(jpg)) {
+        aliases.emplace_back(
+            jpg, static_cast<vfs::HostPathEntry*>(child.get())->host_path());
+      }
+    }
+    for (const auto& [jpg, host_file] : aliases) {
+      videos->AddFileAlias(jpg, host_file);
+    }
+    return true;
   }
 };
 

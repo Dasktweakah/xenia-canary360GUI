@@ -53,6 +53,18 @@ HostPathEntry* HostPathEntry::Create(Device* device, Entry* parent,
   return entry;
 }
 
+Entry* HostPathEntry::AddFileAlias(const std::string_view name,
+                                   const std::filesystem::path& host_file) {
+  auto file_info = xe::filesystem::GetInfo(host_file);
+  if (!file_info || file_info->type != xe::filesystem::FileInfo::Type::kFile) {
+    return nullptr;
+  }
+  file_info->name = xe::to_path(name);
+  auto entry = Create(device_, this, host_file, *file_info);
+  children_.push_back(std::unique_ptr<Entry>(entry));
+  return entry;
+}
+
 X_STATUS HostPathEntry::Open(uint32_t desired_access, File** out_file) {
   if (is_read_only() && (desired_access & (FileAccess::kFileWriteData |
                                            FileAccess::kFileAppendData))) {

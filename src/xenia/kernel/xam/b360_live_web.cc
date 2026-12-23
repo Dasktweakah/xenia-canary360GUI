@@ -1117,10 +1117,6 @@ bool Open(uint32_t flags, uint32_t* result) {
   if (!Enabled()) {
     return false;
   }
-  // As a console's first Xbox LIVE requests wait on the network, the
-  // dashboard shows its own loading screen meanwhile. (Before the request
-  // starts: a reply that came in late is dropped as timed out.)
-  b360::WaitForStartupHold("an Xbox LIVE connection");
   std::lock_guard<std::mutex> lock(mutex_);
   Handle h{Kind::kSession};
   h.async = (flags & kFlagAsync) != 0;
@@ -1180,8 +1176,24 @@ bool SetStatusCallback(uint32_t handle, uint32_t callback, uint32_t flags,
   return true;
 }
 
+// The disc in the tray's "Play <game>" tile picture
+// (/global/<title ID>/<locale>/discintray.jpg): asked for as soon as the
+// dashboard knows the disc, and on the console it comes with everything else.
+bool IsDiscTrayPictureRequest(const std::string& object) {
+  const std::string path = xe::utf8::lower_ascii(object);
+  return path.starts_with("/global/") && path.ends_with("/discintray.jpg");
+}
+
 bool OpenRequest(uint32_t connect, const std::string& verb,
                  const std::string& object, uint32_t flags, uint32_t* result) {
+  // As a console's first Xbox LIVE requests wait on the network, the
+  // dashboard shows its own loading screen meanwhile. (Before the request is
+  // sent: a reply that came in late is dropped as timed out.) The disc
+  // tray's tile picture doesn't wait, or the tile fills in only after the
+  // loading screen (Kinect asks for it while its loading screen is up).
+  if (!IsDiscTrayPictureRequest(object)) {
+    b360::WaitForStartupHold("an Xbox LIVE request");
+  }
   std::lock_guard<std::mutex> lock(mutex_);
   Handle* c = Find(connect);
   if (!c) {

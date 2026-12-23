@@ -153,10 +153,40 @@ static void TracePoint(PPCContext* ppc_context, void* arg0, void* arg1) {
       uint32_t(ppc_context->r[11]), uint32_t(ppc_context->r[31]),
       uint32_t(ppc_context->ctr), uint32_t(ppc_context->lr), ppc_context->f[0],
       ppc_context->f[1], ppc_context->f[2], text);
+  auto memory = static_cast<Memory*>(arg1);
+  // The guest call chain: each frame's back chain word at 0(r1) points to its
+  // caller's frame, and a function saves its return address at -8 from the
+  // frame it was entered with (the back chain word's value).
+  if (memory) {
+    auto readable = [memory](uint32_t address) {
+      if (address < 0x10000 || address >= 0xFFFF0000 || (address & 3)) {
+        return false;
+      }
+      auto heap = memory->LookupHeap(address);
+      uint32_t protect = 0;
+      return heap && heap->QueryProtect(address, &protect) &&
+             (protect & kMemoryProtectRead);
+    };
+    std::string chain;
+    uint32_t sp = uint32_t(ppc_context->r[1]);
+    for (int depth = 0; depth < 16 && readable(sp); ++depth) {
+      const uint32_t back = xe::load_and_swap<uint32_t>(
+          memory->TranslateVirtual<const uint8_t*>(sp));
+      if (back <= sp || !readable(back - 8)) {
+        break;
+      }
+      const uint32_t ret = xe::load_and_swap<uint32_t>(
+          memory->TranslateVirtual<const uint8_t*>(back - 8));
+      chain += fmt::format(" {:08X}", ret);
+      sp = back;
+    }
+    if (!chain.empty()) {
+      XELOGI("trace {:08X} callers:{}", address, chain);
+    }
+  }
   if (spec->dump_register < 0) {
     return;
   }
-  auto memory = static_cast<Memory*>(arg1);
   const uint32_t target = uint32_t(ppc_context->r[spec->dump_register]);
   if (target >= 0x10000 && target < 0xFFFF0000) {
     auto heap = memory->LookupHeap(target);

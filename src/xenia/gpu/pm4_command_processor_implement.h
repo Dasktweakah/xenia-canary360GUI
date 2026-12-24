@@ -458,6 +458,12 @@ bool COMMAND_PROCESSOR::ExecutePacketType3(uint32_t packet) XE_RESTRICT {
       case PM4_XE_SWAP:
         result = COMMAND_PROCESSOR::ExecutePacketType3_XE_SWAP(packet, count);
         break;
+      case PM4_XE_AWAIT_PIPELINES:
+        // Basically360: around xam's commands (VdSwap).
+        assert_true(count == 1);
+        await_pipelines_ = reader_.ReadAndSwap<uint32_t>() != 0;
+        result = true;
+        break;
       case PM4_INDIRECT_BUFFER:
       case PM4_INDIRECT_BUFFER_PFD:
         result = COMMAND_PROCESSOR::ExecutePacketType3_INDIRECT_BUFFER(packet,

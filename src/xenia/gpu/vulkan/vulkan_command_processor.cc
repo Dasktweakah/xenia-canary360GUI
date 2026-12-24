@@ -2785,6 +2785,10 @@ bool VulkanCommandProcessor::IssueDraw(xenos::PrimitiveType prim_type,
       return false;
     }
   }
+  if (await_pipelines_ &&
+      pipeline->is_placeholder.load(std::memory_order_acquire)) {
+    pipeline_cache_->AwaitPipelineCompletion();
+  }
   // If async mode is active, this may be a placeholder pipeline. The real
   // pipeline will be swapped in by the creation thread when ready.
   // We re-load the handle to pick up any swap that may have happened.

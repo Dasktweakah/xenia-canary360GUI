@@ -2890,6 +2890,9 @@ bool D3D12CommandProcessor::IssueDraw(xenos::PrimitiveType primitive_type,
   }
 
   if (cvars::async_shader_compilation) {
+    if (await_pipelines_) {
+      pipeline_cache_->AwaitD3D12PipelineByHandle(pipeline_handle);
+    }
     if (zpd_hybrid &&
         pipeline_cache_->GetD3D12PipelineByHandle(pipeline_handle) == nullptr) {
       zpd_hybrid = false;

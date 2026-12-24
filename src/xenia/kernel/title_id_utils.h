@@ -21,6 +21,12 @@ inline constexpr uint32_t kXN_2002 = 0x584E07D2;
 inline constexpr uint32_t kDashboardID = 0xFFFE07D1;
 inline constexpr uint32_t kAvatarEditorID = 0x584D07D1;
 
+// Basically360: the console's own titles, which run with its system files (its
+// Guide, message boxes...) beside them.
+inline constexpr bool IsConsoleTitle(uint32_t title_id) {
+  return title_id == kDashboardID || title_id == kAvatarEditorID;
+}
+
 inline constexpr uint16_t GetGameId(const uint32_t title_id) {
   return title_id >> 16;
 }

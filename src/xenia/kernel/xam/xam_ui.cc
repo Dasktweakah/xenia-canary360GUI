@@ -19,6 +19,8 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_avatar_editor.h"
+#include "xenia/kernel/xam/b360_avatar_store.h"
 #include "xenia/kernel/xam/b360_bridge.h"
 #include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xam/xam_content_device.h"
@@ -882,6 +884,12 @@ dword_result_t XamShowMarketplaceUIEx_entry(dword_t user_index, dword_t ui_type,
 
   if (!kernel_state()->xam_state()->IsUserSignedIn(user_index)) {
     return X_ERROR_NO_SUCH_USER;
+  }
+
+  // Basically360: buying an item in the Avatar Store.
+  if (ui_type == 5 && b360::AvatarEditorRunning()) {
+    return b360store::Buy(user_index, offer_id) ? X_ERROR_SUCCESS
+                                                : X_ERROR_FUNCTION_FAILED;
   }
 
   if (cvars::headless) {

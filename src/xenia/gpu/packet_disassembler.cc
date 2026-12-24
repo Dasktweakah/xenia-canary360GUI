@@ -172,6 +172,13 @@ bool PacketDisassembler::DisasmPacketType3(const uint8_t* base_ptr,
 
       break;
     }
+    case PM4_XE_AWAIT_PIPELINES: {
+      // Xenia-specific, around the commands of xam's screens (VdSwap).
+      static constexpr PacketTypeInfo op_info = {PacketCategory::kGeneric,
+                                                 "PM4_XE_AWAIT_PIPELINES"};
+      out_info->type_info = &op_info;
+      break;
+    }
     case PM4_INDIRECT_BUFFER:
     case PM4_INDIRECT_BUFFER_PFD: {
       // indirect buffer dispatch

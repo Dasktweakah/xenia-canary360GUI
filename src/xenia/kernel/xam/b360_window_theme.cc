@@ -42,6 +42,7 @@
 #include "xenia/memory.h"
 
 DECLARE_bool(b360_local_live);
+DECLARE_uint32(b360_return_kernel_build);
 DECLARE_uint32(kernel_build_version);
 DECLARE_string(b360_return_to);
 
@@ -438,7 +439,9 @@ std::filesystem::path ThemeFolder() {
     if (cvars::b360_return_to.empty()) {
       return {};
     }
-    build = cvars::kernel_build_version;
+    // (The Avatar Editor runs with its own.)
+    build = cvars::b360_return_kernel_build ? cvars::b360_return_kernel_build
+                                            : cvars::kernel_build_version;
   }
   return root / FamilyOf(build);
 }

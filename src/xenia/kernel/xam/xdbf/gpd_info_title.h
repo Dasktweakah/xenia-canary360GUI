@@ -53,7 +53,14 @@ class GpdInfoTitle : public GpdInfo {
                       const std::u16string& name,
                       const std::u16string& description,
                       const std::u16string& unachieved);
-  X_XDBF_GPD_AVATARAWARD* GetAvatarAwardEntry(const uint32_t award_id);
+  // An award's items (its male and female ones).
+  std::vector<X_XDBF_GPD_AVATARAWARD*> GetAvatarAwardEntries(
+      const uint32_t award_id);
+  struct AvatarAward {
+    const X_XDBF_GPD_AVATARAWARD* info;
+    std::u16string name, description, unachieved;
+  };
+  std::vector<AvatarAward> GetAvatarAwards() const;
   uint32_t GetAvatarAwardCount();
   uint32_t GetEarnedAvatarAwardCount();
 

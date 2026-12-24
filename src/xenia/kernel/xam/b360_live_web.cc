@@ -6,6 +6,7 @@
  */
 
 #include "xenia/kernel/xam/b360_live_web.h"
+#include "xenia/kernel/xam/b360_avatar_store.h"
 #include "xenia/kernel/xam/b360_disc_tray.h"
 #include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xam/b360_startup_hold.h"
@@ -321,6 +322,8 @@ bool ComposeDashHome(const std::filesystem::path& folder,
     tail.insert(close, added);
   }
   out += tail;
+  // (A channel file of the user's own can name the online one, too.)
+  b360::UseOnlineSocial(&out);
   body->assign(out.begin(), out.end());
   XELOGI(
       "Basically360 web: dashhome.xml made from the dashboard's own page "
@@ -890,6 +893,15 @@ bool ComposeSuggestions(const std::filesystem::path& dir,
 
 // Fills in a request's response from the web folder.
 void Serve(Handle& r) {
+  // The Avatar Editor's Avatar Store.
+  if (b360store::Serve(r.host, r.object, r.request_body, &r.body,
+                       &r.content_type)) {
+    r.read_pos = 0;
+    r.status = 200;
+    XELOGI("Basically360 web: {} http://{}{} -> 200 ({} bytes) [store]", r.verb,
+           r.host, r.object.substr(0, 200), r.body.size());
+    return;
+  }
   std::string path = r.object;
   size_t q = path.find_first_of("?#");
   if (q == std::string::npos) {
@@ -1069,9 +1081,12 @@ std::string RawHeaders(const Handle& r) {
 
 }  // namespace
 
-// Only the dashboard: games keep the old behaviour (see xam_net.cc).
+// Only the dashboard and the console's Avatar Editor (its Avatar Store): games
+// keep the old behaviour (see xam_net.cc).
 bool Enabled() {
-  return cvars::b360_local_live && kernel_state()->title_id() == kDashboardID;
+  const uint32_t title_id = kernel_state()->title_id();
+  return cvars::b360_local_live &&
+         (title_id == kDashboardID || title_id == kAvatarEditorID);
 }
 
 std::filesystem::path WebRoot() { return Root(); }
@@ -1157,7 +1172,7 @@ bool Connect(uint32_t session, const std::string& server, uint32_t port,
         h.host.empty() || h.host.find_first_of("/\\:") != std::string::npos ||
         h.host.find("..") != std::string::npos ||
         (!std::filesystem::is_directory(Root() / xe::to_path(h.host), ec) &&
-         !BuiltInFile(h.host, "", nullptr));
+         !BuiltInFile(h.host, "", nullptr) && !b360store::ServesHost(h.host));
     XELOGI("Basically360 web: XHttpConnect({}:{}) -> {}", server, port,
            h.unreachable ? "not here (requests will fail)"
                          : "its folder in the web folder");

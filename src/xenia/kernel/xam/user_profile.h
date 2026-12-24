@@ -179,6 +179,21 @@ class UserProfile {
                 sizeof(account_info_.passcode));
   };
 
+  // Basically360: a title's avatar awards, from its GPD.
+  std::vector<GpdInfoTitle::AvatarAward> GetAvatarAwards(
+      uint32_t title_id) const {
+    const auto gpd = games_gpd_.find(title_id);
+    return gpd == games_gpd_.cend() ? std::vector<GpdInfoTitle::AvatarAward>()
+                                    : gpd->second.GetAvatarAwards();
+  }
+  // ... and a picture in it (PNG).
+  std::span<const uint8_t> GetTitleImage(uint32_t title_id,
+                                         uint64_t image_id) const {
+    const auto gpd = games_gpd_.find(title_id);
+    return gpd == games_gpd_.cend() ? std::span<const uint8_t>()
+                                    : gpd->second.GetImage(image_id);
+  }
+
   friend class UserTracker;
   friend class GpdAchievementBackend;
 

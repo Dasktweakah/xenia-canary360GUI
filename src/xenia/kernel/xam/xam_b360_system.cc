@@ -13,6 +13,7 @@
 #include <filesystem>
 #include <fstream>
 #include <mutex>
+#include <system_error>
 #include <vector>
 
 #include "xenia/base/cvar.h"
@@ -23,11 +24,15 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_avatar_editor.h"
 #include "xenia/kernel/xam/b360_online.h"
+#include "xenia/kernel/xam/b360_social_lua.h"
 #include "xenia/kernel/xam/b360_title_storage.h"
 #include "xenia/kernel/xam/b360_xamres.h"
+#include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xam/xam_state.h"
+#include "xenia/kernel/xthread.h"
 #include "xenia/xbox.h"
 
 DECLARE_string(b360_prior_title);
@@ -248,6 +253,23 @@ void XamOfflineTimerGetData_entry(lpvoid_t data) {
 }
 DECLARE_XAM_EXPORT1(XamOfflineTimerGetData, kNone, kImplemented);
 
+// 0x816B1A20: a user's profile written out to its storage device (message
+// 0xB0004 to the user app), after the Avatar Editor saved the avatar in it.
+// Xenia's profiles are written as each setting changes, so it's done already.
+// (Without it the editor says "Can't save your avatar.")
+dword_result_t XamUserProfileSync_entry(dword_t user_index,
+                                        pointer_t<XAM_OVERLAPPED> overlapped) {
+  const bool signed_in = kernel_state()->xam_state()->IsUserSignedIn(
+      static_cast<uint32_t>(user_index));
+  const X_RESULT result = signed_in ? X_ERROR_SUCCESS : X_ERROR_FUNCTION_FAILED;
+  if (overlapped) {
+    kernel_state()->CompleteOverlappedImmediate(overlapped, result);
+    return X_ERROR_IO_PENDING;
+  }
+  return result;
+}
+DECLARE_XAM_EXPORT1(XamUserProfileSync, kUserProfiles, kImplemented);
+
 // ---------------------------------------------------------------- packages
 
 // 0x816E9AC0: the package manager's experience mode (message 0x25005), into
@@ -259,7 +281,13 @@ DECLARE_XAM_EXPORT1(XamOfflineTimerGetData, kNone, kImplemented);
 // online folder has dashnui.xex. The rest of the value is left as the caller
 // set it (the ordinary experience).
 dword_result_t XamPackageManagerGetExperienceMode_entry(lpdword_t mode) {
-  if (mode && !b360::OnlineModulePath("dashnui.xex").empty()) {
+  if (!mode) {
+    return 0;
+  }
+  // (NXE and Kinect also ask it before opening the Avatar Editor.)
+  const auto context = XThread::GetCurrentThread()->thread_state()->context();
+  if (!b360::OnlineModulePath("dashnui.xex").empty() ||
+      b360::AsksForAvatarEditor(uint32_t(context->lr))) {
     *mode = *mode | 2;
   }
   return 0;
@@ -267,34 +295,108 @@ dword_result_t XamPackageManagerGetExperienceMode_entry(lpdword_t mode) {
 DECLARE_XAM_EXPORT1(XamPackageManagerGetExperienceMode, kNone, kStub);
 
 // 0x816E8D40: the system package holding an indexed XEX (message 0x25002):
-// (name, path buffer, its size in characters, out). NXE looks for its
-// livepack.xex this way, opens the package with XamContentOpenFile and loads
-// <root>:\livepack.xex from it. Here the "package" is the folder
-// b360storage::SystemFilePath picks for the running dashboard.
+// (name, path buffer, its size in characters, 16 bytes about the package).
+// Two are here:
+// - The Avatar Editor's, for NXE's Customize Avatar (0x922E8F98), which then
+//   starts it from that package (XamContentLaunchImageFromFileInternal).
+// - NXE's livepack.xex: NXE opens the package with XamContentOpenFile and loads
+//   <root>:\livepack.xex from it. Here the "package" is the folder
+//   b360storage::SystemFilePath picks for the running dashboard.
 dword_result_t XamPackageManagerFindPackageContainingIndexedXEX_entry(
-    lpstring_t name, lpvoid_t buffer, dword_t buffer_chars, lpdword_t out) {
+    lpstring_t name, lpvoid_t buffer, dword_t buffer_chars, lpvoid_t out) {
   if (!out) {
     return X_E_INVALIDARG;
   }
-  std::string folder;
-  const std::string file =
-      name ? b360storage::SystemFilePath(
+  std::string package;
+  if (name && b360::IsAvatarEditorName(name.value())) {
+    if (!b360::AvatarEditorPath().empty()) {
+      package = "SysExt:\\20449700\\AvatarEditor.xex";
+    }
+  } else if (name &&
+             b360storage::SystemFilePath(
                  std::string(xe::utf8::find_name_from_guest_path(name.value())),
-                 &folder)
-           : std::string();
-  if (file.empty() || !buffer || folder.size() + 1 > buffer_chars) {
+                 &package)
+                 .empty()) {
+    package.clear();
+  }
+  if (package.empty() || !buffer || package.size() + 1 > buffer_chars) {
     return X_HRESULT_FROM_WIN32(X_ERROR_FILE_NOT_FOUND);
   }
-  std::memcpy(buffer, folder.c_str(), folder.size() + 1);
-  *out = 0;
+  std::memcpy(buffer, package.c_str(), package.size() + 1);
+  std::memset(out, 0, 16);
   XELOGI(
       "Basically360: XamPackageManagerFindPackageContainingIndexedXEX({}) "
       "-> {}",
-      name.value(), folder);
-  return 0;
+      name.value(), package);
+  return X_E_SUCCESS;
 }
 DECLARE_XAM_EXPORT1(XamPackageManagerFindPackageContainingIndexedXEX, kNone,
                     kStub);
+
+// Kinect dashboards read their LivePack's mediasite.xzp from the download
+// cache: XamPackageManagerGetFileSize, then XdfGetItem; the item starts with
+// a header of this size (the dashboard uses the data after it).
+constexpr uint32_t kXdfItemHeaderSize = 0x11C;
+
+// 0x816EA4A0: a system package file's size, 0 when it isn't there. Kinect's
+// Customize Avatar (0x9231DC28) asks for AvatarEditor.xex's before opening it.
+dword_result_t XamPackageManagerGetFileSize_entry(lpstring_t name) {
+  if (!name) {
+    return 0;
+  }
+  std::filesystem::path path;
+  if (b360::IsAvatarEditorName(name.value())) {
+    path = b360::AvatarEditorPath();
+  } else if (!b360::OnlineModulePath(name.value()).empty()) {
+    path = b360::OnlineDir() / xe::to_path(name.value());
+  } else {
+    // Kinect's LivePack mediasite.xzp, read next with XdfGetItem: an item of
+    // the download cache, so its header (kXdfItemHeaderSize) counts too.
+    std::filesystem::path host;
+    if (!b360storage::SystemFilePath(
+             std::string(xe::utf8::find_name_from_guest_path(name.value())),
+             nullptr, &host)
+             .empty()) {
+      std::error_code error;
+      const auto size = std::filesystem::file_size(host, error);
+      if (!error && size < 0x10000000) {
+        XELOGI("XamPackageManagerGetFileSize({}) -> {} (system file)",
+               name.value(), size + kXdfItemHeaderSize);
+        return uint32_t(size) + kXdfItemHeaderSize;
+      }
+    }
+  }
+  std::error_code error;
+  const auto size = path.empty() ? 0 : std::filesystem::file_size(path, error);
+  XELOGI("XamPackageManagerGetFileSize({}) -> {}", name.value(),
+         error ? 0 : size);
+  return error ? 0 : uint32_t(size);
+}
+DECLARE_XAM_EXPORT1(XamPackageManagerGetFileSize, kNone, kImplemented);
+
+// 0x816E2ED0: Customize Avatar on Kinect and Metro: the Avatar Editor with
+// launch data of 0x10C bytes - "EPIX", the user, the page to open, and a wide
+// text for that page (up to 0x80 characters).
+dword_result_t XamLaunchAvatarEditor_entry(dword_t user_index, dword_t page,
+                                           lpu16string_t text) {
+  XELOGI("XamLaunchAvatarEditor({:X}, {:X}, {})", uint32_t(user_index),
+         uint32_t(page), text ? xe::to_utf8(text.value()) : "");
+  uint32_t user = user_index;
+  std::u16string place = text ? text.value() : std::u16string();
+  // The first Metro dashboards' Avatar Store tile (b360_social_lua.cc).
+  if (user == b360::kAvatarStoreUser) {
+    user = 0;
+    while (user < XUserMaxUserCount - 1 &&
+           !kernel_state()->xam_state()->IsUserSignedIn(user)) {
+      ++user;
+    }
+    place = u"storelist:storefront";
+  }
+  return b360::LaunchAvatarEditorAt(user, page, place)
+             ? X_E_SUCCESS
+             : X_HRESULT_FROM_WIN32(X_ERROR_FILE_NOT_FOUND);
+}
+DECLARE_XAM_EXPORT1(XamLaunchAvatarEditor, kNone, kImplemented);
 
 // 0x816EA588: a system package's file path (by its file name) - the online
 // modules from the user's console (b360_online), as ONLINE:\\<name>.
@@ -447,27 +549,6 @@ DECLARE_XAM_EXPORT1(XdfLoadXexFromCache, kNone, kImplemented);
 // overlapped, ?), then use the item from offset 0x11C (the download cache's
 // own header). Both are answered from the pretend Xbox LIVE's system files
 // (Xbox LIVE web\storage\system\<build>), with a zeroed header in front.
-constexpr uint32_t kXdfItemHeaderSize = 0x11C;
-
-dword_result_t XamPackageManagerGetFileSize_entry(lpstring_t name) {
-  if (!name) {
-    return 0;
-  }
-  std::filesystem::path host;
-  if (b360storage::SystemFilePath(
-          std::string(xe::utf8::find_name_from_guest_path(name.value())),
-          nullptr, &host)
-          .empty()) {
-    return 0;
-  }
-  std::error_code ec;
-  const auto size = std::filesystem::file_size(host, ec);
-  if (ec || size > 0x10000000) {
-    return 0;
-  }
-  return uint32_t(size) + kXdfItemHeaderSize;
-}
-DECLARE_XAM_EXPORT1(XamPackageManagerGetFileSize, kNone, kImplemented);
 
 dword_result_t XdfGetItem_entry(lpstring_t name, lpvoid_t buffer, dword_t size,
                                 lpvoid_t overlapped, dword_t unknown) {

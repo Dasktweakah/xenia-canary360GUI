@@ -13,6 +13,7 @@
 #include <cstdint>
 #include <string>
 #include <string_view>
+#include <vector>
 
 namespace xe {
 namespace kernel {
@@ -71,6 +72,13 @@ bool CheckDashSwitch(std::string_view guest_path);
 // new Xenia took over). Anything else, or if Xenia couldn't start again,
 // returns false.
 bool CheckDashReload(std::string_view module_path);
+
+// Starts Xenia again on target (a dash.xex, or the Avatar Editor) with options
+// added to this one's command line: faded over (b360_dash_fade_ms) or a plain
+// restart. Doesn't return when that works; false if it couldn't start (still
+// running here).
+bool StartFaded(const std::string& target,
+                const std::vector<std::string>& options);
 
 // Starts Xenia again on the dash.xex it runs now, faded over like a dashboard
 // switch - with the launch data set now (the page to open) if

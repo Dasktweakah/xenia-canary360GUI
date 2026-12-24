@@ -133,6 +133,13 @@ DEFINE_string(b360_xam_lle_patches, "",
               "calls - \"address=word\" (hex), or \"address=ret:value\" for "
               "li r3,value; blr (a routine made to return at once).",
               "Kernel");
+DEFINE_double(b360_xam_title_level, 0.45,
+              "Basically360: how bright the title stays behind xam's windows "
+              "(0-1). xam's own 0.22 is for the console, which multiplies in "
+              "linear light (about 0.45-0.5 on the screen; recordings of one "
+              "give the same) - here it's the picture's values as they are, "
+              "which 0.22 leaves nearly black. 0.22: xam's own.",
+              "Kernel");
 DEFINE_string(b360_xam_lle_hooks, "",
               "Basically360 (diagnostics): routines in the console's system "
               "apps (and the dashboard: \"dash\") logged each time they're "
@@ -259,6 +266,27 @@ void ApplyPatches() {
       XELOGI("Basically360 xam: {:08X} = {:08X}", address, w);
     }
   }
+}
+
+// How bright the title stays behind xam's windows (b360_xam_title_level): the
+// one constant its drawing loop (816CE108, 816CEB3C) takes it from.
+void ApplyTitleLevel() {
+  constexpr uint32_t kAddress = 0x815FA6BC;
+  constexpr uint32_t kExpected = 0x3E6147AE;  // 0.22f
+  const float level = float(std::clamp(cvars::b360_xam_title_level, 0.0, 1.0));
+  auto memory = kernel_state()->memory();
+  auto heap = memory->LookupHeap(kAddress);
+  auto p = memory->TranslateVirtual<uint8_t*>(kAddress);
+  if (!heap || xe::load_and_swap<uint32_t>(p) != kExpected) {
+    XELOGW(
+        "Basically360 xam: not the 17559 xam the title's level behind its "
+        "windows is known for - left as it is");
+    return;
+  }
+  const uint32_t page = heap->page_size();
+  heap->Protect(kAddress & ~(page - 1), page,
+                kMemoryProtectRead | kMemoryProtectWrite);
+  xe::store_and_swap<float>(p, level);
 }
 
 // The real xam.xex's code for the ordinals of --b360_xam_lle_hle_exports
@@ -1181,6 +1209,7 @@ bool StartXamLle() {
                                  xe::load_and_swap<uint32_t>(info) | 0x200);
   }
 
+  ApplyTitleLevel();
   ApplyPatches();
   ApplyAvatarPatches();
   ApplyWindowTheme(module_.get());

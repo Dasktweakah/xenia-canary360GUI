@@ -66,10 +66,10 @@ struct Call {
   std::vector<uint32_t> values;  // the packed words after the path
 };
 
-// The packed arguments start with the storage path ({be u32 length in
-// characters, counting the terminator}{UTF-16BE characters}), then plain
-// big-endian words (enumerate: starting index, count, ...; download: the
-// buffer's size and address, ...).
+// The packed arguments are big-endian words (the user index, ...) with the
+// storage path among them as {be u32 length in characters, counting the
+// terminator}{UTF-16BE characters} (enumerate: user, path, starting index,
+// count, ...; download: user, path, the buffer's size and address, ...).
 bool ReadCall(Memory* memory, uint32_t block, Call* call) {
   auto b = memory->TranslateVirtual<const uint8_t*>(block);
   call->function = xe::load_and_swap<uint32_t>(b + kBlockFunction);
@@ -81,18 +81,34 @@ bool ReadCall(Memory* memory, uint32_t block, Call* call) {
     return false;
   }
   auto a = memory->TranslateVirtual<const uint8_t*>(args);
-  const uint32_t chars = xe::load_and_swap<uint32_t>(a);
-  if (!chars || 4 + chars * 2 > args_size) {
+  // The path comes after the words for the arguments before it (the user
+  // index): find its {length}{"//"...}.
+  uint32_t start = 0;
+  uint32_t chars = 0;
+  for (uint32_t o = 0; o + 8 <= args_size && o <= 0x10; o += 4) {
+    const uint32_t n = xe::load_and_swap<uint32_t>(a + o);
+    if (n >= 2 && o + 4 + n * 2 <= args_size &&
+        xe::load_and_swap<uint16_t>(a + o + 4) == u'/' &&
+        xe::load_and_swap<uint16_t>(a + o + 6) == u'/') {
+      start = o;
+      chars = n;
+      break;
+    }
+  }
+  if (!chars) {
     return false;
   }
+  for (uint32_t o = 0; o < start; o += 4) {
+    call->values.push_back(xe::load_and_swap<uint32_t>(a + o));
+  }
   for (uint32_t i = 0; i < chars; ++i) {
-    const char16_t c = xe::load_and_swap<uint16_t>(a + 4 + i * 2);
+    const char16_t c = xe::load_and_swap<uint16_t>(a + start + 4 + i * 2);
     if (!c) {
       break;
     }
     call->path.push_back(c);
   }
-  for (uint32_t o = 4 + chars * 2; o + 4 <= args_size; o += 4) {
+  for (uint32_t o = start + 4 + chars * 2; o + 4 <= args_size; o += 4) {
     call->values.push_back(xe::load_and_swap<uint32_t>(a + o));
   }
   return true;

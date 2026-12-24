@@ -39,6 +39,7 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_window_theme.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/vfs/devices/host_path_entry.h"
 
@@ -1182,6 +1183,7 @@ bool StartXamLle() {
 
   ApplyPatches();
   ApplyAvatarPatches();
+  ApplyWindowTheme(module_.get());
 
   if (!cvars::b360_xam_lle_calls.empty()) {
     auto done = std::make_shared<std::atomic<bool>>(false);

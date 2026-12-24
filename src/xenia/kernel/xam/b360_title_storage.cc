@@ -310,7 +310,8 @@ std::optional<uint32_t> HandleRequest(uint32_t message, uint32_t buffer_ptr,
   return Download(memory, call, path);
 }
 
-std::string SystemFilePath(const std::string& name, std::string* folder) {
+std::string SystemFilePath(const std::string& name, std::string* folder,
+                           std::filesystem::path* host_path) {
   const uint32_t build = b360::DashBuild();
   if (!build || name.empty() ||
       name.find_first_of("\\/:") != std::string::npos) {
@@ -368,6 +369,9 @@ std::string SystemFilePath(const std::string& name, std::string* folder) {
       XELOGI("Basically360: dashboard {} system files from {} ({})", build,
              xe::path_to_utf8(dir), device);
     }
+  }
+  if (host_path) {
+    *host_path = dir / file;
   }
   if (folder) {
     *folder = device;

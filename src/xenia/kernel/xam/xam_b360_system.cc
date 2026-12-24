@@ -10,7 +10,10 @@
  */
 
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <mutex>
+#include <vector>
 
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
@@ -438,6 +441,63 @@ dword_result_t XdfLoadXexFromCache_entry(lpstring_t name, dword_t flags,
   return 0;
 }
 DECLARE_XAM_EXPORT1(XdfLoadXexFromCache, kNone, kImplemented);
+
+// Kinect dashboards read their LivePack's mediasite.xzp with
+// XamPackageManagerGetFileSize(name) and XdfGetItem(name, buffer, size,
+// overlapped, ?), then use the item from offset 0x11C (the download cache's
+// own header). Both are answered from the pretend Xbox LIVE's system files
+// (Xbox LIVE web\storage\system\<build>), with a zeroed header in front.
+constexpr uint32_t kXdfItemHeaderSize = 0x11C;
+
+dword_result_t XamPackageManagerGetFileSize_entry(lpstring_t name) {
+  if (!name) {
+    return 0;
+  }
+  std::filesystem::path host;
+  if (b360storage::SystemFilePath(
+          std::string(xe::utf8::find_name_from_guest_path(name.value())),
+          nullptr, &host)
+          .empty()) {
+    return 0;
+  }
+  std::error_code ec;
+  const auto size = std::filesystem::file_size(host, ec);
+  if (ec || size > 0x10000000) {
+    return 0;
+  }
+  return uint32_t(size) + kXdfItemHeaderSize;
+}
+DECLARE_XAM_EXPORT1(XamPackageManagerGetFileSize, kNone, kImplemented);
+
+dword_result_t XdfGetItem_entry(lpstring_t name, lpvoid_t buffer, dword_t size,
+                                lpvoid_t overlapped, dword_t unknown) {
+  if (!name || !buffer) {
+    return 0x80070057;  // E_INVALIDARG
+  }
+  std::filesystem::path host;
+  const std::string file_name(
+      xe::utf8::find_name_from_guest_path(name.value()));
+  if (b360storage::SystemFilePath(file_name, nullptr, &host).empty()) {
+    XELOGW("Basically360: XdfGetItem({}) - not in the system files", file_name);
+    return 0x80070002;  // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)
+  }
+  std::ifstream in(host, std::ios::binary);
+  std::vector<char> data((std::istreambuf_iterator<char>(in)),
+                         std::istreambuf_iterator<char>());
+  if (size < kXdfItemHeaderSize || data.size() > size - kXdfItemHeaderSize) {
+    return 0x8007007A;  // HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER)
+  }
+  uint8_t* out = buffer.as<uint8_t*>();
+  std::memset(out, 0, kXdfItemHeaderSize);
+  std::memcpy(out + kXdfItemHeaderSize, data.data(), data.size());
+  if (overlapped) {
+    std::memset(overlapped, 0, 0x1C);
+  }
+  XELOGI("Basically360: XdfGetItem({}) - {} bytes from {}", file_name,
+         data.size(), xe::path_to_utf8(host));
+  return 0;
+}
+DECLARE_XAM_EXPORT1(XdfGetItem, kNone, kImplemented);
 
 // XamVerifyXSignerSignature(buffer, size, payload_offset_ptr, kind, ?, ?):
 // checks Microsoft's signature on a file fetched from Xbox LIVE

@@ -17,6 +17,7 @@
 #define XENIA_KERNEL_XAM_B360_TITLE_STORAGE_H_
 
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 
@@ -41,7 +42,8 @@ std::optional<uint32_t> HandleRequest(uint32_t message, uint32_t buffer_ptr,
 // \Device\B360System<build>; its guest path goes in *folder. Returns the
 // file's guest path, or "" when there's no such file (or no dashboard).
 std::string SystemFilePath(const std::string& name,
-                           std::string* folder = nullptr);
+                           std::string* folder = nullptr,
+                           std::filesystem::path* host = nullptr);
 
 }  // namespace b360storage
 }  // namespace xam

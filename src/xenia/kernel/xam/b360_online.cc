@@ -52,6 +52,12 @@ std::filesystem::path dir_;
 bool patched_ = false;
 uint32_t patched_original_ = 0;
 uint32_t patched_copy_ = 0;
+
+// The home layout's Social channel: the dashboard's built-in one, for a
+// console that's not on Xbox LIVE, and the online one.
+constexpr char kOfflineSocial[] =
+    "channel://BuiltIn.Social.Lua.Offline.xzp</definitionpath>";
+constexpr char kOnlineSocial[] = "channel://Dash.Social.lex</definitionpath>";
 }  // namespace
 
 std::filesystem::path OnlineDir() {
@@ -151,6 +157,20 @@ void MountSysExt() {
       xe::path_to_utf8(dir));
 }
 
+bool UseOnlineSocial(std::string* layout) {
+  if (OnlineModulePath("dash.social.lex").empty()) {
+    return false;
+  }
+  bool found = false;
+  for (size_t p = layout->find(kOfflineSocial); p != std::string::npos;
+       p = layout->find(kOfflineSocial, p)) {
+    layout->replace(p, sizeof(kOfflineSocial) - 1, kOnlineSocial);
+    p += sizeof(kOnlineSocial) - 1;
+    found = true;
+  }
+  return found;
+}
+
 uint32_t PatchDashHome(uint32_t section_address, uint32_t section_size) {
   {
     std::lock_guard<std::mutex> lock(mutex_);
@@ -163,13 +183,10 @@ uint32_t PatchDashHome(uint32_t section_address, uint32_t section_size) {
       OnlineModulePath("dash.social.lex").empty()) {
     return section_address;
   }
-  static const char kOld[] =
-      "channel://BuiltIn.Social.Lua.Offline.xzp</definitionpath>";
-  static const char kNew[] = "channel://Dash.Social.lex</definitionpath>";
-  const size_t old_length = sizeof(kOld) - 1;
-  const size_t new_length = sizeof(kNew) - 1;
+  const size_t old_length = sizeof(kOfflineSocial) - 1;
+  const size_t new_length = sizeof(kOnlineSocial) - 1;
   // The same length: the rest filled with an XML comment.
-  std::string replacement = kNew;
+  std::string replacement = kOnlineSocial;
   replacement += "<!--";
   replacement.append(old_length - new_length - 7, ' ');
   replacement += "-->";
@@ -177,8 +194,8 @@ uint32_t PatchDashHome(uint32_t section_address, uint32_t section_size) {
   const uint8_t* source =
       memory->TranslateVirtual<const uint8_t*>(section_address);
   // Is it there at all? (Nothing to copy if it isn't.)
-  if (std::search(source, source + section_size, kOld, kOld + old_length) ==
-      source + section_size) {
+  if (std::search(source, source + section_size, kOfflineSocial,
+                  kOfflineSocial + old_length) == source + section_size) {
     std::lock_guard<std::mutex> lock(mutex_);
     patched_ = true;
     patched_original_ = 0;
@@ -198,7 +215,7 @@ uint32_t PatchDashHome(uint32_t section_address, uint32_t section_size) {
   uint8_t* end = data + section_size;
   int count = 0;
   for (uint8_t* p = data; p + old_length <= end;) {
-    p = std::search(p, end, kOld, kOld + old_length);
+    p = std::search(p, end, kOfflineSocial, kOfflineSocial + old_length);
     if (p == end) {
       break;
     }

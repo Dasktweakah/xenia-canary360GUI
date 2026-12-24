@@ -1154,12 +1154,15 @@ void VdSwap_entry(
       }
       static std::atomic<uint32_t> logged{0};
       if (logged.fetch_add(1) < 4) {
+        // (unk4 is the word VdGetSystemCommandBuffer gave out, 0xBEEF0001, not
+        // a pointer: where nothing is mapped at that address, reading it
+        // crashed Xenia the first time one of xam's screens opened.)
         XELOGI(
             "VdSwap: xam's commands {:08X} ({} dwords) run in the frame for "
             "frontbuffer {:08X} ({}x{}, format {}), unk4 {:08X}",
             commands, length, frontbuffer_physical_address, uint32_t(*width),
             uint32_t(*height), uint32_t(texture_format_ptr.value()),
-            unk4 ? xe::load_and_swap<uint32_t>(unk4.as<uint8_t*>()) : 0);
+            unk4.guest_address());
       }
     }
     system_cb_pending_.store(false);

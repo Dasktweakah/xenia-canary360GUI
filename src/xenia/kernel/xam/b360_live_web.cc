@@ -7,6 +7,7 @@
 
 #include "xenia/kernel/xam/b360_live_web.h"
 #include "xenia/kernel/xam/b360_disc_tray.h"
+#include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xam/b360_startup_hold.h"
 
 #include <algorithm>
@@ -266,7 +267,8 @@ std::vector<ChannelBlock> Channels(const std::string& xml) {
 // (dashhome-offline.xml from its epix section, read from Chris's dash.xex as
 // it runs - never stored), with each channel that has a file in channels//
 // (<ID>.xml, a whole <channel> block) replaced by that file; channel files with
-// new ids are added at the end.
+// new ids are added at the end. Its Social channel becomes the online one when
+// the console's online modules are there.
 bool ComposeDashHome(const std::filesystem::path& folder,
                      std::vector<uint8_t>* body) {
   std::error_code ec;
@@ -279,6 +281,9 @@ bool ComposeDashHome(const std::filesystem::path& folder,
     XELOGW("Basically360 web: the dashboard's built-in page isn't readable");
     return false;
   }
+  // This is read from the dash.xex as it is, not from the copy PatchDashHome
+  // hands the dashboard, so the Social channel is still the offline one.
+  const bool online_social = b360::UseOnlineSocial(&xml);
   std::map<std::string, std::string> mine;
   for (auto& entry : std::filesystem::directory_iterator(channels, ec)) {
     if (Lower(entry.path().extension().string()) != ".xml") {
@@ -319,8 +324,8 @@ bool ComposeDashHome(const std::filesystem::path& folder,
   body->assign(out.begin(), out.end());
   XELOGI(
       "Basically360 web: dashhome.xml made from the dashboard's own page "
-      "and {}",
-      xe::path_to_utf8(channels));
+      "and {} ({} Social channel)",
+      xe::path_to_utf8(channels), online_social ? "online" : "its own");
   return true;
 }
 

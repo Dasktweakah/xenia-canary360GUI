@@ -36,6 +36,12 @@ std::string OnlineModulePath(const std::string& name);
 // (the section's own address when there's nothing to patch).
 uint32_t PatchDashHome(uint32_t section_address, uint32_t section_size);
 
+// The same swap in a home layout served as the Xbox LIVE one (dashhome.xml,
+// see b360_live_web.cc). Metro V2 (16091-17559) leaves the offline Social
+// channel out of a LIVE layout, so without it there's no "social" tab. False
+// (the layout as it was) without dash.social.lex or an offline Social channel.
+bool UseOnlineSocial(std::string* layout);
+
 // The user's own copy of their console's System Extended partition
 // (--b360_sysext_dir: system.manifest, 20449700\, Content\0000000000000000\
 // FFFE07DF\00008000\FFFE07DF00000002 - the avatar asset pack...), mounted

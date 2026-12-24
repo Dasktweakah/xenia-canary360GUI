@@ -150,13 +150,13 @@ void XamOverlayDrawer::KeepWindowBlack(uint32_t width, uint32_t height) {
   }
   // The small parts out of it...
   const uint32_t count = uint32_t(runs.size());
-  auto small = [&](uint32_t i) {
+  auto is_small = [&](uint32_t i) {
     const BlackRun& of = runs[part(i)];
     return !of.backdrop && of.area < big;
   };
   bool any = false;
   for (uint32_t i = 0; i < count; ++i) {
-    if (small(i)) {
+    if (is_small(i)) {
       const BlackRun& run = runs[i];
       std::memset(backdrop_.data() + size_t(run.y) * width + run.x0, 0,
                   run.x1 - run.x0);
@@ -169,7 +169,7 @@ void XamOverlayDrawer::KeepWindowBlack(uint32_t width, uint32_t height) {
   // ...but for those beside it.
   for (uint32_t i = 0; i < count; ++i) {
     BlackRun& of = runs[part(i)];
-    if (of.beside || !small(i)) {
+    if (of.beside || !is_small(i)) {
       continue;
     }
     const BlackRun& run = runs[i];
@@ -183,7 +183,7 @@ void XamOverlayDrawer::KeepWindowBlack(uint32_t width, uint32_t height) {
     }
   }
   for (uint32_t i = 0; i < count; ++i) {
-    if (small(i) && runs[part(i)].beside) {
+    if (is_small(i) && runs[part(i)].beside) {
       const BlackRun& run = runs[i];
       std::memset(backdrop_.data() + size_t(run.y) * width + run.x0, 1,
                   run.x1 - run.x0);

@@ -23,6 +23,7 @@
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_boot_anim.h"
 #include "xenia/kernel/xam/b360_dash_switch.h"
+#include "xenia/kernel/xam/b360_disc_tray.h"
 #include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_memory.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_module.h"
@@ -1218,6 +1219,15 @@ void KernelState::RegisterNotifyListener(XNotifyListener* listener) {
     if (title_id() == kDashboardID) {
       listener->EnqueueNotification(kXNotificationSystemStorageDevicesChanged,
                                     0);
+      // Basically360: the game in the disc tray (--b360_disc). Blades (6770)
+      // learns what's in the drive only from this notification (its
+      // parameter is the media type) and then reads the disc's default.xex
+      // for its name; without it the Games blade says "Unrecognized Disc".
+      if (xam::b360::DiscInTray()) {
+        listener->EnqueueNotification(
+            kXNotificationSystemTrayStateChanged,
+            static_cast<uint32_t>(X_DVD_DISC_STATE::XBOX_360_GAME_DISC));
+      }
     }
   }
   if (!has_notified_live_startup_ && listener->mask() & kXNotifyLive) {

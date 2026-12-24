@@ -54,8 +54,13 @@ SystemManagementController::~SystemManagementController() {};
 
 void SystemManagementController::SetTrayState(X_DVD_TRAY_STATE state) {
   dvd_tray_state_ = state;
-  kernel_state()->BroadcastNotification(kXNotificationSystemTrayStateChanged,
-                                        static_cast<uint8_t>(state));
+  // The parameter is the media now in the drive (what XamLoaderGetMediaInfo
+  // says), not the tray state: Blades took the tray's "closed" (2) for an
+  // original Xbox disc and looked for default.xbe.
+  kernel_state()->BroadcastNotification(
+      kXNotificationSystemTrayStateChanged,
+      state == X_DVD_TRAY_STATE::CLOSED ? X_DVD_DISC_STATE::XBOX_360_GAME_DISC
+                                        : X_DVD_DISC_STATE::NO_DISC);
 }
 
 void SystemManagementController::CallCommand(X_SMC_DATA* smc_message,

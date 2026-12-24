@@ -172,11 +172,21 @@ bool AsksForAvatarEditor(uint32_t return_address) {
   }
   // Within the next instructions: lis rA, hi; addi rB, rA, lo with the
   // address of "AvatarEditor.xex" (NXE 9199 0x922E8FCC, Kinect 13604
-  // 0x9231DC58).
+  // 0x9231DC58). Both are looked for in the title's own image: the heap can't
+  // tell what's there, it forgets the title once another xex has loaded
+  // (XexModule::ReadImage).
   auto memory = kernel_state()->memory();
   constexpr uint32_t kWords = 16;
-  if (!memory->LookupHeap(return_address) ||
-      !memory->LookupHeap(return_address + kWords * 4)) {
+  const auto title = kernel_state()->GetExecutableModule();
+  if (!title || !title->xex_module()) {
+    return false;
+  }
+  const uint32_t start = title->xex_module()->base_address();
+  const uint32_t end = start + title->xex_module()->image_size();
+  const auto in_title = [&](uint32_t address, uint32_t size) {
+    return address >= start && address < end && size <= end - address;
+  };
+  if (!in_title(return_address, kWords * 4)) {
     return false;
   }
   const uint8_t* code =
@@ -192,10 +202,7 @@ bool AsksForAvatarEditor(uint32_t return_address) {
       known[rd] = true;
     } else if ((word >> 26) == 14 && known[ra]) {
       const uint32_t address = high[ra] + int32_t(int16_t(word & 0xFFFF));
-      auto heap = memory->LookupHeap(address);
-      uint32_t protect = 0;
-      if (heap && heap->QueryProtect(address, &protect) &&
-          (protect & kMemoryProtectRead) &&
+      if (in_title(address, sizeof(kEditorName)) &&
           std::memcmp(memory->TranslateVirtual<const char*>(address),
                       kEditorName, sizeof(kEditorName)) == 0) {
         return true;
@@ -275,9 +282,9 @@ void PatchAvatarEditor(UserModule* module) {
   static_assert(std::size(kOld) == std::size(kNew));
   auto* memory = kernel_state()->memory();
   auto* heap = memory->LookupHeap(kStart);
-  uint32_t protect = 0;
-  if (!heap || !heap->QueryProtect(kStart, &protect) ||
-      !(protect & kMemoryProtectRead)) {
+  const auto* xex = module->xex_module();
+  if (!heap || !xex || xex->base_address() > kStart ||
+      kStart + sizeof(kOld) > xex->base_address() + xex->image_size()) {
     return;
   }
   for (size_t i = 0; i < std::size(kOld); ++i) {

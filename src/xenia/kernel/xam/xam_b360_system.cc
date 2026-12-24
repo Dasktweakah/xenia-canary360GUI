@@ -26,6 +26,7 @@
 #include "xenia/kernel/xam/b360_avatar_editor.h"
 #include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xam/b360_social_lua.h"
+#include "xenia/kernel/xam/b360_title_storage.h"
 #include "xenia/kernel/xam/b360_xamres.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
@@ -292,24 +293,40 @@ dword_result_t XamPackageManagerGetExperienceMode_entry(lpdword_t mode) {
 }
 DECLARE_XAM_EXPORT1(XamPackageManagerGetExperienceMode, kNone, kStub);
 
-// 0x816E8D40: the system package holding an indexed XEX (message 0x25002): its
-// path, and 16 bytes about it. Only the Avatar Editor's here, for NXE's
-// Customize Avatar (0x922E8F98), which then starts it from that package
-// (XamContentLaunchImageFromFileInternal).
+// 0x816E8D40: the system package holding an indexed XEX (message 0x25002):
+// (name, path buffer, its size in characters, 16 bytes about the package).
+// Two are here:
+// - The Avatar Editor's, for NXE's Customize Avatar (0x922E8F98), which then
+//   starts it from that package (XamContentLaunchImageFromFileInternal).
+// - NXE's livepack.xex: NXE opens the package with XamContentOpenFile and loads
+//   <root>:\livepack.xex from it. Here the "package" is the folder
+//   b360storage::SystemFilePath picks for the running dashboard.
 dword_result_t XamPackageManagerFindPackageContainingIndexedXEX_entry(
-    lpstring_t xex_name, lpvoid_t path, dword_t path_size, lpvoid_t out) {
+    lpstring_t name, lpvoid_t buffer, dword_t buffer_chars, lpvoid_t out) {
   if (!out) {
     return X_E_INVALIDARG;
   }
-  if (!xex_name || !b360::IsAvatarEditorName(xex_name.value()) ||
-      b360::AvatarEditorPath().empty()) {
+  std::string package;
+  if (name && b360::IsAvatarEditorName(name.value())) {
+    if (!b360::AvatarEditorPath().empty()) {
+      package = "SysExt:\\20449700\\AvatarEditor.xex";
+    }
+  } else if (name &&
+             b360storage::SystemFilePath(
+                 std::string(xe::utf8::find_name_from_guest_path(name.value())),
+                 &package)
+                 .empty()) {
+    package.clear();
+  }
+  if (package.empty() || !buffer || package.size() + 1 > buffer_chars) {
     return X_HRESULT_FROM_WIN32(X_ERROR_FILE_NOT_FOUND);
   }
-  if (path && path_size) {
-    xe::string_util::copy_truncating(
-        path.as<char*>(), "SysExt:\\20449700\\AvatarEditor.xex", path_size);
-  }
+  std::memcpy(buffer, package.c_str(), package.size() + 1);
   std::memset(out, 0, 16);
+  XELOGI(
+      "Basically360: XamPackageManagerFindPackageContainingIndexedXEX({}) "
+      "-> {}",
+      name.value(), package);
   return X_E_SUCCESS;
 }
 DECLARE_XAM_EXPORT1(XamPackageManagerFindPackageContainingIndexedXEX, kNone,
@@ -452,7 +469,10 @@ dword_result_t XdfLoadXex_entry(lpstring_t name, dword_t overlapped_ptr,
   *hmodule_ptr = 0;
   const std::string module_name(
       xe::utf8::find_name_from_guest_path(name.value()));
-  const std::string path = b360::OnlineModulePath(module_name);
+  std::string path = b360::OnlineModulePath(module_name);
+  if (path.empty()) {
+    path = b360storage::SystemFilePath(module_name);
+  }
   const uint32_t hmodule = LoadOnlineModule(path);
   if (hmodule) {
     *hmodule_ptr = hmodule;
@@ -485,7 +505,11 @@ dword_result_t XdfLoadXexFromCache_entry(lpstring_t name, dword_t flags,
   *hmodule_ptr = 0;
   const std::string module_name(
       xe::utf8::find_name_from_guest_path(name.value()));
-  const std::string path = b360::OnlineModulePath(module_name);
+  std::string path = b360::OnlineModulePath(module_name);
+  if (path.empty()) {
+    // NXE/Kinect's livepack.xex: the pretend Xbox LIVE's system files.
+    path = b360storage::SystemFilePath(module_name);
+  }
   const uint32_t hmodule = LoadOnlineModule(path);
   if (!hmodule) {
     XELOGW("Basically360: XdfLoadXexFromCache({}) - {}", name.value(),

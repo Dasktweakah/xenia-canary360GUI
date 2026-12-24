@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <mutex>
 #include <string>
 #include <vector>
 
@@ -21,8 +22,10 @@
 #include "xenia/base/utf8.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_dash_switch.h"
 #include "xenia/kernel/xam/b360_live_web.h"
 #include "xenia/memory.h"
+#include "xenia/vfs/devices/host_path_device.h"
 #include "xenia/xbox.h"
 
 namespace xe {
@@ -305,6 +308,71 @@ std::optional<uint32_t> HandleRequest(uint32_t message, uint32_t buffer_ptr,
     return Enumerate(memory, call, path);
   }
   return Download(memory, call, path);
+}
+
+std::string SystemFilePath(const std::string& name, std::string* folder) {
+  const uint32_t build = b360::DashBuild();
+  if (!build || name.empty() ||
+      name.find_first_of("\\/:") != std::string::npos) {
+    return "";
+  }
+  const auto root = b360web::WebRoot() / "storage" / "system";
+  std::error_code ec;
+  uint32_t below = 0;
+  uint32_t above = 0;
+  for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
+    if (!entry.is_directory(ec)) {
+      continue;
+    }
+    const std::string n = xe::path_to_utf8(entry.path().filename());
+    if (n.empty() || n.size() > 6 ||
+        n.find_first_not_of("0123456789") != std::string::npos) {
+      continue;
+    }
+    const uint32_t b = uint32_t(std::stoul(n));
+    if (b <= build) {
+      below = std::max(below, b);
+    } else if (!above || b < above) {
+      above = b;
+    }
+  }
+  const uint32_t pick = below ? below : above;
+  if (!pick) {
+    return "";
+  }
+  const auto dir = root / std::to_string(pick);
+  std::string file;
+  for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+    const std::string n = xe::path_to_utf8(entry.path().filename());
+    if (entry.is_regular_file(ec) && Lower(n) == Lower(name)) {
+      file = n;
+      break;
+    }
+  }
+  if (file.empty()) {
+    return "";
+  }
+  const std::string device = "\\Device\\B360System" + std::to_string(pick);
+  static std::mutex mutex;
+  static std::vector<uint32_t> mounted;
+  {
+    std::lock_guard<std::mutex> lock(mutex);
+    if (std::find(mounted.begin(), mounted.end(), pick) == mounted.end()) {
+      auto host = std::make_unique<vfs::HostPathDevice>(device, dir, true);
+      if (!host->Initialize()) {
+        XELOGW("Basically360: can't mount {}", xe::path_to_utf8(dir));
+        return "";
+      }
+      kernel_state()->file_system()->RegisterDevice(std::move(host));
+      mounted.push_back(pick);
+      XELOGI("Basically360: dashboard {} system files from {} ({})", build,
+             xe::path_to_utf8(dir), device);
+    }
+  }
+  if (folder) {
+    *folder = device;
+  }
+  return device + "\\" + file;
 }
 
 }  // namespace b360storage

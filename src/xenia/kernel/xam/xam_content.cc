@@ -520,15 +520,6 @@ dword_result_t XamContentCreateInternal_entry(
 }
 DECLARE_XAM_EXPORT1(XamContentCreateInternal, kContent, kImplemented);
 
-dword_result_t XamContentOpenFile_entry(
-    dword_t user_index, lpstring_t root_name, lpstring_t path, dword_t flags,
-    lpdword_t disposition_ptr, lpdword_t license_mask_ptr,
-    pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
-  // TODO(gibbed): arguments assumed based on XamContentCreate.
-  return X_ERROR_FILE_NOT_FOUND;
-}
-DECLARE_XAM_EXPORT1(XamContentOpenFile, kContent, kStub);
-
 // Basically360: opens a content package by its path as a root - the 360's
 // dashboards open a game disc's dashboard art (\Device\CdRom0\NXEArt) as
 // NXEART: this way (dash.xex 9199 0x921FF26C: user 0, "NXEART", the path,
@@ -557,6 +548,19 @@ dword_result_t XamContentOpenFileInternal_entry(
   return result;
 }
 DECLARE_XAM_EXPORT1(XamContentOpenFileInternal, kContent, kSketchy);
+
+// Basically360: the same, as NXE opens the system package holding its
+// livepack.xex (user 0xFF, its root name, the path from
+// XamPackageManagerFindPackageContainingIndexedXEX, flags 0x04000043).
+dword_result_t XamContentOpenFile_entry(
+    dword_t user_index, lpstring_t root_name, lpstring_t path, dword_t flags,
+    lpdword_t disposition_ptr, lpdword_t license_mask_ptr,
+    pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  return XamContentOpenFileInternal_entry(user_index, root_name, path, flags,
+                                          disposition_ptr, license_mask_ptr,
+                                          overlapped_ptr);
+}
+DECLARE_XAM_EXPORT1(XamContentOpenFile, kContent, kSketchy);
 
 dword_result_t XamContentFlush_entry(lpstring_t root_name,
                                      pointer_t<XAM_OVERLAPPED> overlapped_ptr) {

@@ -578,7 +578,14 @@ dword_result_t XamUserGetMembershipTier_entry(dword_t user_index) {
 DECLARE_XAM_EXPORT1(XamUserGetMembershipTier, kUserProfiles, kImplemented);
 
 dword_result_t XamUserGetMembershipTierFromXUID_entry(qword_t xuid) {
-  const auto profile = kernel_state()->xam_state()->GetUserProfile(xuid);
+  auto profile = kernel_state()->xam_state()->GetUserProfile(xuid);
+  if (!profile && xuid != 0) {
+    // Basically360: the dashboards are handed the profile's online XUID
+    // (pretend Xbox LIVE), and Kinect dashboards ask for the tier with it
+    // (EcoLiveTier: Friends channel, Gold offers). Match it too, or the
+    // dashboard thinks the profile has no Xbox LIVE membership.
+    profile = kernel_state()->xam_state()->GetUserProfileLive(xuid);
+  }
   if (!profile) {
     return X_XAMACCOUNTINFO::AccountSubscriptionTier::kSubscriptionTierNone;
   }

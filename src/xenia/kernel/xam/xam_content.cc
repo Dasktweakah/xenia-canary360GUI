@@ -16,6 +16,7 @@
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_avatar_editor.h"
 #include "xenia/kernel/xam/b360_disc_tray.h"
 #include "xenia/kernel/xam/b360_relaunch.h"
 #include "xenia/kernel/xam/xam_content_device.h"
@@ -1022,6 +1023,11 @@ dword_result_t xeXamContentLaunchImage(dword_t user_index,
 
 dword_result_t XamContentLaunchImageFromFileInternal_entry(
     lpstring_t image_location, lpstring_t xex_name) {
+  // Basically360: NXE's Customize Avatar (its launch data set just before).
+  if (xex_name && b360::IsAvatarEditorName(xex_name.value()) &&
+      b360::LaunchAvatarEditor()) {
+    return X_ERROR_SUCCESS;
+  }
   return xeXamContentLaunchImage(XUserIndexNone, image_location, nullptr, NULL,
                                  xex_name, NULL);
 }
@@ -1106,6 +1112,24 @@ dword_result_t XamContentGetMetaDataInternal_entry(
   return X_ERROR_SUCCESS;
 }
 DECLARE_XAM_EXPORT1(XamContentGetMetaDataInternal, kContent, kImplemented);
+
+// Basically360: the Avatar Editor asks whether the user may use an avatar item
+// on the hard drive: always.
+dword_result_t XamContentQueryLicenseInternal_entry(
+    pointer_t<XCONTENT_DATA_INTERNAL> content_data_ptr, qword_t xuid,
+    lpdword_t license_mask_ptr) {
+  if (!content_data_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+  if (!kernel_state()->content_manager()->ContentExists(0, *content_data_ptr)) {
+    return X_ERROR_FILE_NOT_FOUND;
+  }
+  if (license_mask_ptr) {
+    *license_mask_ptr = 0xFFFFFFFF;
+  }
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamContentQueryLicenseInternal, kContent, kImplemented);
 
 dword_result_t XamContentGetAttributesInternal_entry(
     pointer_t<XCONTENT_DATA_INTERNAL> content_data_ptr,

@@ -19,6 +19,8 @@
 #include "xenia/emulator.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_avatar_editor.h"
+#include "xenia/kernel/xam/b360_avatar_store.h"
 #include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xam/content_manager.h"
 #include "xenia/memory.h"
@@ -58,6 +60,17 @@ uint32_t patched_copy_ = 0;
 constexpr char kOfflineSocial[] =
     "channel://BuiltIn.Social.Lua.Offline.xzp</definitionpath>";
 constexpr char kOnlineSocial[] = "channel://Dash.Social.lex</definitionpath>";
+// What follows the module's name is its argument: for Dash.Social.lex, what
+// its Avatar Store tile opens (XamLaunchURI). Without it the tile is dimmed.
+constexpr char kOnlineSocialWithStore[] =
+    "channel://Dash.Social.lex/avatareditor:</definitionpath>";
+static_assert(sizeof(kOnlineSocialWithStore) <= sizeof(kOfflineSocial));
+
+std::string OnlineSocial() {
+  return b360store::Enabled() && !AvatarEditorPath().empty()
+             ? kOnlineSocialWithStore
+             : kOnlineSocial;
+}
 }  // namespace
 
 std::filesystem::path OnlineDir() {
@@ -161,12 +174,15 @@ bool UseOnlineSocial(std::string* layout) {
   if (OnlineModulePath("dash.social.lex").empty()) {
     return false;
   }
+  const std::string online = OnlineSocial();
   bool found = false;
-  for (size_t p = layout->find(kOfflineSocial); p != std::string::npos;
-       p = layout->find(kOfflineSocial, p)) {
-    layout->replace(p, sizeof(kOfflineSocial) - 1, kOnlineSocial);
-    p += sizeof(kOnlineSocial) - 1;
-    found = true;
+  for (const std::string_view old : {kOfflineSocial, kOnlineSocial}) {
+    for (size_t p = layout->find(old); p != std::string::npos;
+         p = layout->find(old, p)) {
+      layout->replace(p, old.size(), online);
+      p += online.size();
+      found = true;
+    }
   }
   return found;
 }
@@ -184,12 +200,9 @@ uint32_t PatchDashHome(uint32_t section_address, uint32_t section_size) {
     return section_address;
   }
   const size_t old_length = sizeof(kOfflineSocial) - 1;
-  const size_t new_length = sizeof(kOnlineSocial) - 1;
-  // The same length: the rest filled with an XML comment.
-  std::string replacement = kOnlineSocial;
-  replacement += "<!--";
-  replacement.append(old_length - new_length - 7, ' ');
-  replacement += "-->";
+  // The same length: the rest filled with spaces.
+  std::string replacement = OnlineSocial();
+  replacement.resize(old_length, ' ');
   auto* memory = kernel_state()->memory();
   const uint8_t* source =
       memory->TranslateVirtual<const uint8_t*>(section_address);

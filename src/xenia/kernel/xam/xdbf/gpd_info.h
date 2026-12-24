@@ -81,19 +81,41 @@ struct X_XDBF_GPD_ACHIEVEMENT {
 static_assert_size(X_XDBF_GPD_ACHIEVEMENT, 0x1C);
 
 // Basically360: an avatar award kept in a title's GPD (section 6, the
-// console's avatar award namespace; its id the award id), then its name, what
-// it is and how to earn it (UTF-16, big-endian, each ending in 0).
+// console's avatar award namespace), then its name, what it is and how to earn
+// it (UTF-16, big-endian, each ending in 0). Its id is the award id, with the
+// body (1 male, 2 female) above it for the second of an award's two items.
 struct X_XDBF_GPD_AVATARAWARD {
   xe::be<uint32_t> magic;  // the struct's size
+  // The item's 16-byte asset ID (as avatars wear it).
+  xe::be<uint32_t> clothing_type;
+  xe::be<uint16_t> award_id;
+  uint8_t asset_hash[6];
+  xe::be<uint32_t> title_id;
+  xe::be<uint32_t> image_id;
+  xe::be<uint32_t> flags;  // kAchieved once earned
+  // (a FILETIME, only 4-aligned here)
+  xe::be<uint32_t> unlock_time_high;
+  xe::be<uint32_t> unlock_time_low;
+  xe::be<uint32_t> sub_category;
+  xe::be<uint32_t> colorizable;
+
+  // 1 male, 2 female, 3 both.
+  uint32_t body() const { return asset_hash[1] & 0xF; }
+};
+static_assert_size(X_XDBF_GPD_AVATARAWARD, 0x2C);
+
+// (how builds before the Avatar Editor kept them, without the asset ID)
+struct X_XDBF_GPD_AVATARAWARD_OLD {
+  xe::be<uint32_t> magic;
   xe::be<uint32_t> clothing_type;
   xe::be<uint32_t> award_id;
   xe::be<uint32_t> title_id;
   xe::be<uint32_t> image_id;
-  xe::be<uint32_t> flags;  // kAchieved once earned
+  xe::be<uint32_t> flags;
   xe::be<uint64_t> unlock_time;
   xe::be<uint64_t> reserved;
 };
-static_assert_size(X_XDBF_GPD_AVATARAWARD, 0x28);
+static_assert_size(X_XDBF_GPD_AVATARAWARD_OLD, 0x28);
 
 struct X_XDBF_GPD_TITLE_PLAYED {
   xe::be<uint32_t> title_id;

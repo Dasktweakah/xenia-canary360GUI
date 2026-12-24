@@ -421,16 +421,20 @@ dword_result_t XamProfileGetLiveLegalLocale_entry(qword_t xuid,
                                                   lpu16string_t buffer) {
   const auto user = kernel_state()->xam_state()->GetUserProfileLive(xuid);
 
+  // Basically360: a profile made here has neither: the console's own, or the
+  // Avatar Editor asks for "zz-ZZ".
   const uint8_t country_id =
-      user ? user->GetCountry()
-           : kernel_state()->xconfig()->ReadSetting<uint8_t>(
-                 XCONFIG_USER_CATEGORY, XCONFIG_USER_COUNTRY);
+      user && user->GetCountry()
+          ? user->GetCountry()
+          : kernel_state()->xconfig()->ReadSetting<uint8_t>(
+                XCONFIG_USER_CATEGORY, XCONFIG_USER_COUNTRY);
 
   const uint32_t desired_language =
-      user ? user->GetLanguage()
-           : kernel_state()->xconfig()->ReadSetting<uint32_t>(
-                 XCONFIG_USER_CATEGORY,
-                 XCONFIG_USER_CATEGORY_ENTRIES::XCONFIG_USER_LANGUAGE);
+      user && user->GetLanguage()
+          ? user->GetLanguage()
+          : kernel_state()->xconfig()->ReadSetting<uint32_t>(
+                XCONFIG_USER_CATEGORY,
+                XCONFIG_USER_CATEGORY_ENTRIES::XCONFIG_USER_LANGUAGE);
 
   return XamGetOnlineLanguageAndCountryString_entry(
       desired_language, country_id, buffer_length, buffer);

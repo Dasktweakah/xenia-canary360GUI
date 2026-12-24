@@ -22,6 +22,8 @@
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_avatar_editor.h"
+#include "xenia/kernel/xam/b360_avatar_store.h"
 #include "xenia/kernel/xam/b360_bridge.h"
 #include "xenia/kernel/xam/b360_dash_switch.h"
 #include "xenia/kernel/xam/b360_disc_tray.h"
@@ -159,6 +161,11 @@ std::optional<std::string> B360LiveHive(const std::string& name) {
   if (!cvars::b360_local_live) {
     return std::nullopt;
   }
+  // The Avatar Editor's Avatar Store has its own pages, whatever the
+  // dashboard's are.
+  if (auto v = b360store::HiveValue(name)) {
+    return v;
+  }
   // The pretend web host's livehive.txt first (the dashboard only).
   if (auto v = b360web::HiveOverride(name)) {
     return v;
@@ -264,7 +271,9 @@ dword_result_t XamGetLiveHiveValueA_entry(
   // Basically360: the old dashboards (NXE 9199) ask from their own (title)
   // process, not a system one, so with b360_local_live any dashboard asking
   // is answered.
-  if (unk == -1 && kernel_state()->emulator()->title_id() == kDashboardID &&
+  // (The console's Avatar Editor as well.)
+  const uint32_t title_id = kernel_state()->emulator()->title_id();
+  if (unk == -1 && (title_id == kDashboardID || title_id == kAvatarEditorID) &&
       (type == 2 || cvars::b360_local_live)) {
     return XamQueryLiveHiveA_entry(feature_name, value_ptr, value_buffer_size,
                                    overlapped_ptr);
@@ -331,7 +340,9 @@ dword_result_t XamGetLiveHiveValueW_entry(
   // Basically360: the old dashboards (NXE 9199) ask from their own (title)
   // process, not a system one, so with b360_local_live any dashboard asking
   // is answered.
-  if (unk == -1 && kernel_state()->emulator()->title_id() == kDashboardID &&
+  // (The console's Avatar Editor as well.)
+  const uint32_t title_id = kernel_state()->emulator()->title_id();
+  if (unk == -1 && (title_id == kDashboardID || title_id == kAvatarEditorID) &&
       (type == 2 || cvars::b360_local_live)) {
     return XamQueryLiveHiveW_entry(feature_name, value_ptr, value_buffer_size,
                                    overlapped_ptr);
@@ -676,6 +687,8 @@ DECLARE_XAM_EXPORT1(XamLoaderGetLaunchData, kNone, kSketchy);
 // dashboard." first; whatever started Xenia (the Basically360 dashboard) is
 // what the player goes back to. Does not return.
 [[noreturn]] static void ExitToDashboard() {
+  // The Avatar Editor, opened from a dashboard: back to it, faded over.
+  b360::LeaveAvatarEditor(false);
   // Started beside the 360's own dashboard, which is waiting (resident): just
   // close - it comes back by itself.
   if (cvars::b360_return_to == "resident") {
@@ -796,6 +809,7 @@ static void LaunchDashboard(uint32_t flags) {
   if (is_dashboard) {
     b360::RelaunchXenia(b360::CommandLineTarget(), cvars::b360_return_to);
   }
+  b360::LeaveAvatarEditor(true);
   ExitToDashboard();
 }
 
@@ -1667,6 +1681,28 @@ dword_result_t XamLaunchURI_entry(dword_t user_index, lpstring_t uri_ptr,
         "XamLaunchURI(user {}, \"{}\", flags {:08X}) -> Basically360's "
         "keyboard, then the Store's list",
         user_index.value(), uri, flags.value());
+    if (overlapped_ptr) {
+      kernel_state()->CompleteOverlappedImmediate(overlapped_ptr,
+                                                  X_ERROR_SUCCESS);
+      return X_E_PENDING;
+    }
+    return X_ERROR_SUCCESS;
+  }
+  // The Avatar Editor's own scheme (xam 17559's table of titles, 0x81637700),
+  // with one of its pages after it: the Avatar Store when there's none.
+  constexpr std::string_view kEditorScheme = "avatareditor:";
+  if (uri.size() >= kEditorScheme.size() &&
+      xe::utf8::equal_case(uri.substr(0, kEditorScheme.size()),
+                           kEditorScheme) &&
+      kernel_state()->title_id() == kDashboardID) {
+    const std::string place = uri.substr(kEditorScheme.size());
+    XELOGI("XamLaunchURI(user {}, \"{}\", flags {:08X}) -> the Avatar Editor",
+           user_index.value(), uri, flags.value());
+    if (!b360::LaunchAvatarEditorAt(
+            user_index, 0,
+            place.empty() ? u"storelist:storefront" : xe::to_utf16(place))) {
+      return X_E_FAIL;
+    }
     if (overlapped_ptr) {
       kernel_state()->CompleteOverlappedImmediate(overlapped_ptr,
                                                   X_ERROR_SUCCESS);

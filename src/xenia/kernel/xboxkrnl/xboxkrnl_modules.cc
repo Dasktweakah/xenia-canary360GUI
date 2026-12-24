@@ -16,6 +16,7 @@
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_dash_switch.h"
 #include "xenia/kernel/xam/b360_online.h"
+#include "xenia/kernel/xam/b360_social_lua.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 #include "xenia/xbox.h"
 
@@ -119,6 +120,10 @@ dword_result_t XexGetModuleSection_entry(lpvoid_t hmodule, lpstring_t name,
       if (module.get() == kernel_state()->GetExecutableModule().get()) {
         section_data = xam::b360::PatchDashSection(name.value(), section_data,
                                                    &section_size);
+        if (kernel_state()->title_id() == kDashboardID) {
+          section_data = xam::b360::PatchSocialSection(
+              name.value(), section_data, &section_size);
+        }
       } else if (kernel_state()->title_id() == kDashboardID &&
                  (xe::utf8::equal_case(module->name(), "xam") ||
                   xe::utf8::equal_case(module->name(), "xam.xex")) &&

@@ -16,6 +16,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/xam/b360_avatar_editor.h"
 #include "xenia/kernel/xam/b360_bridge.h"
 #include "xenia/kernel/xam/b360_live_web.h"
 #include "xenia/kernel/xam/b360_title_storage.h"
@@ -457,6 +458,9 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
              buffer_length);
       return X_E_SUCCESS;
     }
+  }
+  if (b360::AnswerAvatarCheck(message, buffer_ptr, buffer_length)) {
+    return X_E_SUCCESS;
   }
   // Basically360: the Blades dashboards' own Xbox LIVE client asks for title
   // storage files (livepack.xex, mediasite.xzp) through packed calls.

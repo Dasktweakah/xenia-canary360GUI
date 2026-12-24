@@ -23,6 +23,7 @@
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_bridge.h"
+#include "xenia/kernel/xam/b360_dash_switch.h"
 #include "xenia/kernel/xam/b360_disc_tray.h"
 #include "xenia/kernel/xam/b360_live_web.h"
 #include "xenia/kernel/xam/b360_online.h"
@@ -769,6 +770,35 @@ void XamLoaderLaunchTitle_entry(lpstring_t raw_name_ptr, dword_t flags) {
 }
 DECLARE_XAM_EXPORT1(XamLoaderLaunchTitle, kNone, kSketchy);
 
+// Basically360: (back) to the dashboard with the launch data set just before.
+// Does not return.
+static void LaunchDashboard(uint32_t flags) {
+  auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
+  auto& loader_data = xam->loader_data();
+  const bool is_dashboard = kernel_state()->title_id() == kDashboardID;
+  std::string dump;
+  for (size_t i = 0; i < std::min<size_t>(loader_data.launch_data.size(), 96);
+       ++i) {
+    dump += fmt::format("{:02X}", loader_data.launch_data[i]);
+  }
+  XELOGI(
+      "Basically360: to the dashboard (flags {:08X}, {} bytes of "
+      "launch data: {})",
+      flags, loader_data.launch_data.size(), dump);
+  if (is_dashboard ||
+      (!cvars::b360_return_to.empty() && cvars::b360_return_to != "resident")) {
+    // The next Xenia (the dashboard again) picks the launch data up.
+    loader_data.host_path.clear();
+    loader_data.launch_path.clear();
+    loader_data.launch_flags = flags;
+    xam->SaveLoaderData();
+  }
+  if (is_dashboard) {
+    b360::RelaunchXenia(b360::CommandLineTarget(), cvars::b360_return_to);
+  }
+  ExitToDashboard();
+}
+
 // Basically360: XamLoaderLaunchTitleEx (xam 0x816A0D70: path, mount root,
 // command line, flags). With a path it's XamLoaderLaunchTitle. Without one it
 // goes (back) to the dashboard with the launch data set just before - how the
@@ -790,32 +820,66 @@ void XamLoaderLaunchTitleEx_entry(lpstring_t path, lpstring_t mount_root,
     LaunchTitlePath("\\Device\\Cdrom0\\default.xex", flags);
     return;
   }
-  auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
-  auto& loader_data = xam->loader_data();
-  const bool is_dashboard = kernel_state()->title_id() == kDashboardID;
-  std::string dump;
-  for (size_t i = 0; i < std::min<size_t>(loader_data.launch_data.size(), 96);
-       ++i) {
-    dump += fmt::format("{:02X}", loader_data.launch_data[i]);
-  }
-  XELOGI(
-      "XamLoaderLaunchTitleEx: to the dashboard (flags {:08X}, {} bytes of "
-      "launch data: {})",
-      uint32_t(flags), loader_data.launch_data.size(), dump);
-  if (is_dashboard ||
-      (!cvars::b360_return_to.empty() && cvars::b360_return_to != "resident")) {
-    // The next Xenia (the dashboard again) picks the launch data up.
-    loader_data.host_path.clear();
-    loader_data.launch_path.clear();
-    loader_data.launch_flags = flags;
-    xam->SaveLoaderData();
-  }
-  if (is_dashboard) {
-    b360::RelaunchXenia(b360::CommandLineTarget(), cvars::b360_return_to);
-  }
-  ExitToDashboard();
+  LaunchDashboard(flags);
 }
 DECLARE_XAM_EXPORT1(XamLoaderLaunchTitleEx, kNone, kSketchy);
+
+// Basically360: the Guide's buttons that open one of the dashboard's pages
+// (System Settings, Music Library, My Games, Xbox Home...: 17559's hud.xex
+// 0x913E63A8) ask this first (xam 0x8169D250): 1 = "This will end your current
+// session" has to be confirmed - over a game, or while the dashboard is in the
+// middle of something (its context 6).
+dword_result_t XamLoaderShouldConfirmReboot_entry(const ppc_context_t& ctx) {
+  constexpr uint32_t kDashContextConfirm = 6;
+  return ctx->kernel_state->title_id() != kDashboardID ||
+         ctx->kernel_state->dash_context_ == kDashContextConfirm;
+}
+DECLARE_XAM_EXPORT1(XamLoaderShouldConfirmReboot, kNone, kImplemented);
+
+// Basically360: then this (xam 0x816A1330), with the dashboard's launch data:
+// {0, command, user, ...}, 0x3FC bytes. The console's xam keeps it, and when
+// the dashboard is what's running tells it with notification 0x80040016 (user
+// << 16 | command): NXE, Kinect and Metro read the launch data and open the
+// page themselves. Otherwise (a game; the dashboard's context 5) the dashboard
+// is started with that launch data. Blades has no such notification, so it's
+// started again too, at its home: nothing else is ever asked of it. The
+// console's own xam (b360_xam_lle) can't tell that the dashboard is running -
+// it isn't the one that started it - so these two are always Xenia's.
+void XamLoaderRebootToDash_entry(lpvoid_t data, const ppc_context_t& ctx) {
+  constexpr uint32_t kLaunchDataSize = 0x3FC;
+  constexpr uint32_t kDashContextRestart = 5;
+  constexpr uint32_t kNotificationDashCommand = 0x80040016;
+  // (left out of the flags for this command)
+  constexpr uint32_t kCommandNoFlag = 0x48;
+
+  auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
+  auto& launch_data = xam->loader_data().launch_data;
+  launch_data.assign(data.as<uint8_t*>(),
+                     data.as<uint8_t*>() + kLaunchDataSize);
+  const uint32_t command =
+      xe::load_and_swap<uint32_t>(launch_data.data() + 0x4);
+  const uint32_t user = xe::load_and_swap<uint32_t>(launch_data.data() + 0x8);
+
+  if (kernel_state()->title_id() == kDashboardID) {
+    const bool has_commands = b360::DashBuild() >= b360::kFirstDashWithCommands;
+    if (has_commands &&
+        ctx->kernel_state->dash_context_ != kDashContextRestart) {
+      XELOGI("XamLoaderRebootToDash: command {} (user {}) to the dashboard",
+             command, user);
+      kernel_state()->BroadcastNotification(kNotificationDashCommand,
+                                            (user << 16) | command);
+      return;
+    }
+    XELOGI(
+        "XamLoaderRebootToDash: command {} (user {}), dashboard started again",
+        command, user);
+    if (b360::RestartDash(has_commands)) {
+      return;
+    }
+  }
+  LaunchDashboard(command == kCommandNoFlag ? 0 : 0x100000);
+}
+DECLARE_XAM_EXPORT1(XamLoaderRebootToDash, kNone, kSketchy);
 
 void XamLoaderTerminateTitle_entry() {
   // Basically360: exit to the dashboard straight away, no message.
@@ -1470,11 +1534,12 @@ bool SearchAppHere() {
 std::string DashUri(std::string uri) {
   const bool online = DashUriOnline();
   for (int step = 0; step < 6; step++) {
+    // ("musiclibrary" alone is one too: Metro's own, for the Guide's System
+    // Music Player)
     const size_t colon = uri.find(':');
-    if (colon == std::string::npos) {
-      break;
-    }
     std::string scheme = uri.substr(0, colon);
+    const std::string rest =
+        colon == std::string::npos ? "" : uri.substr(colon + 1);
     for (auto& c : scheme) {
       if (c >= 'A' && c <= 'Z') {
         c = static_cast<char>(c - 'A' + 'a');
@@ -1512,7 +1577,7 @@ std::string DashUri(std::string uri) {
     std::string to = hit->to;
     const size_t at = to.find("%s");
     if (at != std::string::npos) {
-      to.replace(at, 2, uri.substr(colon + 1));
+      to.replace(at, 2, rest);
     }
     uri = to;
   }

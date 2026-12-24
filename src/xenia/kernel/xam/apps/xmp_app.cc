@@ -1745,6 +1745,16 @@ X_HRESULT XmpApp::DispatchMessageSync(uint32_t message, uint32_t buffer_ptr,
       }
       return X_E_SUCCESS;
     }
+    case 0x00070054: {
+      // Basically360: {client}, sent by every dashboard from 5787 on before it
+      // opens its music library (NXE and Kinect go to their home page if it
+      // fails). xam (17559, 0x81702170) lets go of what an earlier library
+      // left behind and answers success; nothing is kept here.
+      if (!buffer || *reinterpret_cast<const xe::be<uint32_t>*>(buffer)) {
+        return X_E_INVALIDARG;
+      }
+      return X_E_SUCCESS;
+    }
     case 0x00070053: {
       // Called on the blades dashboard Version 4532-5787 after clicking on the
       // picture or video library. It only receives buffer

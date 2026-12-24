@@ -87,6 +87,9 @@ class XamOverlayDrawer final : public ui::UIDrawer {
   uint32_t dumped_nonzero_ = 0;
   uint32_t dumped_frames_ = 0;
   bool logged_ = false;
+  // How many of xam's frames had run when the overlay was last off: the
+  // surface is laid again from the first one drawn after those.
+  uint32_t frames_before_ = 0;
   // The dim behind xam's windows, drawn on its own under the surface: whether
   // the surface has its backdrop now, and since when (it comes in over 200 ms
   // as a window opens, as on the console).

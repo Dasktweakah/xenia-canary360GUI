@@ -19,6 +19,7 @@
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
 #include "xenia/emulator.h"
+#include "xenia/gpu/command_processor.h"
 #include "xenia/gpu/texture_address.h"
 #include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_video.h"
@@ -614,6 +615,16 @@ void XamOverlayDrawer::Draw(ui::UIDrawContext& context) {
   // closed - it isn't laid over the title any more, or a still of the title
   // would stay on top.)
   if (surface.ms_since_set > 500 && !kernel::xam::b360::XamLleUiActive()) {
+    frames_before_ = surface.frames_run;
+    return;
+  }
+  // As a window opens, the surface still holds what was there before (the
+  // first time, an old frame of the title in another width: stripes; then, the
+  // last window closing) until the GPU has drawn xam's first frame - or its
+  // second, with the resolves read back a frame late.
+  const uint32_t frames_late =
+      gpu::GetReadbackResolveMode() == gpu::ReadbackResolveMode::kFast ? 1 : 0;
+  if (surface.frames_drawn <= frames_before_ + frames_late) {
     return;
   }
   // A YCbCr title (the Kinect dashboard's video player) is given to xam

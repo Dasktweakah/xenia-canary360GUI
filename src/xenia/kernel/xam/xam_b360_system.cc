@@ -21,6 +21,7 @@
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_online.h"
+#include "xenia/kernel/xam/b360_title_storage.h"
 #include "xenia/kernel/xam/b360_xamres.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xam/xam_state.h"
@@ -262,14 +263,32 @@ dword_result_t XamPackageManagerGetExperienceMode_entry(lpdword_t mode) {
 }
 DECLARE_XAM_EXPORT1(XamPackageManagerGetExperienceMode, kNone, kStub);
 
-// 0x816E8D40: the system package holding an indexed XEX (message 0x25002) -
-// there are none here.
+// 0x816E8D40: the system package holding an indexed XEX (message 0x25002):
+// (name, path buffer, its size in characters, out). NXE looks for its
+// livepack.xex this way, opens the package with XamContentOpenFile and loads
+// <root>:\livepack.xex from it. Here the "package" is the folder
+// b360storage::SystemFilePath picks for the running dashboard.
 dword_result_t XamPackageManagerFindPackageContainingIndexedXEX_entry(
-    dword_t a, dword_t b, dword_t c, lpvoid_t out) {
+    lpstring_t name, lpvoid_t buffer, dword_t buffer_chars, lpdword_t out) {
   if (!out) {
     return X_E_INVALIDARG;
   }
-  return X_HRESULT_FROM_WIN32(X_ERROR_FILE_NOT_FOUND);
+  std::string folder;
+  const std::string file =
+      name ? b360storage::SystemFilePath(
+                 std::string(xe::utf8::find_name_from_guest_path(name.value())),
+                 &folder)
+           : std::string();
+  if (file.empty() || !buffer || folder.size() + 1 > buffer_chars) {
+    return X_HRESULT_FROM_WIN32(X_ERROR_FILE_NOT_FOUND);
+  }
+  std::memcpy(buffer, folder.c_str(), folder.size() + 1);
+  *out = 0;
+  XELOGI(
+      "Basically360: XamPackageManagerFindPackageContainingIndexedXEX({}) "
+      "-> {}",
+      name.value(), folder);
+  return 0;
 }
 DECLARE_XAM_EXPORT1(XamPackageManagerFindPackageContainingIndexedXEX, kNone,
                     kStub);
@@ -367,7 +386,10 @@ dword_result_t XdfLoadXex_entry(lpstring_t name, dword_t overlapped_ptr,
   *hmodule_ptr = 0;
   const std::string module_name(
       xe::utf8::find_name_from_guest_path(name.value()));
-  const std::string path = b360::OnlineModulePath(module_name);
+  std::string path = b360::OnlineModulePath(module_name);
+  if (path.empty()) {
+    path = b360storage::SystemFilePath(module_name);
+  }
   const uint32_t hmodule = LoadOnlineModule(path);
   if (hmodule) {
     *hmodule_ptr = hmodule;
@@ -400,7 +422,11 @@ dword_result_t XdfLoadXexFromCache_entry(lpstring_t name, dword_t flags,
   *hmodule_ptr = 0;
   const std::string module_name(
       xe::utf8::find_name_from_guest_path(name.value()));
-  const std::string path = b360::OnlineModulePath(module_name);
+  std::string path = b360::OnlineModulePath(module_name);
+  if (path.empty()) {
+    // NXE/Kinect's livepack.xex: the pretend Xbox LIVE's system files.
+    path = b360storage::SystemFilePath(module_name);
+  }
   const uint32_t hmodule = LoadOnlineModule(path);
   if (!hmodule) {
     XELOGW("Basically360: XdfLoadXexFromCache({}) - {}", name.value(),

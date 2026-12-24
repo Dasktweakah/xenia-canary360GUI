@@ -11,6 +11,7 @@
 
 #include <atomic>
 #include <cstring>
+#include <iterator>
 #include <string>
 #include <system_error>
 #include <vector>
@@ -23,6 +24,7 @@
 #include "xenia/base/utf8.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/title_id_utils.h"
+#include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_dash_switch.h"
 #include "xenia/kernel/xam/b360_relaunch.h"
@@ -201,6 +203,100 @@ bool AsksForAvatarEditor(uint32_t return_address) {
     }
   }
   return false;
+}
+
+bool AnswerAvatarCheck(uint32_t message, uint32_t buffer_ptr,
+                       uint32_t buffer_length) {
+  constexpr uint32_t kMessage = 0x0005012B, kFunction = 0x716;
+  constexpr uint32_t kResults = 0x2C, kResultsSize = 0x30;
+  if (message != kMessage || buffer_length != 0x28 || !buffer_ptr ||
+      !AvatarEditorRunning()) {
+    return false;
+  }
+  auto memory = kernel_state()->memory();
+  const auto word = [&](uint32_t address) {
+    return memory->LookupHeap(address)
+               ? xe::load_and_swap<uint32_t>(memory->TranslateVirtual(address))
+               : 0;
+  };
+  const uint32_t block = word(buffer_ptr);
+  const uint32_t results = block ? word(block + kResults) : 0;
+  if (!results || word(block) != kFunction || !word(block + kResultsSize)) {
+    return false;
+  }
+  *memory->TranslateVirtual<uint8_t*>(results) = 1;
+  return true;
+}
+
+void PatchAvatarEditor(UserModule* module) {
+  if (!module || module->title_id() != kAvatarEditorID) {
+    return;
+  }
+  // The Gamer Picture page's small pictures (0x920F4F28, a worker thread): it
+  // uses up the drawn picture, then marks it done. A picture not done one
+  // frame later is drawn again with a second worker; when the first is only
+  // slow to start, one of the two finds no picture left and reads address 0.
+  // The same code, but with no picture it goes straight to "done".
+  constexpr uint32_t kStart = 0x920F4F68;
+  static constexpr uint32_t kOld[] = {
+      0x4BFC43B1,  // bl MakePicture (r3 = the drawn picture)
+      0x817F0000,  // lwz r11, 0(r31)
+      0x7C7E1B78,  // mr r30, r3
+      0x396B013F,  // addi r11, r11, 0x13F
+      0x556B103A,  // slwi r11, r11, 2
+      0x7D4BF82E,  // lwzx r10, r11, r31
+      0x2B0A0000,  // cmplwi cr6, r10, 0
+      0x419A0020,  // beq cr6, past the next six
+      0x5543003E,  // clrrwi r3, r10, 0
+      0x4802823D,  // bl Release
+      0x817F0000,  // lwz r11, 0(r31)
+      0x39400000,  // li r10, 0
+      0x396B013F,  // addi r11, r11, 0x13F
+      0x556B103A,  // slwi r11, r11, 2
+      0x7D4BF92E,  // stwx r10, r11, r31
+  };
+  static constexpr uint32_t kNew[] = {
+      0x2B030000,  // cmplwi cr6, r3, 0
+      0x3BC0FFFF,  // li r30, -1
+      0x419A0094,  // beq cr6, 0x920F5004 (mark it done, leave)
+      0x4BFC43A5,  // bl MakePicture
+      0x7C7E1B78,  // mr r30, r3
+      0x817F0000,  // lwz r11, 0(r31)
+      0x396B013F,  // addi r11, r11, 0x13F
+      0x556B103A,  // slwi r11, r11, 2
+      0x7C6BF82E,  // lwzx r3, r11, r31
+      0x4802823D,  // bl Release
+      0x817F0000,  // lwz r11, 0(r31)
+      0x39400000,  // li r10, 0
+      0x396B013F,  // addi r11, r11, 0x13F
+      0x556B103A,  // slwi r11, r11, 2
+      0x7D4BF92E,  // stwx r10, r11, r31
+  };
+  static_assert(std::size(kOld) == std::size(kNew));
+  auto* memory = kernel_state()->memory();
+  auto* heap = memory->LookupHeap(kStart);
+  uint32_t protect = 0;
+  if (!heap || !heap->QueryProtect(kStart, &protect) ||
+      !(protect & kMemoryProtectRead)) {
+    return;
+  }
+  for (size_t i = 0; i < std::size(kOld); ++i) {
+    if (xe::load_and_swap<uint32_t>(memory->TranslateVirtual(
+            kStart + static_cast<uint32_t>(i) * 4)) != kOld[i]) {
+      XELOGW(
+          "Basically360: this AvatarEditor.xex isn't 17559's; left as it is");
+      return;
+    }
+  }
+  const uint32_t page = heap->page_size();
+  heap->Protect(kStart & ~(page - 1), page,
+                kMemoryProtectRead | kMemoryProtectWrite);
+  for (size_t i = 0; i < std::size(kNew); ++i) {
+    xe::store_and_swap<uint32_t>(
+        memory->TranslateVirtual(kStart + static_cast<uint32_t>(i) * 4),
+        kNew[i]);
+  }
+  XELOGI("Basically360: Avatar Editor's small pictures: second worker guarded");
 }
 
 }  // namespace b360

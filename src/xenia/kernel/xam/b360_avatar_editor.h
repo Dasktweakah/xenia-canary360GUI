@@ -16,6 +16,7 @@
 
 namespace xe {
 namespace kernel {
+class UserModule;
 namespace xam {
 namespace b360 {
 
@@ -54,6 +55,17 @@ bool LeaveAvatarEditor(bool keep_launch_data);
 // return_address goes on to AvatarEditor.xex and the editor is there. (Flag 2
 // for every caller would also start Kinect's hand cursor.)
 bool AsksForAvatarEditor(uint32_t return_address);
+
+// The editor's question to Xbox LIVE (XLiveBase service 0x12B) before a photo
+// of the avatar becomes the gamer picture: whether it's the avatar LIVE has.
+// The answer is yes. (block = the packed call, as in b360_title_storage.cc.)
+// False when it's another question.
+bool AnswerAvatarCheck(uint32_t message, uint32_t buffer_ptr,
+                       uint32_t buffer_length);
+
+// Called when a title's module has loaded, before it runs: the editor gets a
+// guard against a race between two of its own threads. Nothing for others.
+void PatchAvatarEditor(UserModule* module);
 
 }  // namespace b360
 }  // namespace xam

@@ -282,7 +282,8 @@ void ReadPackageNames(const std::filesystem::path& path, Item* item) {
     std::string out = xe::to_utf8(text);
     std::replace_if(
         out.begin(), out.end(), [](char c) { return uint8_t(c) < 0x20; }, ' ');
-    return out;
+    // Remade packages say "/Fez".
+    return out.starts_with('/') ? out.substr(1) : out;
   };
   const auto& metadata = header->content_metadata;
   if (auto title = line(metadata.display_name(XLanguage::kEnglish));
@@ -296,6 +297,18 @@ void ReadPackageNames(const std::filesystem::path& path, Item* item) {
   }
 }
 
+// Everything in a folder; false when it (or its drive, partway) can't be read.
+bool List(const std::filesystem::path& path,
+          std::vector<std::filesystem::directory_entry>* entries) {
+  std::error_code ec;
+  std::filesystem::directory_iterator it(path, ec);
+  while (!ec && it != std::filesystem::directory_iterator()) {
+    entries->push_back(*it);
+    it.increment(ec);
+  }
+  return !ec;
+}
+
 // Reads one item folder.
 Folder ReadFolder(const std::filesystem::path& path, const std::string& shelf,
                   const std::string& name, int64_t stamp, Known* known) {
@@ -307,8 +320,9 @@ Folder ReadFolder(const std::filesystem::path& path, const std::string& shelf,
   folder.stamp = stamp;
   std::vector<File> assets, pictures, boxes;
   std::set<std::string> pages;
-  std::error_code ec;
-  for (const auto& entry : std::filesystem::directory_iterator(path, ec)) {
+  std::vector<std::filesystem::directory_entry> files;
+  List(path, &files);
+  for (const auto& entry : files) {
     const std::string file = xe::path_to_utf8(entry.path().filename());
     const std::string lower = utf8::lower_ascii(file);
     if (const std::string id = PackageId(lower); !id.empty()) {
@@ -713,12 +727,19 @@ void Look(Known known) {
   bool changed = false;
   std::error_code ec;
   std::set<std::string> shelves;
-  std::filesystem::directory_iterator top(root, ec);
-  if (ec) {
-    // (a drive that isn't there: what the list says stays)
-    XELOGW("Basically360 avatar items: can't open {}", xe::path_to_utf8(root));
+  // (A drive that isn't there, or goes away: what the list says stays.)
+  const auto give_up = [&](const std::filesystem::path& path) {
+    XELOGW("Basically360 avatar items: can't read {}", xe::path_to_utf8(path));
+    if (changed) {
+      Publish(known);
+      Save(known);
+    }
     std::lock_guard<std::mutex> lock(mutex_);
     looking_ = false;
+  };
+  std::vector<std::filesystem::directory_entry> top;
+  if (!List(root, &top)) {
+    give_up(root);
     return;
   }
   for (const auto& shelf_entry : top) {
@@ -729,8 +750,12 @@ void Look(Known known) {
     shelves.insert(shelf);
     auto& folders = known.shelves[shelf];
     std::set<std::string> names;
-    for (const auto& entry :
-         std::filesystem::directory_iterator(shelf_entry.path(), ec)) {
+    std::vector<std::filesystem::directory_entry> entries;
+    if (!List(shelf_entry.path(), &entries)) {
+      give_up(shelf_entry.path());
+      return;
+    }
+    for (const auto& entry : entries) {
       if (!entry.is_directory(ec)) {
         continue;
       }

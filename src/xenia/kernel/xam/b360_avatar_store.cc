@@ -17,6 +17,7 @@
 #include <mutex>
 #include <set>
 #include <thread>
+#include <tuple>
 
 #include "xenia/base/logging.h"
 #include "xenia/base/memory.h"
@@ -34,6 +35,7 @@
 #include "xenia/kernel/xam/b360_avatar_items.h"
 #include "xenia/kernel/xam/b360_live_web.h"
 #include "xenia/kernel/xam/b360_xamlle.h"
+#include "xenia/kernel/xam/xam_content_device.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/memory.h"
 
@@ -261,11 +263,18 @@ std::string FindGames(const Collection& items, const Question& question) {
     const auto& [name, title_id] = found[i];
     const std::string media = TitleMedia(title_id);
     const std::string box = fmt::format("title/{:08x}.jpg", title_id);
+    std::string images;
+    if (items.boxes.count(title_id)) {
+      images = Image(33, 23, media, box) + Image(25, 22, media, box);
+    } else if (asked.empty()) {
+      // One of its items' pictures: fine in the list of games, but too small
+      // for the backdrop of the game's own page (which takes any picture).
+      images = Image(25, 22, media, box);
+    }
     entries += fmt::format(
-        "<a:entry><a:id>urn:uuid:{}</a:id><a:title>{}</a:title><images>{}{}"
-        "</images></a:entry>",
-        media, Escaped(name), Image(33, 23, media, box),
-        Image(25, 22, media, box));
+        "<a:entry><a:id>urn:uuid:{}</a:id><a:title>{}</a:title>"
+        "<images>{}</images></a:entry>",
+        media, Escaped(name), images);
   }
   return Feed(entries, found.size(), page.to - page.from);
 }
@@ -375,9 +384,12 @@ std::string FindGameOffers(const Collection& items, const Question& question) {
       }
     }
     if (question.Number("orderby") == 6) {
-      std::stable_sort(
-          found.begin(), found.end(),
-          [](const Item* a, const Item* b) { return a->ratings > b->ratings; });
+      // (The newest first; those without a date by how liked they are.)
+      std::stable_sort(found.begin(), found.end(),
+                       [](const Item* a, const Item* b) {
+                         return std::tie(a->start_date, a->ratings) >
+                                std::tie(b->start_date, b->ratings);
+                       });
     } else {
       std::vector<std::pair<std::string, const Item*>> named;
       named.reserve(found.size());
@@ -433,14 +445,6 @@ const Item* Favourite(const std::vector<const Item*>& list) {
     }
   }
   return best;
-}
-
-std::vector<const Item*> AllOf(const Collection& items) {
-  std::vector<const Item*> all;
-  for (const auto& item : items.items) {
-    all.push_back(&item);
-  }
-  return all;
 }
 
 std::string ItemPicture(const Item& item) { return "item/" + item.id + ".png"; }
@@ -521,9 +525,6 @@ std::vector<Featured> FeaturedOf(const Collection& items) {
     }
     return picked;
   };
-  if (const Item* popular = Favourite(AllOf(items))) {
-    shown.insert(popular);
-  }
   const auto picked_games = pick(
       games, [&](uint32_t id) { return items.games.at(id); },
       [](uint32_t id) { return "title:urn:uuid:" + TitleMedia(id); });
@@ -557,7 +558,7 @@ std::string FrontPage(const Collection& items) {
         Escaped(name), b360web::kHost, kStorePath,
         picture ? ItemPicture(*picture) : "item/none.png", page);
   };
-  slot("Most Popular", "items:popular", Favourite(AllOf(items)));
+  // (The first one is the big one.)
   for (const auto& featured : FeaturedOf(items)) {
     slot(featured.name, featured.page, featured.picture);
   }
@@ -617,7 +618,14 @@ bool Picture(const Collection& items, const std::string& path,
 bool Enabled() { return !b360items::Root().empty(); }
 
 std::optional<std::string> HiveValue(const std::string& name) {
-  if (!Enabled() || !b360::AvatarEditorRunning()) {
+  if (!b360::AvatarEditorRunning()) {
+    return std::nullopt;
+  }
+  // (Its Gamer Picture page, which needs nothing of the store's.)
+  if (name == "AvatarPhotoBoothEnabled") {
+    return "1";
+  }
+  if (!Enabled()) {
     return std::nullopt;
   }
   static const std::map<std::string, std::string> kValues = {
@@ -713,6 +721,11 @@ constexpr uint32_t kStubs = 0x81A7E400;
 // licenses, which aren't there.
 constexpr uint32_t kListBegin = 0x819803C0;
 constexpr uint32_t kListNext = 0x81980548;
+// Finds the account behind an avatar this console made (r4 = its offline XUID,
+// r5 = the account, r6 = the device it's on). It looks for the profile's
+// package on the hard drive, which isn't there: without this none of the
+// avatars to begin with ("Choose New Avatar") would be drawn.
+constexpr uint32_t kFindAccount = 0x81672138;
 constexpr char kAssetAddress[] = "b360:item:";
 constexpr char kPictureAddress[] = "b360:picture:";
 constexpr uint32_t kFail = 0x80004005;
@@ -819,6 +832,24 @@ void DownloadHook(cpu::ppc::PPCContext* context, KernelState*) {
   XELOGI("Basically360 avatar store: {} -> {:08X} ({} bytes)", address, result,
          data.size());
   context->r[3] = uint64_t(int64_t(int32_t(result)));
+}
+
+void FindAccountHook(cpu::ppc::PPCContext* context, KernelState*) {
+  auto memory = kernel_state()->memory();
+  const X_XAMACCOUNTINFO* account =
+      kernel_state()->xam_state()->profile_manager()->GetAccount(context->r[4]);
+  if (!account) {
+    context->r[3] = X_ERROR_NOT_FOUND;
+    return;
+  }
+  if (const uint32_t out = uint32_t(context->r[5])) {
+    std::memcpy(memory->TranslateVirtual(out), account, sizeof(*account));
+  }
+  if (const uint32_t out = uint32_t(context->r[6])) {
+    xe::store_and_swap<uint32_t>(memory->TranslateVirtual(out),
+                                 uint32_t(DummyDeviceId::HDD));
+  }
+  context->r[3] = 0;
 }
 
 // The lists under way, by their object in xam.
@@ -929,24 +960,32 @@ void ApplyXam(cpu::XexModule* xam) {
                ? xe::load_and_swap<uint32_t>(memory->TranslateVirtual(at))
                : 0xFFFFFFFF;
   };
-  // (All four begin with mflr r12, then bl to save their registers.)
+  // (The first four begin with mflr r12, then bl to save their registers.)
+  constexpr uint32_t kFirst = 0x7D8802A6;
+  const auto saves = [](uint32_t address, uint32_t with) {
+    return Branch(address + 4, with, true);
+  };
   struct {
-    uint32_t address, saves;
+    uint32_t address, first, second;
     const char* name;
     cpu::GuestFunction::ExternHandler handler;
   } const kRoutines[] = {
-      {kMakeAddress, 0x8172D3AC, "b360_avatar_item_address", MakeAddressHook},
-      {kDownload, 0x8172D3C0, "b360_avatar_item_download", DownloadHook},
-      {kListBegin, 0x8172D3B8, "b360_avatar_closet_begin", ListBeginHook},
-      {kListNext, 0x8172D3AC, "b360_avatar_closet_next", ListNextHook},
+      {kMakeAddress, kFirst, saves(kMakeAddress, 0x8172D3AC),
+       "b360_avatar_item_address", MakeAddressHook},
+      {kDownload, kFirst, saves(kDownload, 0x8172D3C0),
+       "b360_avatar_item_download", DownloadHook},
+      {kListBegin, kFirst, saves(kListBegin, 0x8172D3B8),
+       "b360_avatar_closet_begin", ListBeginHook},
+      {kListNext, kFirst, saves(kListNext, 0x8172D3AC),
+       "b360_avatar_closet_next", ListNextHook},
+      // mr r3, r4; mr r4, r5
+      {kFindAccount, 0x7C832378, 0x7CA42B78, "b360_avatar_find_account",
+       FindAccountHook},
   };
-  constexpr uint32_t kFirst = 0x7D8802A6;
   uint32_t stub = kStubs;
   for (const auto& routine : kRoutines) {
-    if (word(routine.address) != kFirst ||
-        word(routine.address + 4) !=
-            Branch(routine.address + 4, routine.saves, true) ||
-        word(stub) != 0) {
+    if (word(routine.address) != routine.first ||
+        word(routine.address + 4) != routine.second || word(stub) != 0) {
       XELOGW(
           "Basically360 avatar store: not the 17559 xam.xex this is for - "
           "items can't be shown");

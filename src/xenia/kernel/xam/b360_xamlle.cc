@@ -932,15 +932,16 @@ uint32_t XamLleTitleImport(uint16_t ordinal, uint32_t title_id) {
   }
   if (title_id == kAvatarEditorID && console_avatars_) {
     // The console's Avatar Editor: xam's own avatar engine (all of it, with
-    // XamAvatarGetAssetIcon/Binary, SetCustomAsset, the asset enumerators and
-    // ValidateAvatarManifest), the PNG decoder its pictures go through, text
-    // and currency formatting, and the system screens the dashboard gets.
-    // XamAvatarSetManifest stays Xenia's: it saves to Xenia's profile.
+    // XamAvatarGetAssetIcon/Binary, SetCustomAsset and the asset enumerators),
+    // the PNG decoder and encoder its pictures go through, text and currency
+    // formatting, and the system screens the dashboard gets.
+    // XamAvatarSetManifest, ValidateAvatarManifest and WriteGamerTileEx stay
+    // Xenia's: they're about Xenia's profile.
     static const uint16_t kEditor[] = {
-        0x1E5, 0x207, 0x2BC, 0x2BD, 0x2BE, 0x2BF, 0x2C1, 0x2C4, 0x2C5, 0x2CA,
-        0x2CB, 0x2CF, 0x2D0, 0x2D5, 0x2D8, 0x2DC, 0x46D, 0x4ED, 0x53C, 0x5D9,
+        0x1E5, 0x2BC, 0x2BD, 0x2BE, 0x2BF, 0x2C1, 0x2C4, 0x2C5, 0x2CA, 0x2CB,
+        0x2CF, 0x2D0, 0x2D5, 0x2D8, 0x2DC, 0x46D, 0x4ED, 0x53B, 0x53C, 0x5D9,
         0x5DC, 0x5DD, 0x5DE, 0x5DF, 0x5E0, 0x5E1, 0x5E2, 0x5E3, 0x5E7, 0x5E8,
-        0x5E9, 0x5EA, 0x5EB, 0x5F1, 0x5F3, 0x5F5, 0x5F7, 0x835};
+        0x5E9, 0x5EA, 0x5EB, 0x5F1, 0x5F3, 0x5F5, 0x5F7, 0x835, 0x836};
     for (auto e : kEditor) {
       listed |= e == ordinal;
     }

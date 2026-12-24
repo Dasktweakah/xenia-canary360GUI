@@ -1082,6 +1082,41 @@ dword_result_t XamWriteGamerTile_entry(
 }
 DECLARE_XAM_EXPORT1(XamWriteGamerTile, kUserProfiles, kSketchy);
 
+// Basically360: makes a picture (PNG, 64x64 and 32x32) the user's gamer
+// picture, as the Avatar Editor's Gamer Picture page does.
+dword_result_t XamWriteGamerTileEx_entry(
+    dword_t user_index, dword_t flags, dword_t title_id, dword_t big_tile_id,
+    dword_t small_tile_id, dword_t for_enumerate, lpvoid_t big_png,
+    dword_t big_png_size, lpvoid_t small_png, dword_t small_png_size,
+    pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  const auto user = kernel_state()->xam_state()->GetUserProfile(user_index);
+  X_RESULT result = X_ERROR_NO_SUCH_USER;
+  if (user) {
+    const auto tracker = kernel_state()->xam_state()->user_tracker();
+    const auto write = [&](lpvoid_t png, uint32_t size) {
+      return png && size &&
+             tracker->UpdateUserIcon(user->xuid(),
+                                     {png.as<const uint8_t*>(), size});
+    };
+    const bool big = write(big_png, big_png_size);
+    const bool small_one = write(small_png, small_png_size);
+    result = big || small_one ? X_ERROR_SUCCESS : X_ERROR_FUNCTION_FAILED;
+    XELOGI("XamWriteGamerTileEx: {}'s gamer picture: 64x64 {}, 32x32 {}",
+           user->name(), big ? "written" : "not written",
+           small_one ? "written" : "not written");
+    if (result == X_ERROR_SUCCESS) {
+      kernel_state()->BroadcastNotification(
+          kXNotificationSystemProfileSettingChanged, 1u << user_index);
+    }
+  }
+  if (overlapped_ptr) {
+    kernel_state()->CompleteOverlappedImmediate(overlapped_ptr, result);
+    return X_ERROR_IO_PENDING;
+  }
+  return result;
+}
+DECLARE_XAM_EXPORT1(XamWriteGamerTileEx, kUserProfiles, kImplemented);
+
 dword_result_t XamSessionCreateHandle_entry(lpdword_t handle_ptr) {
   *handle_ptr = 0xCAFEDEAD;
   return X_ERROR_SUCCESS;

@@ -21,6 +21,7 @@
 #include "xenia/hid/input_system.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_avatar_editor.h"
 #include "xenia/kernel/xam/b360_boot_anim.h"
 #include "xenia/kernel/xam/b360_dash_switch.h"
 #include "xenia/kernel/xam/b360_disc_tray.h"
@@ -820,6 +821,7 @@ X_RESULT KernelState::FinishLoadingUserModule(
     }
   }
   xam::b360::PatchDashCode(module.get());
+  xam::b360::PatchAvatarEditor(module.get());
   emulator_->patcher()->ApplyPatchesForTitle(memory_, module->title_id(),
                                              module->hash());
   emulator_->on_patch_apply();

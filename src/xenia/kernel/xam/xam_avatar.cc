@@ -206,6 +206,23 @@ dword_result_t XamAvatarSetManifest_entry(
 }
 DECLARE_XAM_EXPORT1(XamAvatarSetManifest, kAvatars, kStub);
 
+// Basically360: asked before an avatar's photo becomes a gamer picture. The
+// console compares the avatar with the one in its own profile store.
+dword_result_t XamUserValidateAvatarManifest_entry(
+    dword_t user_index, pointer_t<X_AVATAR_METADATA> metadata_ptr,
+    pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  const X_RESULT result =
+      kernel_state()->xam_state()->IsUserSignedIn(user_index)
+          ? X_ERROR_SUCCESS
+          : X_ERROR_NO_SUCH_USER;
+  if (overlapped_ptr) {
+    kernel_state()->CompleteOverlappedImmediate(overlapped_ptr, result);
+    return X_ERROR_IO_PENDING;
+  }
+  return result;
+}
+DECLARE_XAM_EXPORT1(XamUserValidateAvatarManifest, kAvatars, kImplemented);
+
 dword_result_t XamAvatarGetMetadataRandom_entry(
     dword_t body_type, dword_t avatars_count,
     pointer_t<X_AVATAR_METADATA> avatar_metadata_ptr,

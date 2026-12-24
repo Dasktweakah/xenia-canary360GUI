@@ -30,6 +30,10 @@ struct XamOverlaySurface {
   uint32_t height;
   // How many of xam's frames have run in a title frame so far.
   uint32_t frames_run;
+  // The number (as frames_run counts them) of the last one the GPU has drawn
+  // into the surface. Until then it holds something else: the frame before, or
+  // whatever used that memory before xam did.
+  uint32_t frames_drawn;
   // Milliseconds since xam last handed over a frame.
   int64_t ms_since_set;
   // The color space of the title's last front buffer (VdSwap): 0 RGB, 1 or 2

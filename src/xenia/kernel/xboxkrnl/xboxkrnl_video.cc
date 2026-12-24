@@ -604,6 +604,9 @@ bool system_cb_set_ = false;
 std::atomic<bool> system_cb_pending_{false};
 std::atomic<uint32_t> system_cb_count_{0};
 std::atomic<uint32_t> system_cb_run_{0};
+// Physical address of a word the GPU writes each of xam's frames' number
+// (system_cb_run_) to, once it's drawn.
+std::atomic<uint32_t> system_cb_drawn_address_{0};
 std::atomic<int64_t> system_cb_set_ms_{0};
 std::atomic<uint32_t> title_color_space_{0};
 int64_t NowMs() {
@@ -637,6 +640,11 @@ bool GetXamOverlaySurface(XamOverlaySurface& out) {
   out.width = width;
   out.height = height;
   out.frames_run = system_cb_run_.load();
+  out.frames_drawn = 0;
+  if (const uint32_t drawn = system_cb_drawn_address_.load()) {
+    out.frames_drawn = xe::load_and_swap<uint32_t>(
+        kernel_memory()->TranslatePhysical<const uint8_t*>(drawn));
+  }
   out.ms_since_set = NowMs() - system_cb_set_ms_.load();
   out.title_color_space = title_color_space_.load(std::memory_order_relaxed);
   return true;
@@ -1088,9 +1096,37 @@ void VdSwap_entry(
           }
         }
       }
+      // Its draws wait for their pipelines: with async_shader_compilation the
+      // ones not made yet are left out, and as the first of xam's windows
+      // opened that was all of them - its copy into its surface then took what
+      // the title had left in the EDRAM, a 1280-wide picture read as an
+      // 852-wide one: stripes.
+      dwords[offset++] =
+          xenos::MakePacketType3(xenos::PM4_XE_AWAIT_PIPELINES, 1);
+      dwords[offset++] = 1;
       dwords[offset++] = xenos::MakePacketType3(xenos::PM4_INDIRECT_BUFFER, 2);
       dwords[offset++] = commands;
       dwords[offset++] = length;
+      dwords[offset++] =
+          xenos::MakePacketType3(xenos::PM4_XE_AWAIT_PIPELINES, 1);
+      dwords[offset++] = 0;
+      // Its number, for the overlay to know that it's there: these commands
+      // run later, on the GPU's own thread.
+      uint32_t drawn_address = system_cb_drawn_address_.load();
+      if (!drawn_address) {
+        const uint32_t word =
+            kernel_memory()->SystemHeapAlloc(4, 4, kSystemHeapPhysical);
+        if (word) {
+          kernel_memory()->Zero(word, 4);
+          drawn_address = kernel_memory()->GetPhysicalAddress(word);
+          system_cb_drawn_address_.store(drawn_address);
+        }
+      }
+      if (drawn_address) {
+        dwords[offset++] = xenos::MakePacketType3(xenos::PM4_MEM_WRITE, 2);
+        dwords[offset++] = drawn_address | uint32_t(xenos::Endian::k8in32);
+        dwords[offset++] = system_cb_run_.load() + 1;
+      }
       if (!cvars::b360_xam_dump_commands.empty()) {
         // (diagnostics) xam's commands and the buffers they call, raw: a
         // record per buffer - its address, its length in dwords, the dwords.

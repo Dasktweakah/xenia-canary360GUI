@@ -694,7 +694,7 @@ object_ref<UserModule> KernelState::LoadUserModule(
     // Module wasn't loaded, so load it.
     module = object_ref<UserModule>(new UserModule(this));
     X_STATUS status = module->LoadFromFile(path);
-    if (XFAILED(status) && title_id() == kDashboardID &&
+    if (XFAILED(status) && IsConsoleTitle(title_id()) &&
         !xe::utf8::starts_with(name, "$flash_")) {
       // Basically360: the console's system files as its system update holds
       // them ("$flash_huduiskin.xex" for xam's \SystemRoot\huduiskin.xex).
@@ -785,7 +785,7 @@ void KernelState::DumpModuleImage(const object_ref<UserModule>& module,
 // dashboard's online modules (Dash.Social.lex) find their own resources with
 // it, so for the dashboard it's the console's; games keep Xenia's for now.
 uint64_t KernelState::DllMainHandle(const object_ref<UserModule>& module) {
-  if (title_id() == kDashboardID) {
+  if (IsConsoleTitle(title_id())) {
     return module->hmodule_ptr();
   }
   return module->handle();

@@ -37,8 +37,10 @@
 #include "xenia/hid/input.h"
 #include "xenia/hid/input_system.h"
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_avatar_store.h"
 #include "xenia/kernel/xam/b360_window_theme.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/vfs/devices/host_path_entry.h"
@@ -611,21 +613,23 @@ constexpr char kConsoleWindowsPatches[] = "816b7fb0=ret:0";
 // the controller reads (190, 191, 198, 2AD) and the signed-in profile - its
 // XUID, gamertag, name, sign-in state and info, profile settings (gamerscore,
 // gamerpic key, motto...), its tiles (the gamerpic), the games played and
-// their achievements, and XamEnumerate for those (xam's own enumerators still
-// go to its own code) - which xam would read from its own profile store,
-// empty here (Xenia keeps profiles as folders) - and its Live status (user
-// flags, membership tier, online enabled, online XUID: with b360_local_live a
-// local profile counts as a Live one, fed locally).
+// their achievements and avatar awards, and XamEnumerate for those (xam's own
+// enumerators still go to its own code) - which xam would read from its own
+// profile store, empty here (Xenia keeps profiles as folders) - and its Live
+// status (user flags, membership tier, online enabled, online XUID: with
+// b360_local_live a local profile counts as a Live one, fed locally).
 constexpr char kConsoleWindowsHleExports[] =
     "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250,"
-    "216,217,21B,21C,221,222,4F0,1F4";
+    "216,217,21B,21C,221,222,4F0,1F4,802";
 // earlier defaults (a config keeps whichever it was written with): taken as
 // not set
 constexpr const char* kOldHleExportsList[] = {
     "190,191,198,2AD",
     "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250",
     "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250,"
-    "216,217,21B,21C,221,222,4F0"};
+    "216,217,21B,21C,221,222,4F0",
+    "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250,"
+    "216,217,21B,21C,221,222,4F0,1F4"};
 // The title's system screens that go to the console's own xam with its
 // windows - the defaults (Sign In, the keyboard, message boxes, the device
 // selector, creating a profile, a gamer card by XUID) and (Chris, 9 Dec: "the
@@ -926,6 +930,21 @@ uint32_t XamLleTitleImport(uint16_t ordinal, uint32_t title_id) {
       }
     }
   }
+  if (title_id == kAvatarEditorID && console_avatars_) {
+    // The console's Avatar Editor: xam's own avatar engine (all of it, with
+    // XamAvatarGetAssetIcon/Binary, SetCustomAsset, the asset enumerators and
+    // ValidateAvatarManifest), the PNG decoder its pictures go through, text
+    // and currency formatting, and the system screens the dashboard gets.
+    // XamAvatarSetManifest stays Xenia's: it saves to Xenia's profile.
+    static const uint16_t kEditor[] = {
+        0x1E5, 0x207, 0x2BC, 0x2BD, 0x2BE, 0x2BF, 0x2C1, 0x2C4, 0x2C5, 0x2CA,
+        0x2CB, 0x2CF, 0x2D0, 0x2D5, 0x2D8, 0x2DC, 0x46D, 0x4ED, 0x53C, 0x5D9,
+        0x5DC, 0x5DD, 0x5DE, 0x5DF, 0x5E0, 0x5E1, 0x5E2, 0x5E3, 0x5E7, 0x5E8,
+        0x5E9, 0x5EA, 0x5EB, 0x5F1, 0x5F3, 0x5F5, 0x5F7, 0x835};
+    for (auto e : kEditor) {
+      listed |= e == ordinal;
+    }
+  }
   if (!listed) {
     return 0;
   }
@@ -1213,6 +1232,7 @@ bool StartXamLle() {
   ApplyPatches();
   ApplyAvatarPatches();
   ApplyWindowTheme(module_.get());
+  b360store::ApplyXam(module_->xex_module());
 
   if (!cvars::b360_xam_lle_calls.empty()) {
     auto done = std::make_shared<std::atomic<bool>>(false);

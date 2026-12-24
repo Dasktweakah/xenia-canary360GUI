@@ -143,6 +143,48 @@ uint32_t XAchievementEnumerator::WriteItems(uint8_t* buffer_data,
   return X_ERROR_SUCCESS;
 }
 
+uint32_t XAvatarAssetEnumerator::WriteItems(uint8_t* buffer_data,
+                                            uint32_t buffer_size,
+                                            uint32_t* written_count) {
+  if (current_item_ >= items_.size()) {
+    return X_ERROR_NO_MORE_FILES;
+  }
+  const size_t count =
+      std::min({items_.size() - current_item_, items_per_enumerate(),
+                size_t(buffer_size) / item_size()});
+  if (!count) {
+    return X_ERROR_INSUFFICIENT_BUFFER;
+  }
+  auto assets = reinterpret_cast<XAVATARASSET*>(buffer_data);
+  auto texts = reinterpret_cast<Texts*>(assets + items_per_enumerate());
+  auto memory = kernel_state()->memory();
+  const auto put = [&](xe::be<char16_t>* to, size_t room,
+                       const std::u16string& text) {
+    const size_t length = std::min(room - 1, text.size());
+    std::copy_n(text.begin(), length, to);
+    to[length] = 0;
+    return memory->HostToGuestVirtual(to);
+  };
+  for (size_t i = 0; i < count; ++i, ++current_item_) {
+    const auto& item = items_[current_item_];
+    assets[i] = item.info;
+    if (flags_ & 1) {
+      assets[i].name_ptr = put(texts[i].name, 32, item.name);
+    }
+    if (flags_ & 2) {
+      assets[i].description_ptr =
+          put(texts[i].description, 100, item.description);
+    }
+    if (flags_ & 4) {
+      assets[i].unachieved_ptr = put(texts[i].unachieved, 100, item.unachieved);
+    }
+  }
+  if (written_count) {
+    *written_count = static_cast<uint32_t>(count);
+  }
+  return X_ERROR_SUCCESS;
+}
+
 uint32_t XTitleEnumerator::WriteItems(uint8_t* buffer_data,
                                       uint32_t buffer_size,
                                       uint32_t* written_count) {

@@ -195,19 +195,42 @@ void GpdInfoTitle::AddAvatarAward(const X_XDBF_GPD_AVATARAWARD& award,
                                   const std::u16string& name,
                                   const std::u16string& description,
                                   const std::u16string& unachieved) {
-  if (GetEntry(static_cast<uint16_t>(GpdSection::kAvatarAward),
-               award.award_id)) {
-    return;
+  constexpr uint16_t kSection = static_cast<uint16_t>(GpdSection::kAvatarAward);
+  X_XDBF_GPD_AVATARAWARD kept = award;
+  uint32_t id = award.award_id;
+  if (const Entry* first = GetEntry(kSection, id)) {
+    if (first->data.size() >= sizeof(X_XDBF_GPD_AVATARAWARD) &&
+        xe::load_and_swap<uint32_t>(first->data.data()) ==
+            sizeof(X_XDBF_GPD_AVATARAWARD)) {
+      auto info =
+          reinterpret_cast<const X_XDBF_GPD_AVATARAWARD*>(first->data.data());
+      if (!std::memcmp(info->asset_hash, award.asset_hash,
+                       sizeof(award.asset_hash))) {
+        return;
+      }
+      // The award's other item, earned with the first.
+      id |= award.body() << 16;
+      if (GetEntry(kSection, id)) {
+        return;
+      }
+      kept.flags = info->flags;
+      kept.unlock_time_high = info->unlock_time_high;
+      kept.unlock_time_low = info->unlock_time_low;
+    } else if (first->data.size() >= sizeof(X_XDBF_GPD_AVATARAWARD_OLD)) {
+      auto old = reinterpret_cast<const X_XDBF_GPD_AVATARAWARD_OLD*>(
+          first->data.data());
+      kept.flags = old->flags;
+      kept.unlock_time_high = uint32_t(old->unlock_time >> 32);
+      kept.unlock_time_low = uint32_t(old->unlock_time);
+    }
   }
   const uint32_t strings_size =
       static_cast<uint32_t>(string_util::size_in_bytes(name) +
                             string_util::size_in_bytes(description) +
                             string_util::size_in_bytes(unachieved));
-  Entry new_entry(award.award_id,
-                  static_cast<uint16_t>(GpdSection::kAvatarAward),
-                  sizeof(X_XDBF_GPD_AVATARAWARD) + strings_size);
+  Entry new_entry(id, kSection, sizeof(X_XDBF_GPD_AVATARAWARD) + strings_size);
   uint8_t* write_ptr = new_entry.data.data();
-  memcpy(write_ptr, &award, sizeof(X_XDBF_GPD_AVATARAWARD));
+  memcpy(write_ptr, &kept, sizeof(X_XDBF_GPD_AVATARAWARD));
   write_ptr += sizeof(X_XDBF_GPD_AVATARAWARD);
   for (const auto* text : {&name, &description, &unachieved}) {
     string_util::copy_and_swap_truncating(
@@ -217,20 +240,53 @@ void GpdInfoTitle::AddAvatarAward(const X_XDBF_GPD_AVATARAWARD& award,
   UpsertEntry(&new_entry);
 }
 
-X_XDBF_GPD_AVATARAWARD* GpdInfoTitle::GetAvatarAwardEntry(
+std::vector<X_XDBF_GPD_AVATARAWARD*> GpdInfoTitle::GetAvatarAwardEntries(
     const uint32_t award_id) {
-  Entry* entry =
-      GetEntry(static_cast<uint16_t>(GpdSection::kAvatarAward), award_id);
-  if (!entry || entry->data.size() < sizeof(X_XDBF_GPD_AVATARAWARD)) {
-    return nullptr;
+  std::vector<X_XDBF_GPD_AVATARAWARD*> found;
+  for (auto& entry : entries_) {
+    if (IsEntryOfSection(&entry, GpdSection::kAvatarAward) &&
+        (entry.info.id & 0xFFFF) == award_id &&
+        entry.data.size() >= sizeof(X_XDBF_GPD_AVATARAWARD)) {
+      found.push_back(
+          reinterpret_cast<X_XDBF_GPD_AVATARAWARD*>(entry.data.data()));
+    }
   }
-  return reinterpret_cast<X_XDBF_GPD_AVATARAWARD*>(entry->data.data());
+  return found;
+}
+
+std::vector<GpdInfoTitle::AvatarAward> GpdInfoTitle::GetAvatarAwards() const {
+  std::vector<AvatarAward> awards;
+  for (const auto& entry : entries_) {
+    if (!IsEntryOfSection(&entry, GpdSection::kAvatarAward) ||
+        entry.data.size() < sizeof(X_XDBF_GPD_AVATARAWARD) ||
+        xe::load_and_swap<uint32_t>(entry.data.data()) !=
+            sizeof(X_XDBF_GPD_AVATARAWARD)) {
+      continue;
+    }
+    AvatarAward award;
+    award.info =
+        reinterpret_cast<const X_XDBF_GPD_AVATARAWARD*>(entry.data.data());
+    size_t at = sizeof(X_XDBF_GPD_AVATARAWARD);
+    for (auto* text : {&award.name, &award.description, &award.unachieved}) {
+      for (; at + 2 <= entry.data.size(); at += 2) {
+        const auto letter = xe::load_and_swap<uint16_t>(&entry.data[at]);
+        if (!letter) {
+          at += 2;
+          break;
+        }
+        text->push_back(char16_t(letter));
+      }
+    }
+    awards.push_back(std::move(award));
+  }
+  return awards;
 }
 
 uint32_t GpdInfoTitle::GetAvatarAwardCount() {
   uint32_t count = 0;
   for (const auto& entry : entries_) {
     if (IsEntryOfSection(&entry, GpdSection::kAvatarAward) &&
+        !(entry.info.id >> 16) &&
         entry.data.size() >= sizeof(X_XDBF_GPD_AVATARAWARD)) {
       ++count;
     }
@@ -242,6 +298,7 @@ uint32_t GpdInfoTitle::GetEarnedAvatarAwardCount() {
   uint32_t count = 0;
   for (const auto& entry : entries_) {
     if (IsEntryOfSection(&entry, GpdSection::kAvatarAward) &&
+        !(entry.info.id >> 16) &&
         entry.data.size() >= sizeof(X_XDBF_GPD_AVATARAWARD)) {
       auto award =
           reinterpret_cast<const X_XDBF_GPD_AVATARAWARD*>(entry.data.data());

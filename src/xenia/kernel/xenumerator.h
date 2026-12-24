@@ -191,6 +191,55 @@ class XAchievementEnumerator : public XEnumerator {
   size_t current_item_ = 0;
 };
 
+// Basically360: avatar awards (XamUserCreateAvatarAssetEnumerator).
+class XAvatarAssetEnumerator : public XEnumerator {
+ public:
+  struct XAVATARASSET {
+    xe::be<uint32_t> award_id;
+    uint8_t asset_id[16];
+    xe::be<uint32_t> name_ptr;
+    xe::be<uint32_t> description_ptr;
+    xe::be<uint32_t> unachieved_ptr;
+    xe::be<uint32_t> image_id;
+    xe::be<uint32_t> unlock_time_high;
+    xe::be<uint32_t> unlock_time_low;
+    xe::be<uint32_t> flags;
+    xe::be<uint32_t> sub_category;
+  };
+  static_assert_size(XAVATARASSET, 0x34);
+  // An item's texts, with their 0s, in the room after all the records.
+  struct Texts {
+    xe::be<char16_t> name[32];
+    xe::be<char16_t> description[100];
+    xe::be<char16_t> unachieved[100];
+  };
+  static_assert_size(Texts, 0x1D0);
+  struct Item {
+    XAVATARASSET info;
+    std::u16string name, description, unachieved;
+  };
+
+  static size_t ItemSize(uint32_t flags) {
+    return sizeof(XAVATARASSET) + ((flags & 7) ? sizeof(Texts) : 0);
+  }
+
+  XAvatarAssetEnumerator(KernelState* kernel_state, size_t items_per_enumerate,
+                         size_t enumeration_offset, uint32_t flags)
+      : XEnumerator(kernel_state, items_per_enumerate, ItemSize(flags)),
+        flags_(flags),
+        current_item_(enumeration_offset) {}
+
+  void AppendItem(Item item) { items_.push_back(std::move(item)); }
+
+  uint32_t WriteItems(uint8_t* buffer_data, uint32_t buffer_size,
+                      uint32_t* written_count) override;
+
+ private:
+  uint32_t flags_;
+  std::vector<Item> items_;
+  size_t current_item_ = 0;
+};
+
 class XTitleEnumerator : public XEnumerator {
  public:
   struct XTITLE_PLAYED {

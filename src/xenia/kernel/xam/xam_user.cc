@@ -72,9 +72,11 @@ X_HRESULT_result_t XamUserGetXUID_entry(dword_t user_index, dword_t type_mask,
     // profile signed in to the pretend Xbox LIVE gets its 0009... one, as a
     // console's xam gives. NXE, Kinect and Blades check its top bits: an
     // offline (E0...) XUID is a local profile, shown as "Disconnected".
-    // Games keep the offline one they've always had.
+    // The Avatar Editor's Avatar Store stays shut without one, too. Games keep
+    // the offline one they've always had.
     if ((type & 2) && cvars::b360_local_live &&
-        kernel_state()->title_id() == kDashboardID &&
+        (kernel_state()->title_id() == kDashboardID ||
+         kernel_state()->title_id() == kAvatarEditorID) &&
         user_profile->IsLiveEnabled() && user_profile->signin_state() == 2 &&
         user_profile->GetOnlineXUID()) {
       xuid = user_profile->GetOnlineXUID();
@@ -699,6 +701,54 @@ dword_result_t XamUserCreateAchievementEnumerator_entry(
 }
 DECLARE_XAM_EXPORT1(XamUserCreateAchievementEnumerator, kUserProfiles,
                     kSketchy);
+
+// Basically360: a title's avatar awards, earned or not (the Avatar Editor's
+// Awards, and the console's xam for the wardrobe - which takes nothing of the
+// user's, bought items neither, when this fails).
+dword_result_t XamUserCreateAvatarAssetEnumerator_entry(
+    dword_t user_index, dword_t title_id, qword_t xuid, dword_t flags,
+    dword_t offset, dword_t count, lpdword_t buffer_size_ptr,
+    lpdword_t handle_ptr) {
+  if (user_index >= XUserMaxUserCount || !count || !buffer_size_ptr ||
+      !handle_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+  const auto user = kernel_state()->xam_state()->GetUserProfile(user_index);
+  if (!user) {
+    return X_ERROR_FUNCTION_FAILED;
+  }
+  auto e = object_ref<XAvatarAssetEnumerator>(
+      new XAvatarAssetEnumerator(kernel_state(), count, offset, flags));
+  const auto result = e->Initialize(user_index, 0xFB, 0xB0070, 0xB000B, 0);
+  if (XFAILED(result)) {
+    return result;
+  }
+  constexpr uint32_t kColourable = 0x1, kShowUnachieved = 0x8;
+  for (auto& award : user->GetAvatarAwards(
+           title_id ? uint32_t(title_id) : kernel_state()->title_id())) {
+    XAvatarAssetEnumerator::Item item;
+    item.info.award_id = uint32_t(award.info->award_id);
+    std::memcpy(item.info.asset_id, &award.info->clothing_type,
+                sizeof(item.info.asset_id));
+    item.info.image_id = award.info->image_id;
+    item.info.unlock_time_high = award.info->unlock_time_high;
+    item.info.unlock_time_low = award.info->unlock_time_low;
+    item.info.flags =
+        (award.info->flags & uint32_t(AchievementFlags::kAchieved)) |
+        kShowUnachieved | (award.info->colorizable ? kColourable : 0);
+    item.info.sub_category = award.info->sub_category;
+    item.name = std::move(award.name);
+    item.description = std::move(award.description);
+    item.unachieved = std::move(award.unachieved);
+    e->AppendItem(std::move(item));
+  }
+  *buffer_size_ptr =
+      uint32_t(XAvatarAssetEnumerator::ItemSize(flags) * uint32_t(count));
+  *handle_ptr = e->handle();
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamUserCreateAvatarAssetEnumerator, kUserProfiles,
+                    kImplemented);
 
 dword_result_t XamUserCreateTitlesPlayedEnumerator_entry(
     dword_t title_id, dword_t user_index, qword_t xuid, dword_t starting_index,

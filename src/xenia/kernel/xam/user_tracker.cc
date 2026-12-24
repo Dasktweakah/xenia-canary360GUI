@@ -127,17 +127,26 @@ bool UserTracker::AwardAvatarAsset(uint64_t xuid, uint32_t award_id) {
     return false;
   }
   auto title_gpd = &user->games_gpd_[spa_data_->title_id()];
-  auto award = title_gpd->GetAvatarAwardEntry(award_id);
-  if (!award) {
+  const auto awards = title_gpd->GetAvatarAwardEntries(award_id);
+  if (awards.empty()) {
     XELOGW("{}: avatar award {} isn't in the title's GPD", __func__, award_id);
     return false;
   }
-  if (award->flags & static_cast<uint32_t>(AchievementFlags::kAchieved)) {
+  const uint64_t now = Clock::QueryGuestSystemTime();
+  bool earned = false;
+  for (auto* award : awards) {
+    if (award->flags & static_cast<uint32_t>(AchievementFlags::kAchieved)) {
+      continue;
+    }
+    award->flags =
+        award->flags | static_cast<uint32_t>(AchievementFlags::kAchieved);
+    award->unlock_time_high = uint32_t(now >> 32);
+    award->unlock_time_low = uint32_t(now);
+    earned = true;
+  }
+  if (!earned) {
     return true;  // (earned before)
   }
-  award->flags =
-      award->flags | static_cast<uint32_t>(AchievementFlags::kAchieved);
-  award->unlock_time = Clock::QueryGuestSystemTime();
   if (auto title_info =
           user->dashboard_gpd_.GetTitleInfo(spa_data_->title_id())) {
     X_XDBF_GPD_TITLE_PLAYED updated = *title_info;
@@ -415,10 +424,14 @@ void UserTracker::UpdateTitleGpdFile() {
     for (const auto* award : spa_data_->GetAvatarAwards()) {
       X_XDBF_GPD_AVATARAWARD info = {};
       info.magic = sizeof(X_XDBF_GPD_AVATARAWARD);
-      info.clothing_type = uint16_t(award->clothing_type);
-      info.award_id = uint16_t(award->award_id);
+      info.clothing_type =
+          uint32_t(award->unk0) << 16 | uint32_t(award->clothing_type);
+      info.award_id = award->award_id;
+      std::memcpy(info.asset_hash, award->asset_hash, sizeof(info.asset_hash));
       info.title_id = spa_data_->title_id();
       info.image_id = award->image_id;
+      info.sub_category = award->sub_category;
+      info.colorizable = award->colorizable;
       game_gpd->second.AddAvatarAward(
           info,
           xe::to_utf16(

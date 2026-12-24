@@ -296,11 +296,8 @@ uint32_t PatchXamSection(const std::string& name, uint32_t address,
   return copy.first;
 }
 
-// Starts Xenia again on target (a dash.xex) with options added to this one's
-// command line: faded over (b360_dash_fade_ms) or a plain restart. Doesn't
-// return when that works; false if it couldn't start (still running here).
-static bool StartDashboard(const std::string& target,
-                           const std::vector<std::string>& options) {
+bool StartFaded(const std::string& target,
+                const std::vector<std::string>& options) {
   bool started;
   if (cvars::b360_dash_fade_ms) {
     // Fade to black (the dashboard's other threads keep running meanwhile,
@@ -420,7 +417,7 @@ bool CheckDashSwitch(std::string_view guest_path) {
   // As if the console were started on that version: its boot animation.
   options.push_back("--b360_switched_dash=true");
   XELOGI("Basically360: switching to dashboard {} ({})", build, target);
-  if (!StartDashboard(target, options)) {
+  if (!StartFaded(target, options)) {
     std::lock_guard<std::mutex> lock(mutex_);
     switching_ = false;
   }
@@ -460,7 +457,7 @@ bool CheckDashReload(std::string_view module_path) {
       "Basically360: xam asked to start the dashboard again ({}) - Xbox Home: "
       "starting {} again",
       module_path, target);
-  if (!StartDashboard(target, {})) {
+  if (!StartFaded(target, {})) {
     std::lock_guard<std::mutex> lock(mutex_);
     switching_ = false;
     return false;

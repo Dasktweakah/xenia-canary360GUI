@@ -248,6 +248,7 @@ static_assert_size(AchievementTableEntry, 0x24);
 // for most awards, with the same award id). award_id is what the title gives
 // XUserAwardAvatarAssets.
 struct AvatarAwardTableEntry {
+  // (The first 16 bytes are the item's asset ID.)
   xe::be<uint16_t> unk0;
   xe::be<uint16_t> clothing_type;
   xe::be<uint16_t> award_id;
@@ -258,8 +259,8 @@ struct AvatarAwardTableEntry {
   xe::be<uint16_t> unachieved_id;   // how to earn it
   xe::be<uint16_t> unk16;
   xe::be<uint32_t> image_id;
-  xe::be<uint32_t> unk1C;
-  xe::be<uint32_t> unk20;
+  xe::be<uint32_t> sub_category;
+  xe::be<uint32_t> colorizable;
 };
 static_assert_size(AvatarAwardTableEntry, 0x24);
 #pragma pack(pop)

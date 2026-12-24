@@ -24,6 +24,8 @@
 #include "xenia/kernel/xboxkrnl/xboxkrnl_video.h"
 #include "xenia/memory.h"
 
+DECLARE_bool(b360_xam_fetch0);
+
 DEFINE_bool(b360_xam_overlay, true,
             "Basically360: with b360_xam_lle, lay the console's own system "
             "screens (the surface xam.xex draws them into) over the title's "
@@ -190,7 +192,7 @@ void XamOverlayDrawer::KeepWindowBlack(uint32_t width, uint32_t height) {
 }
 
 bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
-                                   uint32_t height) {
+                                   uint32_t height, bool black_backdrop) {
   Memory* memory = emulator_->memory();
   if (!memory) {
     return false;
@@ -234,7 +236,8 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
   // runs on every present, often far more often than xam draws).
   if (raw_.size() == surface_bytes &&
       std::memcmp(raw_.data(), source, surface_bytes) == 0 &&
-      raw_width_ == width && raw_height_ == height) {
+      raw_width_ == width && raw_height_ == height &&
+      raw_black_backdrop_ == black_backdrop) {
     return raw_visible_;
   }
   if (!cvars::b360_xam_overlay_dump_frames.empty() &&
@@ -255,6 +258,7 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
   raw_.assign(source, source + surface_bytes);
   raw_width_ = width;
   raw_height_ = height;
+  raw_black_backdrop_ = black_backdrop;
   pixels_changed_ = true;
 
   // Where each pixel is in the (tiled) surface - worked out once per size.
@@ -286,12 +290,15 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
   }
   const bool premultiplied = cvars::b360_xam_overlay_premultiplied;
 
-  // xam draws its screens over an opaque black backdrop (where the console
-  // shows the title dimmed). Its pixels, and anything drawn into it (text,
-  // shadows and frame lines blended with the black), are found first...
+  // Without the title's picture xam draws its screens over an opaque black
+  // backdrop (where the console shows the title dimmed). Its pixels, and
+  // anything drawn into it (text, shadows and frame lines blended with the
+  // black), are found first. (With the title's picture the surface is whole,
+  // dimmed title and all, and its black is only that: dark parts of a window
+  // or of the title.)
   const size_t count = size_t(width) * height;
   backdrop_.assign(count, 0);
-  for (size_t i = 0; i < count; ++i) {
+  for (size_t i = 0; black_backdrop && i < count; ++i) {
     const uint8_t* p = source + offsets_[i];
     if (p[a] == 255 && p[r] <= 6 && p[g] <= 6 && p[b] <= 6) {
       backdrop_[i] = 1;
@@ -342,7 +349,8 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
   // comes in to opaque, and anything brighter - the bars when steady - is
   // left as it is.)
   const uint32_t dark_limit =
-      std::min<uint32_t>(cvars::b360_xam_overlay_dark, 160);
+      black_backdrop ? std::min<uint32_t>(cvars::b360_xam_overlay_dark, 160)
+                     : 0;
   const uint32_t dark_top = dark_limit * 3 / 2;
   const uint32_t dark_full = dark_limit * 2;
   dark_.assign(count, 0);
@@ -623,7 +631,9 @@ void XamOverlayDrawer::Draw(ui::UIDrawContext& context) {
         surface.physical_address, surface.format, surface.width,
         surface.height);
   }
-  if (!ReadSurface(surface.physical_address, surface.width, surface.height)) {
+  // (Black only where xam doesn't get the title's picture to dim: VdSwap.)
+  if (!ReadSurface(surface.physical_address, surface.width, surface.height,
+                   surface.title_color_space || !cvars::b360_xam_fetch0)) {
     return;
   }
 

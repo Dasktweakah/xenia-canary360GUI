@@ -39,8 +39,9 @@ class XamOverlayDrawer final : public ui::UIDrawer {
 
  private:
   // Reads xam's surface into pixels_ (R8G8B8A8). Returns whether anything in
-  // it is visible.
-  bool ReadSurface(uint32_t physical_address, uint32_t width, uint32_t height);
+  // it is visible. With a black backdrop, that comes out see-through.
+  bool ReadSurface(uint32_t physical_address, uint32_t width, uint32_t height,
+                   bool black_backdrop);
   // Leaves in backdrop_ only the black that is xam's backdrop, not the black
   // its windows draw themselves.
   void KeepWindowBlack(uint32_t width, uint32_t height);
@@ -54,6 +55,7 @@ class XamOverlayDrawer final : public ui::UIDrawer {
   std::vector<uint8_t> raw_;
   uint32_t raw_width_ = 0;
   uint32_t raw_height_ = 0;
+  bool raw_black_backdrop_ = false;
   bool raw_visible_ = false;
   bool pixels_changed_ = false;
   std::vector<uint32_t> offsets_;

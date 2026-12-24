@@ -18,6 +18,7 @@
 
 #include <cstdint>
 #include <optional>
+#include <string>
 
 namespace xe {
 namespace kernel {
@@ -29,6 +30,18 @@ namespace b360storage {
 // storage call this answers, or nothing to let XLiveBase go on as before.
 std::optional<uint32_t> HandleRequest(uint32_t message, uint32_t buffer_ptr,
                                       uint32_t buffer_length);
+
+// NXE and Kinect keep livepack.xex (the code behind their Friends channel,
+// Marketplace details and ad slots) on the console: NXE in a system package it
+// finds with XamPackageManagerFindPackageContainingIndexedXEX, Kinect in the
+// Xdf cache (XdfLoadXexFromCache). Here it's
+//   <web root>\storage\system\<build>\<name>
+// for the running dashboard's build: the folder with the nearest build at or
+// below it, else the nearest above. That folder is mounted read-only as
+// \Device\B360System<build>; its guest path goes in *folder. Returns the
+// file's guest path, or "" when there's no such file (or no dashboard).
+std::string SystemFilePath(const std::string& name,
+                           std::string* folder = nullptr);
 
 }  // namespace b360storage
 }  // namespace xam

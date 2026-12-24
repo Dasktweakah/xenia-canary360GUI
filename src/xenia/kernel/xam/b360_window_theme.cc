@@ -41,6 +41,7 @@
 #include "xenia/kernel/xmodule.h"
 #include "xenia/memory.h"
 
+DECLARE_bool(b360_local_live);
 DECLARE_uint32(kernel_build_version);
 DECLARE_string(b360_return_to);
 
@@ -447,6 +448,12 @@ struct ThemeIni {
   std::string skin = "skin.xur";
   std::string font;  // empty: xam's own
   std::vector<std::pair<std::string, std::string>> hooks;
+  // [Layout]: what 17559's code does to a window that an older one needs done
+  // differently.
+  bool fixed_legend = false;      // the button labels stay where the scene has
+                                  // them (Blades: two corners, not one row)
+  bool guide_gamer_card = false;  // the Guide's page has a gamer card, for the
+                                  // player whose Guide it is
 };
 
 bool ReadThemeIni(const std::filesystem::path& path, ThemeIni* ini) {
@@ -479,6 +486,10 @@ bool ReadThemeIni(const std::filesystem::path& path, ThemeIni* ini) {
       ini->package = value;
     } else if (section == "[resources]" && name == "visuals") {
       ini->skin = value;
+    } else if (section == "[layout]" && name == "fixedlegend") {
+      ini->fixed_legend = utf8::lower_ascii(value) == "true";
+    } else if (section == "[layout]" && name == "guidegamercard") {
+      ini->guide_gamer_card = utf8::lower_ascii(value) == "true";
     } else if (section == "[typeface]" && name == "path") {
       font = value;
     } else if (section == "[typeface]" && name == "enabled") {
@@ -546,6 +557,133 @@ bool InstallHook(cpu::XexModule* xam) {
     function->set_status(cpu::Symbol::Status::kDeclared);
   }
   return true;
+}
+
+// A change to xam's code: the instruction there, and the one put in its place.
+struct Patch {
+  uint32_t address;
+  uint32_t from;
+  uint32_t to;
+};
+
+// All of them, or none if xam.xex isn't as expected.
+bool ApplyPatches(const std::vector<Patch>& patches) {
+  auto memory = kernel_state()->memory();
+  for (const auto& patch : patches) {
+    if (!memory->LookupHeap(patch.address) ||
+        xe::load_and_swap<uint32_t>(
+            memory->TranslateVirtual<uint8_t*>(patch.address)) != patch.from) {
+      XELOGW("Basically360 window theme: xam.xex isn't as expected at {:08X}",
+             patch.address);
+      return false;
+    }
+  }
+  for (const auto& patch : patches) {
+    auto heap = memory->LookupHeap(patch.address);
+    const uint32_t page = heap->page_size();
+    heap->Protect(patch.address & ~(page - 1), page,
+                  kMemoryProtectRead | kMemoryProtectWrite);
+    xe::store_and_swap<uint32_t>(
+        memory->TranslateVirtual<uint8_t*>(patch.address), patch.to);
+  }
+  return true;
+}
+
+constexpr uint32_t Branch(uint32_t from, uint32_t to, bool link = false) {
+  return 0x48000000 | ((to - from) & 0x03FFFFFC) | (link ? 1 : 0);
+}
+
+// 17559's Guide writes its button labels in one row, left to right, moving
+// each picture and text after the one before (they're in the "Legend" group of
+// hudbkgnd.xur), and its message boxes put Back right after Select. The
+// Blades' labels are in two corners and slide with the blade: with this, xam
+// fills in and shows them, but leaves them where the scene has them, and finds
+// them in the scene itself, so each has its own animation.
+void ApplyFixedLegend() {
+  constexpr uint32_t kNop = 0x60000000;
+  std::vector<Patch> patches = {
+      {0x81692D8C, 0x4812A425, kNop},        // the picture's place
+      {0x81692DE0, 0x4812A2F9, kNop},        // the text's size
+      {0x81692DEC, 0x4812A3C5, kNop},        // the text's place
+      {0x81692E4C, 0x4099010C, 0x4800010C},  // (and no squeezing to fit)
+      {0x816939D0, 0x481297E1, kNop},        // a message box's Back
+  };
+  // AButton.., AText..: lwz r3, 0x2C(r31) (the group) -> 8(r31) (the scene)
+  for (uint32_t address : {0x81694890, 0x816948A8, 0x816948BC, 0x816948D0,
+                           0x816948E4, 0x816948F8, 0x8169490C, 0x81694920}) {
+    patches.push_back({address, 0x807F002C, 0x807F0008});
+  }
+  ApplyPatches(patches);
+}
+
+// The Blades' Guide has a gamer card on its page. 17559's Guide has none, and
+// its small ("Mini") card stays empty until it's told whose it is.
+void ApplyGuideGamerCard() {
+  // As the card is made (XuiGamerCard's XM_INIT, after its scene loads: r31 =
+  // the card, +0x10 = the scene's object, +0x24 = its format, +0x2C = its
+  // player's data): the Guide's player's.
+  constexpr uint32_t kCard = kStub + 0x40;
+  constexpr uint32_t kLoad = 0x81727890;
+  constexpr uint32_t kGetUserIndex = 0x81692440;  // XamHudGetUserIndex
+  const uint32_t card[] = {
+      0x7D8802A6,                                 // mflr r12
+      0x9181FFF8,                                 // stw r12, -8(r1)
+      0x9421FF90,                                 // stwu r1, -0x70(r1)
+      Branch(kCard + 0x0C, kLoad, true),          // bl load
+      0x2C030000,                                 // cmpwi r3, 0
+      0x41800054,                                 // blt done
+      0x817F0010,                                 // lwz r11, 0x10(r31)
+      0x280B0000,                                 // cmplwi r11, 0
+      0x41820048,                                 // beq done
+      0x814B0024,                                 // lwz r10, 0x24(r11)
+      0x280A0002,                                 // cmplwi r10, 2 (Mini)
+      0x4082003C,                                 // bne done
+      0x814B002C,                                 // lwz r10, 0x2C(r11)
+      0x280A0000,                                 // cmplwi r10, 0
+      0x40820030,                                 // bne done
+      Branch(kCard + 0x3C, kGetUserIndex, true),  // bl XamHudGetUserIndex
+      0x28030004,                                 // cmplwi r3, 4
+      0x40800020,                                 // bge loaded
+      0x7C641B78,                                 // mr r4, r3
+      0x817F0010,                                 // lwz r11, 0x10(r31)
+      0x386B000C,                                 // addi r3, r11, 0xC
+      0x816B000C,                                 // lwz r11, 0xC(r11)
+      0x816B0008,                                 // lwz r11, 8(r11) (SetUser)
+      0x7D6903A6,                                 // mtctr r11
+      0x4E800421,                                 // bctrl
+      0x38600000,                                 // loaded: li r3, 0
+      0x38210070,                                 // done: addi r1, r1, 0x70
+      0x8181FFF8,                                 // lwz r12, -8(r1)
+      0x7D8803A6,                                 // mtlr r12
+      0x4E800020,                                 // blr
+  };
+  // The card asks for the names of the player's last games. xam looks for
+  // those it doesn't know without a rest until it's on Xbox LIVE (xam itself
+  // is told it isn't): a tenth of a second's rest between tries.
+  constexpr uint32_t kRest = kStub + 0xC0;
+  constexpr uint32_t kSleep = 0x81721C58;
+  constexpr uint32_t kNextName = 0x816A41A0;
+  const uint32_t rest[] = {
+      0x38600064,                       // li r3, 100
+      Branch(kRest + 4, kSleep, true),  // bl Sleep
+      Branch(kRest + 8, kNextName),     // b (the next one)
+  };
+  std::vector<Patch> patches = {
+      {0x81727D84, 0x4BFFFB0D, Branch(0x81727D84, kCard, true)},
+      {0x816A3F00, 0x480002A0, Branch(0x816A3F00, kRest)},
+  };
+  for (uint32_t i = 0; i < xe::countof(card); ++i) {
+    patches.push_back({kCard + i * 4, 0, card[i]});
+  }
+  for (uint32_t i = 0; i < xe::countof(rest); ++i) {
+    patches.push_back({kRest + i * 4, 0, rest[i]});
+  }
+  if (cvars::b360_local_live) {
+    // A player signed in to Xbox LIVE (the pretend one) is "Online" on it.
+    patches.push_back({0x818C876C, 0x3C800005, 0x3BC0000D});  // li r30, 0xD
+    patches.push_back({0x818C8770, 0x38C00000, Branch(0x818C8770, 0x818C8804)});
+  }
+  ApplyPatches(patches);
 }
 
 }  // namespace
@@ -642,6 +780,12 @@ void ApplyWindowTheme(UserModule* xam) {
         "Basically360 window theme: the console's windows look like {}'s ({} "
         "files at {:08X}, {} replaced by name)",
         theme_.name, files.size(), theme_.address, theme_.hooks.size());
+    if (ini.fixed_legend) {
+      ApplyFixedLegend();
+    }
+    if (ini.guide_gamer_card) {
+      ApplyGuideGamerCard();
+    }
   }
 }
 

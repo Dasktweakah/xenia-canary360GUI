@@ -41,6 +41,9 @@ class XamOverlayDrawer final : public ui::UIDrawer {
   // Reads xam's surface into pixels_ (R8G8B8A8). Returns whether anything in
   // it is visible.
   bool ReadSurface(uint32_t physical_address, uint32_t width, uint32_t height);
+  // Leaves in backdrop_ only the black that is xam's backdrop, not the black
+  // its windows draw themselves.
+  void KeepWindowBlack(uint32_t width, uint32_t height);
 
   Emulator* emulator_;
   ui::ImmediateDrawer* immediate_drawer_ = nullptr;
@@ -61,6 +64,17 @@ class XamOverlayDrawer final : public ui::UIDrawer {
   // Dark pixels joined to the backdrop through dark pixels (fading bars).
   std::vector<uint8_t> dark_;
   std::vector<uint32_t> dark_queue_;
+  // The black pixels, in runs along each row, each joined to its part's first
+  // run (which has the part's size, and whether it's the backdrop or right by
+  // it) - for KeepWindowBlack.
+  struct BlackRun {
+    uint32_t y, x0, x1;
+    uint32_t part;
+    uint32_t area;
+    bool backdrop;
+    bool beside;
+  };
+  std::vector<BlackRun> black_runs_;
   std::vector<uint8_t> near_across_;
   // Each pixel's colour in the last frame, and what it was before it started
   // going darker (a fade-out), for b360_xam_overlay_fades.

@@ -97,6 +97,98 @@ void XamOverlayDrawer::SetImmediateDrawer(
   immediate_drawer_ = immediate_drawer;
 }
 
+void XamOverlayDrawer::KeepWindowBlack(uint32_t width, uint32_t height) {
+  // The backdrop reaches the screen's edge, or is big; other black is the
+  // window's own, unless it's right by the backdrop (inside an "o" of a label
+  // written over it).
+  constexpr uint32_t kBesideBackdrop = 8;
+  const uint32_t big = width * height / 50;
+  std::vector<BlackRun>& runs = black_runs_;
+  runs.clear();
+  // The part a run is in, by the first run of it.
+  auto part = [&runs](uint32_t i) {
+    while (runs[i].part != i) {
+      runs[i].part = runs[runs[i].part].part;
+      i = runs[i].part;
+    }
+    return i;
+  };
+  uint32_t above = 0;  // the first run of the row above
+  for (uint32_t y = 0; y < height; ++y) {
+    const uint8_t* row = backdrop_.data() + size_t(y) * width;
+    const uint32_t first = uint32_t(runs.size());
+    uint32_t over = above;
+    for (uint32_t x = 0; x < width;) {
+      const void* from = std::memchr(row + x, 1, width - x);
+      if (!from) {
+        break;
+      }
+      const uint32_t x0 = uint32_t(static_cast<const uint8_t*>(from) - row);
+      const void* to = std::memchr(row + x0, 0, width - x0);
+      const uint32_t x1 =
+          to ? uint32_t(static_cast<const uint8_t*>(to) - row) : width;
+      const uint32_t i = uint32_t(runs.size());
+      const bool at_edge = !y || y + 1 == height || !x0 || x1 == width;
+      runs.push_back({y, x0, x1, i, x1 - x0, at_edge, false});
+      // Joined to the runs over it.
+      while (over < first && runs[over].x1 <= x0) {
+        ++over;
+      }
+      for (uint32_t k = over; k < first && runs[k].x0 < x1; ++k) {
+        const uint32_t a = part(k), b = part(i);
+        if (a != b) {
+          runs[b].part = a;
+          runs[a].area += runs[b].area;
+          runs[a].backdrop |= runs[b].backdrop;
+        }
+      }
+      x = x1;
+    }
+    above = first;
+  }
+  // The small parts out of it...
+  const uint32_t count = uint32_t(runs.size());
+  auto small = [&](uint32_t i) {
+    const BlackRun& of = runs[part(i)];
+    return !of.backdrop && of.area < big;
+  };
+  bool any = false;
+  for (uint32_t i = 0; i < count; ++i) {
+    if (small(i)) {
+      const BlackRun& run = runs[i];
+      std::memset(backdrop_.data() + size_t(run.y) * width + run.x0, 0,
+                  run.x1 - run.x0);
+      any = true;
+    }
+  }
+  if (!any) {
+    return;
+  }
+  // ...but for those beside it.
+  for (uint32_t i = 0; i < count; ++i) {
+    BlackRun& of = runs[part(i)];
+    if (of.beside || !small(i)) {
+      continue;
+    }
+    const BlackRun& run = runs[i];
+    const uint32_t x0 = run.x0 - std::min(run.x0, kBesideBackdrop);
+    const uint32_t x1 = std::min(width, run.x1 + kBesideBackdrop);
+    const uint32_t y1 = std::min(height - 1, run.y + kBesideBackdrop);
+    for (uint32_t y = run.y - std::min(run.y, kBesideBackdrop);
+         y <= y1 && !of.beside; ++y) {
+      of.beside = std::memchr(backdrop_.data() + size_t(y) * width + x0, 1,
+                              x1 - x0) != nullptr;
+    }
+  }
+  for (uint32_t i = 0; i < count; ++i) {
+    if (small(i) && runs[part(i)].beside) {
+      const BlackRun& run = runs[i];
+      std::memset(backdrop_.data() + size_t(run.y) * width + run.x0, 1,
+                  run.x1 - run.x0);
+    }
+  }
+}
+
 bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
                                    uint32_t height) {
   Memory* memory = emulator_->memory();
@@ -205,6 +297,9 @@ bool XamOverlayDrawer::ReadSurface(uint32_t physical_address, uint32_t width,
       backdrop_[i] = 1;
     }
   }
+  // ...without the black a window itself draws (black text, the dark parts of a
+  // picture on its panel)...
+  KeepWindowBlack(width, height);
   // ...then the pixels within 2 of it (antialiased edges, thin lines) -
   // across, then down.
   const int kReach = 2;

@@ -971,7 +971,7 @@ void IgnoreWaveIndicatorFailure(UserModule* module, uint32_t build) {
 // package). That flag also starts Kinect first-time setup
 // (dash.firstuse.xex, which isn't there), so instead the check in front of
 // the LivePack start (13604: 0x9216F654) becomes a nop, when the pretend Xbox
-// LIVE's files have a livepack for this build or an older one (Xbox LIVE
+// LIVE's files have a Kinect livepack for this build or an older one (Xbox LIVE
 // web\storage\system\<build>).
 // rlwinm. rX, rX, 0, 30, 30; beq skip; li r4, 5; mr r3, rY; bl; bl
 void StartKinectLivePack(UserModule* module, uint32_t build) {
@@ -984,12 +984,12 @@ void StartKinectLivePack(UserModule* module, uint32_t build) {
   for (auto it = std::filesystem::directory_iterator(system, error);
        !error && it != std::filesystem::directory_iterator();
        it.increment(error)) {
-    // Only a livepack made for this build or an older one: an older
-    // dashboard given a newer livepack crashes (12416 with 12581's).
+    // Only a Kinect livepack made for this build or an older one: 12416
+    // crashes with 12581's (newer) or 9199's (NXE).
     const std::string folder = xe::path_to_utf8(it->path().filename());
     if (folder.empty() || folder.size() > 6 ||
         folder.find_first_not_of("0123456789") != std::string::npos ||
-        std::stoul(folder) > build) {
+        std::stoul(folder) > build || std::stoul(folder) < 11000) {
       continue;
     }
     if (std::filesystem::is_regular_file(it->path() / "livepack.xex", error)) {

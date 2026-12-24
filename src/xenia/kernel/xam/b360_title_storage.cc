@@ -310,6 +310,11 @@ std::optional<uint32_t> HandleRequest(uint32_t message, uint32_t buffer_ptr,
   return Download(memory, call, path);
 }
 
+// Blades (up to 6xxx), NXE (7xxx-9xxx), Kinect (11xxx-13xxx), Metro (14xxx+).
+uint32_t DashFamily(uint32_t build) {
+  return build < 7000 ? 0 : build < 11000 ? 1 : build < 14000 ? 2 : 3;
+}
+
 std::string SystemFilePath(const std::string& name, std::string* folder,
                            std::filesystem::path* host_path) {
   const uint32_t build = b360::DashBuild();
@@ -331,6 +336,11 @@ std::string SystemFilePath(const std::string& name, std::string* folder,
       continue;
     }
     const uint32_t b = uint32_t(std::stoul(n));
+    // Only the dashboard's own family's files: their code calls into the
+    // dashboard by ordinal, so an NXE livepack crashes a Kinect dashboard.
+    if (DashFamily(b) != DashFamily(build)) {
+      continue;
+    }
     if (b <= build) {
       below = std::max(below, b);
     } else if (!above || b < above) {

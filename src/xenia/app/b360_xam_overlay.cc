@@ -619,7 +619,6 @@ void XamOverlayDrawer::Draw(ui::UIDrawContext& context) {
     return;
   }
   // As a window opens, the surface still holds what was there before (the
-  // first time, an old frame of the title in another width: stripes; then, the
   // last window closing) until the GPU has drawn xam's first frame - or its
   // second, with the resolves read back a frame late.
   const uint32_t frames_late =

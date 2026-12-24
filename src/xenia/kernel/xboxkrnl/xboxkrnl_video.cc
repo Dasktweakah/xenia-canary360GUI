@@ -1096,12 +1096,22 @@ void VdSwap_entry(
           }
         }
       }
+      // Its draws wait for their pipelines: with async_shader_compilation the
+      // ones not made yet are left out, and as the first of xam's windows
+      // opened that was all of them - its copy into its surface then took what
+      // the title had left in the EDRAM, a 1280-wide picture read as an
+      // 852-wide one: stripes.
+      dwords[offset++] =
+          xenos::MakePacketType3(xenos::PM4_XE_AWAIT_PIPELINES, 1);
+      dwords[offset++] = 1;
       dwords[offset++] = xenos::MakePacketType3(xenos::PM4_INDIRECT_BUFFER, 2);
       dwords[offset++] = commands;
       dwords[offset++] = length;
+      dwords[offset++] =
+          xenos::MakePacketType3(xenos::PM4_XE_AWAIT_PIPELINES, 1);
+      dwords[offset++] = 0;
       // Its number, for the overlay to know that it's there: these commands
-      // run later, on the GPU's own thread, and the first ones take a while
-      // (their pipelines are made then).
+      // run later, on the GPU's own thread.
       uint32_t drawn_address = system_cb_drawn_address_.load();
       if (!drawn_address) {
         const uint32_t word =

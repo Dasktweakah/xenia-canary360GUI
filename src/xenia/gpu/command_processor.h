@@ -670,6 +670,12 @@ class CommandProcessor {
   // alpha of the 256-entry table's (R10G10B10A2), the low 2 bits of the PWL
   // ramp's base (bits 0:5 are hardwired to zero).
   uint32_t swap_color_space_ = 0;
+
+  // Basically360: draws wait for their pipelines instead of being left out or
+  // drawn with a placeholder until they're made (async_shader_compilation):
+  // while xam's commands run (PM4_XE_AWAIT_PIPELINES, from VdSwap).
+  bool await_pipelines_ = false;
+
   static void MarkGammaRampColorSpace(void* ramp_upload, bool pwl,
                                       uint32_t color_space) {
     uint32_t entry;

@@ -618,14 +618,16 @@ constexpr char kConsoleWindowsPatches[] = "816b7fb0=ret:0";
 // local profile counts as a Live one, fed locally).
 constexpr char kConsoleWindowsHleExports[] =
     "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250,"
-    "216,217,21B,21C,221,222,4F0,1F4";
+    "216,217,21B,21C,221,222,4F0,1F4,838,839";
 // earlier defaults (a config keeps whichever it was written with): taken as
 // not set
 constexpr const char* kOldHleExportsList[] = {
     "190,191,198,2AD",
     "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250",
     "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250,"
-    "216,217,21B,21C,221,222,4F0"};
+    "216,217,21B,21C,221,222,4F0",
+    "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250,"
+    "216,217,21B,21C,221,222,4F0,1F4"};
 // The title's system screens that go to the console's own xam with its
 // windows - the defaults (Sign In, the keyboard, message boxes, the device
 // selector, creating a profile, a gamer card by XUID) and (Chris, 9 Dec: "the

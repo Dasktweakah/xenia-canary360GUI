@@ -30,6 +30,11 @@ namespace b360 {
 // from its dash.xex's own version; 0 when the title isn't the dashboard.
 uint32_t DashBuild();
 
+// The first dashboard that opens a page when it's told to while it runs
+// (notification 0x80040016, see XamLoaderRebootToDash): no Blades (1888 to
+// 6770) knows it, every NXE, Kinect and Metro (7258 to 17559) does.
+constexpr uint32_t kFirstDashWithCommands = 7258;
+
 // A package (XUIZ) of the dashboard's dash.xex, asked for by name through
 // XexGetModuleSection: when <b360_dash_patches>\<build>\<name>.xzp is there,
 // a copy of that file in guest memory (its size in *size), made once and
@@ -74,6 +79,12 @@ bool CheckDashReload(std::string_view module_path);
 // running here).
 bool StartFaded(const std::string& target,
                 const std::vector<std::string>& options);
+
+// Starts Xenia again on the dash.xex it runs now, faded over like a dashboard
+// switch - with the launch data set now (the page to open) if
+// keep_launch_data. Returns false if it couldn't, true if a switch is already
+// on its way; otherwise it doesn't return.
+bool RestartDash(bool keep_launch_data);
 
 // Called as each module finishes loading. For a Kinect (13604) or Metro
 // (17502) dash.xex with a patched consoles package set up, changes its code in

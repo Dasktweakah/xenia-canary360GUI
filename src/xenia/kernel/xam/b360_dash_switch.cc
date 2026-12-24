@@ -34,6 +34,7 @@
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/util/xex2_info.h"
 #include "xenia/kernel/xam/b360_relaunch.h"
+#include "xenia/kernel/xam/xam_module.h"
 #include "xenia/memory.h"
 #include "xenia/ui/presenter.h"
 #include "xenia/ui/window.h"
@@ -436,14 +437,20 @@ bool CheckDashReload(std::string_view module_path) {
   if (name != "dash.xex") {
     return false;
   }
+  XELOGI(
+      "Basically360: xam asked to start the dashboard again ({}) - Xbox Home",
+      module_path);
+  return RestartDash(false);
+}
+
+bool RestartDash(bool keep_launch_data) {
   const std::string target = CommandLineTarget();
   std::error_code error;
   if (target.empty() ||
       !std::filesystem::is_regular_file(xe::to_path(target), error)) {
     XELOGE(
-        "Basically360: xam asked to start the dashboard again ({}), but this "
-        "Xenia wasn't started on a dash.xex file it can start again",
-        module_path);
+        "Basically360: the dashboard can't start again - this Xenia wasn't "
+        "started on a dash.xex file");
     return false;
   }
   {
@@ -453,10 +460,15 @@ bool CheckDashReload(std::string_view module_path) {
     }
     switching_ = true;
   }
-  XELOGI(
-      "Basically360: xam asked to start the dashboard again ({}) - Xbox Home: "
-      "starting {} again",
-      module_path, target);
+  if (keep_launch_data) {
+    // The next Xenia picks it up (and runs its command line's dash.xex, not a
+    // title from here).
+    auto xam = kernel_state()->GetKernelModule<XamModule>("xam.xex");
+    xam->loader_data().host_path.clear();
+    xam->loader_data().launch_path.clear();
+    xam->SaveLoaderData();
+  }
+  XELOGI("Basically360: starting {} again", target);
   if (!StartFaded(target, {})) {
     std::lock_guard<std::mutex> lock(mutex_);
     switching_ = false;

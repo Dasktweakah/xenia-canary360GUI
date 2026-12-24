@@ -28,6 +28,7 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_boot_anim.h"
+#include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_rtl.h"
 #include "xenia/kernel/xconfig.h"
@@ -732,6 +733,25 @@ static std::atomic<uint32_t> scaler_source_xy_{0};
 static std::atomic<uint32_t> scaler_source_wh_{0};
 static std::atomic<uint32_t> scaler_output_wh_{0};
 static std::atomic<uint32_t> scaler_front_buffer_wh_{0};
+// The source area is xam's surface, not a part of the title's front buffer.
+static std::atomic<bool> scaler_source_is_xam_{false};
+
+// The Direct3D of the old dashboards (Blades 1888 to 5787 seen) sets the scaler
+// to the size of xam's surface (852x480) while one of xam's screens is open,
+// and back once it's closed: on the console the display then shows that
+// surface, with the title drawn small behind xam's windows. Here xam's surface
+// is laid over the title's whole picture (XamOverlayDrawer), so that source
+// area says nothing about the title's front buffer.
+static bool IsXamSurfaceScalerSource(uint32_t source_wh) {
+  XamOverlaySurface surface;
+  if (!GetXamOverlaySurface(surface) ||
+      source_wh != ((surface.width << 16) | surface.height)) {
+    return false;
+  }
+  // (The surface is kept after xam's screens close: only while one is open, or
+  // was just now, as the overlay does.)
+  return surface.ms_since_set <= 500 || xam::b360::XamLleUiActive();
+}
 
 dword_result_t VdInitializeScalerCommandBuffer_entry(
     dword_t scaler_source_xy,      // ((uint16_t)y << 16) | (uint16_t)x
@@ -757,6 +777,7 @@ dword_result_t VdInitializeScalerCommandBuffer_entry(
   scaler_source_wh_.store(scaler_source_wh);
   scaler_output_wh_.store(scaled_output_wh);
   scaler_front_buffer_wh_.store(front_buffer_wh);
+  scaler_source_is_xam_.store(IsXamSurfaceScalerSource(scaler_source_wh));
   auto dest = dest_ptr.as_array<uint32_t>();
   for (size_t i = 0; i < dest_count; ++i) {
     dest[i] = 0x80000000;
@@ -938,8 +959,9 @@ void VdSwap_entry(
   // "loading" area drawn (scaled to 1280x720); at a 1080p output it plays in
   // the top-left 1280x720 of 1920x1080 buffers (scaled to 1920x1080). The
   // whole buffer here showed the rest - untouched memory - beside it. (Where
-  // the source is the whole front buffer, the usual set-up, nothing changes.)
-  {
+  // the source is the whole front buffer, the usual set-up, nothing changes;
+  // nor where it's xam's surface, see IsXamSurfaceScalerSource.)
+  if (!scaler_source_is_xam_.load()) {
     const uint32_t fb_wh = scaler_front_buffer_wh_.load();
     const uint32_t src_wh = scaler_source_wh_.load();
     const uint32_t src_w = src_wh >> 16, src_h = src_wh & 0xFFFF;

@@ -17,6 +17,7 @@
 #define XENIA_KERNEL_XAM_B360_TITLE_STORAGE_H_
 
 #include <cstdint>
+#include <filesystem>
 #include <optional>
 #include <string>
 
@@ -40,8 +41,12 @@ std::optional<uint32_t> HandleRequest(uint32_t message, uint32_t buffer_ptr,
 // below it, else the nearest above. That folder is mounted read-only as
 // \Device\B360System<build>; its guest path goes in *folder. Returns the
 // file's guest path, or "" when there's no such file (or no dashboard).
+// Dashboard family of a build: 0 Blades, 1 NXE, 2 Kinect, 3 Metro.
+uint32_t DashFamily(uint32_t build);
+
 std::string SystemFilePath(const std::string& name,
-                           std::string* folder = nullptr);
+                           std::string* folder = nullptr,
+                           std::filesystem::path* host = nullptr);
 
 }  // namespace b360storage
 }  // namespace xam

@@ -11,6 +11,7 @@
 
 #include <cstring>
 #include <filesystem>
+#include <fstream>
 #include <mutex>
 #include <system_error>
 #include <vector>
@@ -332,6 +333,11 @@ dword_result_t XamPackageManagerFindPackageContainingIndexedXEX_entry(
 DECLARE_XAM_EXPORT1(XamPackageManagerFindPackageContainingIndexedXEX, kNone,
                     kStub);
 
+// Kinect dashboards read their LivePack's mediasite.xzp from the download
+// cache: XamPackageManagerGetFileSize, then XdfGetItem; the item starts with
+// a header of this size (the dashboard uses the data after it).
+constexpr uint32_t kXdfItemHeaderSize = 0x11C;
+
 // 0x816EA4A0: a system package file's size, 0 when it isn't there. Kinect's
 // Customize Avatar (0x9231DC28) asks for AvatarEditor.xex's before opening it.
 dword_result_t XamPackageManagerGetFileSize_entry(lpstring_t name) {
@@ -343,6 +349,22 @@ dword_result_t XamPackageManagerGetFileSize_entry(lpstring_t name) {
     path = b360::AvatarEditorPath();
   } else if (!b360::OnlineModulePath(name.value()).empty()) {
     path = b360::OnlineDir() / xe::to_path(name.value());
+  } else {
+    // Kinect's LivePack mediasite.xzp, read next with XdfGetItem: an item of
+    // the download cache, so its header (kXdfItemHeaderSize) counts too.
+    std::filesystem::path host;
+    if (!b360storage::SystemFilePath(
+             std::string(xe::utf8::find_name_from_guest_path(name.value())),
+             nullptr, &host)
+             .empty()) {
+      std::error_code error;
+      const auto size = std::filesystem::file_size(host, error);
+      if (!error && size < 0x10000000) {
+        XELOGI("XamPackageManagerGetFileSize({}) -> {} (system file)",
+               name.value(), size + kXdfItemHeaderSize);
+        return uint32_t(size) + kXdfItemHeaderSize;
+      }
+    }
   }
   std::error_code error;
   const auto size = path.empty() ? 0 : std::filesystem::file_size(path, error);
@@ -521,6 +543,42 @@ dword_result_t XdfLoadXexFromCache_entry(lpstring_t name, dword_t flags,
   return 0;
 }
 DECLARE_XAM_EXPORT1(XdfLoadXexFromCache, kNone, kImplemented);
+
+// Kinect dashboards read their LivePack's mediasite.xzp with
+// XamPackageManagerGetFileSize(name) and XdfGetItem(name, buffer, size,
+// overlapped, ?), then use the item from offset 0x11C (the download cache's
+// own header). Both are answered from the pretend Xbox LIVE's system files
+// (Xbox LIVE web\storage\system\<build>), with a zeroed header in front.
+
+dword_result_t XdfGetItem_entry(lpstring_t name, lpvoid_t buffer, dword_t size,
+                                lpvoid_t overlapped, dword_t unknown) {
+  if (!name || !buffer) {
+    return 0x80070057;  // E_INVALIDARG
+  }
+  std::filesystem::path host;
+  const std::string file_name(
+      xe::utf8::find_name_from_guest_path(name.value()));
+  if (b360storage::SystemFilePath(file_name, nullptr, &host).empty()) {
+    XELOGW("Basically360: XdfGetItem({}) - not in the system files", file_name);
+    return 0x80070002;  // HRESULT_FROM_WIN32(ERROR_FILE_NOT_FOUND)
+  }
+  std::ifstream in(host, std::ios::binary);
+  std::vector<char> data((std::istreambuf_iterator<char>(in)),
+                         std::istreambuf_iterator<char>());
+  if (size < kXdfItemHeaderSize || data.size() > size - kXdfItemHeaderSize) {
+    return 0x8007007A;  // HRESULT_FROM_WIN32(ERROR_INSUFFICIENT_BUFFER)
+  }
+  uint8_t* out = buffer.as<uint8_t*>();
+  std::memset(out, 0, kXdfItemHeaderSize);
+  std::memcpy(out + kXdfItemHeaderSize, data.data(), data.size());
+  if (overlapped) {
+    std::memset(overlapped, 0, 0x1C);
+  }
+  XELOGI("Basically360: XdfGetItem({}) - {} bytes from {}", file_name,
+         data.size(), xe::path_to_utf8(host));
+  return 0;
+}
+DECLARE_XAM_EXPORT1(XdfGetItem, kNone, kImplemented);
 
 // XamVerifyXSignerSignature(buffer, size, payload_offset_ptr, kind, ?, ?):
 // checks Microsoft's signature on a file fetched from Xbox LIVE

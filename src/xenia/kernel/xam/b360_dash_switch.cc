@@ -33,6 +33,7 @@
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/util/xex2_info.h"
+#include "xenia/kernel/xam/b360_live_web.h"
 #include "xenia/kernel/xam/b360_relaunch.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/memory.h"
@@ -963,6 +964,107 @@ void IgnoreWaveIndicatorFailure(UserModule* module, uint32_t build) {
       "wave indicator (check at {:08X})",
       branch);
 }
+
+// Kinect dashboards (12416 and later) start their LivePack (livepack.xex +
+// mediasite.xzp: the Friends channel, Marketplace details) only when
+// XamPackageManagerGetExperienceMode gives flag 2 (the "full experience"
+// package). That flag also starts Kinect first-time setup
+// (dash.firstuse.xex, which isn't there), so instead the check in front of
+// the LivePack start (13604: 0x9216F654) becomes a nop, when the pretend Xbox
+// LIVE's files have a Kinect livepack for this build or an older one (Xbox LIVE
+// web\storage\system\<build>).
+// rlwinm. rX, rX, 0, 30, 30; beq skip; li r4, 5; mr r3, rY; bl; bl
+void StartKinectLivePack(UserModule* module, uint32_t build) {
+  if (build < 11000 || build >= 14000 || !cvars::b360_local_live) {
+    return;
+  }
+  bool have_livepack = false;
+  std::error_code error;
+  const auto system = b360web::WebRoot() / "storage" / "system";
+  for (auto it = std::filesystem::directory_iterator(system, error);
+       !error && it != std::filesystem::directory_iterator();
+       it.increment(error)) {
+    // Only a Kinect livepack made for this build or an older one: 12416
+    // crashes with 12581's (newer) or 9199's (NXE).
+    const std::string folder = xe::path_to_utf8(it->path().filename());
+    if (folder.empty() || folder.size() > 6 ||
+        folder.find_first_not_of("0123456789") != std::string::npos ||
+        std::stoul(folder) > build || std::stoul(folder) < 11000) {
+      continue;
+    }
+    if (std::filesystem::is_regular_file(it->path() / "livepack.xex", error)) {
+      have_livepack = true;
+      break;
+    }
+  }
+  if (!have_livepack) {
+    return;
+  }
+  auto* memory = kernel_state()->memory();
+  const uint32_t base = module->xex_module()->base_address();
+  auto le32 = [&](uint32_t address) {
+    return xe::load<uint32_t>(memory->TranslateVirtual(address));
+  };
+  auto le16 = [&](uint32_t address) {
+    return xe::load<uint16_t>(memory->TranslateVirtual(address));
+  };
+  if (le16(base) != 0x5A4D || le32(base + 0x3C) == 0) {  // MZ
+    return;
+  }
+  const uint32_t pe = base + le32(base + 0x3C);
+  if (le32(pe) != 0x00004550) {  // PE\0\0
+    return;
+  }
+  const uint32_t section_count = le16(pe + 6);
+  const uint32_t sections = pe + 24 + le16(pe + 20);
+  uint32_t text_start = 0, text_end = 0;
+  for (uint32_t i = 0; i < section_count; ++i) {
+    const uint32_t header = sections + i * 40;
+    if (std::memcmp(memory->TranslateVirtual(header), ".text\0", 6) == 0) {
+      text_start = base + le32(header + 12);
+      text_end = text_start + le32(header + 8);
+      break;
+    }
+  }
+  if (!text_start) {
+    return;
+  }
+  static const struct {
+    uint32_t mask, value;
+  } kPattern[] = {
+      {0xFC00FFFFu, 0x540007BDu},  // rlwinm. rX, rX, 0, 30, 30
+      {0xFFFF0003u, 0x41820000u},  // beq skip
+      {0xFFFFFFFFu, 0x38800005u},  // li r4, 5
+      {0xFC1F07FFu, 0x7C030378u},  // mr r3, rY
+      {0xFC000003u, 0x48000001u},  // bl
+      {0xFC000003u, 0x48000001u},  // bl (the LivePack start)
+  };
+  constexpr uint32_t kLength = uint32_t(std::size(kPattern)) * 4;
+  for (uint32_t at = text_start; at + kLength <= text_end; at += 4) {
+    bool match = true;
+    for (uint32_t i = 0; match && i < std::size(kPattern); ++i) {
+      const uint32_t w =
+          xe::load_and_swap<uint32_t>(memory->TranslateVirtual(at + i * 4));
+      match = (w & kPattern[i].mask) == kPattern[i].value;
+    }
+    if (!match) {
+      continue;
+    }
+    const uint32_t branch = at + 4;
+    if (auto heap = memory->LookupHeap(branch)) {
+      const uint32_t page = heap->page_size();
+      heap->Protect(branch & ~(page - 1), page,
+                    kMemoryProtectRead | kMemoryProtectWrite);
+    }
+    xe::store_and_swap<uint32_t>(memory->TranslateVirtual(branch),
+                                 0x60000000u);  // nop
+    XELOGI(
+        "Basically360: dashboard {}: LivePack starts without the full "
+        "experience flag (check at {:08X})",
+        build, branch);
+    break;
+  }
+}
 }  // namespace
 
 void PatchDashCode(UserModule* module) {
@@ -979,6 +1081,7 @@ void PatchDashCode(UserModule* module) {
   RepairMissingThisThunks(module, build);
   AcceptUnsignedEpixPages(module, build);
   IgnoreWaveIndicatorFailure(module, build);
+  StartKinectLivePack(module, build);
   // Only with the patched package (the one with the Dashboard row) in place.
   std::error_code error;
   if (!std::filesystem::is_regular_file(

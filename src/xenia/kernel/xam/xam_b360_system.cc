@@ -25,6 +25,7 @@
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_avatar_editor.h"
 #include "xenia/kernel/xam/b360_online.h"
+#include "xenia/kernel/xam/b360_social_lua.h"
 #include "xenia/kernel/xam/b360_xamres.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
@@ -341,8 +342,18 @@ dword_result_t XamLaunchAvatarEditor_entry(dword_t user_index, dword_t page,
                                            lpu16string_t text) {
   XELOGI("XamLaunchAvatarEditor({:X}, {:X}, {})", uint32_t(user_index),
          uint32_t(page), text ? xe::to_utf8(text.value()) : "");
-  return b360::LaunchAvatarEditorAt(user_index, page,
-                                    text ? text.value() : std::u16string())
+  uint32_t user = user_index;
+  std::u16string place = text ? text.value() : std::u16string();
+  // The first Metro dashboards' Avatar Store tile (b360_social_lua.cc).
+  if (user == b360::kAvatarStoreUser) {
+    user = 0;
+    while (user < XUserMaxUserCount - 1 &&
+           !kernel_state()->xam_state()->IsUserSignedIn(user)) {
+      ++user;
+    }
+    place = u"storelist:storefront";
+  }
+  return b360::LaunchAvatarEditorAt(user, page, place)
              ? X_E_SUCCESS
              : X_HRESULT_FROM_WIN32(X_ERROR_FILE_NOT_FOUND);
 }

@@ -20,7 +20,6 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
-#include "xenia/kernel/xam/b360_dash_switch.h"
 #include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xam/b360_title_storage.h"
 #include "xenia/kernel/xam/b360_xamres.h"
@@ -256,17 +255,8 @@ DECLARE_XAM_EXPORT1(XamOfflineTimerGetData, kNone, kImplemented);
 // console has the package, Kinect or not; here it's set when the user's own
 // online folder has dashnui.xex. The rest of the value is left as the caller
 // set it (the ordinary experience).
-// Kinect dashboards (11xxx-13xxx) also start their LivePack (Friends channel,
-// Marketplace details) only with flag 2, so it's set for them too when the
-// pretend Xbox LIVE's files have a livepack.xex for them.
 dword_result_t XamPackageManagerGetExperienceMode_entry(lpdword_t mode) {
-  if (!mode) {
-    return 0;
-  }
-  const uint32_t build = b360::DashBuild();
-  if (!b360::OnlineModulePath("dashnui.xex").empty() ||
-      (build >= 11000 && build < 14000 &&
-       !b360storage::SystemFilePath("livepack.xex").empty())) {
+  if (mode && !b360::OnlineModulePath("dashnui.xex").empty()) {
     *mode = *mode | 2;
   }
   return 0;

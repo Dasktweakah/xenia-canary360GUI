@@ -1074,6 +1074,8 @@ bool Enabled() {
   return cvars::b360_local_live && kernel_state()->title_id() == kDashboardID;
 }
 
+std::filesystem::path WebRoot() { return Root(); }
+
 const char* DashEpixManifestPath() {
   std::string text;
   if (DashEpixFile("emb_homepage.xml", &text, "homepage")) {

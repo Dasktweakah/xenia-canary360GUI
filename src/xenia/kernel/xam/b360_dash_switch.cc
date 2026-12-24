@@ -977,7 +977,7 @@ void IgnoreWaveIndicatorFailure(UserModule* module, uint32_t build) {
 // LIVE's files have a livepack (Xbox LIVE web\storage\system\<build>).
 // rlwinm. rX, rX, 0, 30, 30; beq skip; li r4, 5; mr r3, rY; bl; bl
 void StartKinectLivePack(UserModule* module, uint32_t build) {
-  if (build < 11000 || build >= 14000 || !b360web::Enabled()) {
+  if (build < 11000 || build >= 14000 || !cvars::b360_local_live) {
     return;
   }
   bool have_livepack = false;

@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "xenia/base/byte_order.h"
+#include "xenia/base/clock.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
@@ -123,6 +124,7 @@ bool ReadCall(Memory* memory, uint32_t block, Call* call) {
 // -> livepack.xex), so a pack can be dropped in under its own name.
 std::filesystem::path FindIn(const std::filesystem::path& folder,
                              const std::vector<std::string>& names);
+bool IsBuildName(const std::string& n);
 
 std::filesystem::path FindFile(const std::string& path) {
   const std::string lower = Lower(path);
@@ -175,8 +177,7 @@ std::filesystem::path FindFile(const std::string& path) {
         continue;
       }
       const std::string n = xe::path_to_utf8(entry.path().filename());
-      if (n.empty() || n.size() > 5 ||
-          n.find_first_not_of("0123456789") != std::string::npos) {
+      if (!IsBuildName(n)) {
         continue;
       }
       const uint32_t v = uint32_t(std::stoul(n));
@@ -219,6 +220,27 @@ uint64_t WriteTime(const std::filesystem::path& file) {
   return info ? info->write_timestamp : 0x01C8A00000000000ull;
 }
 
+bool IsBuildName(const std::string& n) {
+  return !n.empty() && n.size() <= 5 &&
+         n.find_first_not_of("0123456789") == std::string::npos;
+}
+
+// True when the file sits in a build subfolder, or beside one.
+bool HasBuildFolders(const std::filesystem::path& file) {
+  auto folder = file.parent_path();
+  if (IsBuildName(xe::path_to_utf8(folder.filename()))) {
+    return true;
+  }
+  std::error_code ec;
+  for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
+    if (entry.is_directory(ec) &&
+        IsBuildName(xe::path_to_utf8(entry.path().filename()))) {
+      return true;
+    }
+  }
+  return false;
+}
+
 uint32_t Enumerate(Memory* memory, const Call& call, const std::string& path) {
   if (!call.results || call.results_size < kEnumerateHeaderSize) {
     return X_E_INVALIDARG;
@@ -246,7 +268,12 @@ uint32_t Enumerate(Memory* memory, const Call& call, const std::string& path) {
     const std::string lower = Lower(path);
     title_id = uint32_t(std::strtoul(lower.c_str() + 10, nullptr, 16));
   }
-  const uint64_t time = WriteTime(file);
+  // The dashboard keeps its cached copy (Marketplace.dat) unless the file
+  // offered is newer. When dashboards of one title get different files
+  // (build subfolders), offer the current time so switching dashboards
+  // always fetches the right one instead of keeping the other group's copy.
+  const uint64_t time = HasBuildFolders(file) ? xe::Clock::QueryHostSystemTime()
+                                              : WriteTime(file);
   xe::store_and_swap<uint32_t>(i + 0x00, title_id);  // dwTitleID
   xe::store_and_swap<uint32_t>(i + 0x04, 1);         // dwTitleVersion
   // +0x08 qwOwnerPUID, +0x10 bCountryID, +0x11 qwReserved,

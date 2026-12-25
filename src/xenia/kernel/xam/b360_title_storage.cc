@@ -16,6 +16,7 @@
 #include <vector>
 
 #include "xenia/base/byte_order.h"
+#include "xenia/base/clock.h"
 #include "xenia/base/filesystem.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
@@ -121,6 +122,10 @@ bool ReadCall(Memory* memory, uint32_t block, Call* call) {
 // empty path. A name the folder doesn't have is also tried without the
 // release suffix the dashboard adds (livepackspring08.xex / livepackbeta.xex
 // -> livepack.xex), so a pack can be dropped in under its own name.
+std::filesystem::path FindIn(const std::filesystem::path& folder,
+                             const std::vector<std::string>& names);
+bool IsBuildName(const std::string& n);
+
 std::filesystem::path FindFile(const std::string& path) {
   const std::string lower = Lower(path);
   const std::string prefix = "//title/t:";
@@ -159,6 +164,44 @@ std::filesystem::path FindFile(const std::string& path) {
   if (!std::filesystem::is_directory(folder, ec)) {
     return {};
   }
+  // A subfolder named by a dashboard build holds files for the dashboards up
+  // to that build (older Blades read an older layout of the same file names):
+  // the smallest such build at or above the running dashboard's wins, else
+  // the title folder itself.
+  std::vector<std::filesystem::path> folders;
+  const uint32_t build = b360::DashBuild();
+  uint32_t best = 0;
+  if (build) {
+    for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
+      if (!entry.is_directory(ec)) {
+        continue;
+      }
+      const std::string n = xe::path_to_utf8(entry.path().filename());
+      if (!IsBuildName(n)) {
+        continue;
+      }
+      const uint32_t v = uint32_t(std::stoul(n));
+      if (v >= build && DashFamily(v) == DashFamily(build) &&
+          (!best || v < best)) {
+        best = v;
+      }
+    }
+  }
+  if (best) {
+    folders.push_back(folder / std::to_string(best));
+  }
+  folders.push_back(folder);
+  for (const auto& dir : folders) {
+    if (auto found = FindIn(dir, names); !found.empty()) {
+      return found;
+    }
+  }
+  return {};
+}
+
+std::filesystem::path FindIn(const std::filesystem::path& folder,
+                             const std::vector<std::string>& names) {
+  std::error_code ec;
   for (const auto& want : names) {
     for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
       if (entry.is_regular_file(ec) &&
@@ -175,6 +218,27 @@ uint64_t WriteTime(const std::filesystem::path& file) {
   // Any fixed value works when the time can't be read: the dashboard only
   // compares it with the one it kept for its cached copy.
   return info ? info->write_timestamp : 0x01C8A00000000000ull;
+}
+
+bool IsBuildName(const std::string& n) {
+  return !n.empty() && n.size() <= 5 &&
+         n.find_first_not_of("0123456789") == std::string::npos;
+}
+
+// True when the file sits in a build subfolder, or beside one.
+bool HasBuildFolders(const std::filesystem::path& file) {
+  auto folder = file.parent_path();
+  if (IsBuildName(xe::path_to_utf8(folder.filename()))) {
+    return true;
+  }
+  std::error_code ec;
+  for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
+    if (entry.is_directory(ec) &&
+        IsBuildName(xe::path_to_utf8(entry.path().filename()))) {
+      return true;
+    }
+  }
+  return false;
 }
 
 uint32_t Enumerate(Memory* memory, const Call& call, const std::string& path) {
@@ -204,7 +268,12 @@ uint32_t Enumerate(Memory* memory, const Call& call, const std::string& path) {
     const std::string lower = Lower(path);
     title_id = uint32_t(std::strtoul(lower.c_str() + 10, nullptr, 16));
   }
-  const uint64_t time = WriteTime(file);
+  // The dashboard keeps its cached copy (Marketplace.dat) unless the file
+  // offered is newer. When dashboards of one title get different files
+  // (build subfolders), offer the current time so switching dashboards
+  // always fetches the right one instead of keeping the other group's copy.
+  const uint64_t time = HasBuildFolders(file) ? xe::Clock::QueryHostSystemTime()
+                                              : WriteTime(file);
   xe::store_and_swap<uint32_t>(i + 0x00, title_id);  // dwTitleID
   xe::store_and_swap<uint32_t>(i + 0x04, 1);         // dwTitleVersion
   // +0x08 qwOwnerPUID, +0x10 bCountryID, +0x11 qwReserved,

@@ -121,6 +121,9 @@ bool ReadCall(Memory* memory, uint32_t block, Call* call) {
 // empty path. A name the folder doesn't have is also tried without the
 // release suffix the dashboard adds (livepackspring08.xex / livepackbeta.xex
 // -> livepack.xex), so a pack can be dropped in under its own name.
+std::filesystem::path FindIn(const std::filesystem::path& folder,
+                             const std::vector<std::string>& names);
+
 std::filesystem::path FindFile(const std::string& path) {
   const std::string lower = Lower(path);
   const std::string prefix = "//title/t:";
@@ -159,6 +162,45 @@ std::filesystem::path FindFile(const std::string& path) {
   if (!std::filesystem::is_directory(folder, ec)) {
     return {};
   }
+  // A subfolder named by a dashboard build holds files for the dashboards up
+  // to that build (older Blades read an older layout of the same file names):
+  // the smallest such build at or above the running dashboard's wins, else
+  // the title folder itself.
+  std::vector<std::filesystem::path> folders;
+  const uint32_t build = b360::DashBuild();
+  uint32_t best = 0;
+  if (build) {
+    for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
+      if (!entry.is_directory(ec)) {
+        continue;
+      }
+      const std::string n = xe::path_to_utf8(entry.path().filename());
+      if (n.empty() || n.size() > 5 ||
+          n.find_first_not_of("0123456789") != std::string::npos) {
+        continue;
+      }
+      const uint32_t v = uint32_t(std::stoul(n));
+      if (v >= build && DashFamily(v) == DashFamily(build) &&
+          (!best || v < best)) {
+        best = v;
+      }
+    }
+  }
+  if (best) {
+    folders.push_back(folder / std::to_string(best));
+  }
+  folders.push_back(folder);
+  for (const auto& dir : folders) {
+    if (auto found = FindIn(dir, names); !found.empty()) {
+      return found;
+    }
+  }
+  return {};
+}
+
+std::filesystem::path FindIn(const std::filesystem::path& folder,
+                             const std::vector<std::string>& names) {
+  std::error_code ec;
   for (const auto& want : names) {
     for (const auto& entry : std::filesystem::directory_iterator(folder, ec)) {
       if (entry.is_regular_file(ec) &&

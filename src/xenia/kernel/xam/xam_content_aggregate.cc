@@ -13,6 +13,7 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_dash_switch.h"
 #include "xenia/kernel/xam/xam_content_device.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xenumerator.h"
@@ -96,9 +97,15 @@ dword_result_t XamContentAggregateCreateEnumerator_entry(qword_t xuid,
   // XCONTENT_DATA_AGGREGATE struct, but in later calls use
   // XCONTENT_DATA_INTERNAL. The only difference is content_type, so let's use
   // it for now.
-  const size_t data_size = content_type_enum == XContentType::kAll
-                               ? sizeof(XCONTENT_DATA_INTERNAL)
-                               : sizeof(XCONTENT_DATA_AGGREGATE);
+  // Basically360: Blades before 6683 (5759-5787's Marketplace pages, for one)
+  // ask for every type into an XCONTENT_DATA_AGGREGATE on their stack; the
+  // 0x200-byte XCONTENT_DATA_INTERNAL overran it.
+  const uint32_t dash_build = b360::DashBuild();
+  const bool old_blades = dash_build && dash_build < 6683;
+  const size_t data_size =
+      content_type_enum == XContentType::kAll && !old_blades
+          ? sizeof(XCONTENT_DATA_INTERNAL)
+          : sizeof(XCONTENT_DATA_AGGREGATE);
 
   auto e = object_ref<ContentEnumerator>(
       new ContentEnumerator(kernel_state(), 1, data_size));

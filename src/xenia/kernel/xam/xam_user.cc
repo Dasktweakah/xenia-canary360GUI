@@ -929,8 +929,8 @@ static uint64_t FriendOfPictureKey(const X_USER_DATA* key) {
 
 // Basically360: a friend's gamer picture (64 x 64, or 32 x 32 when small) into
 // a tile request's buffer.
-static uint32_t ReadFriendTile(uint64_t xuid, bool small, lpdword_t output_ptr,
-                               lpdword_t buffer_size_ptr,
+static uint32_t ReadFriendTile(uint64_t xuid, bool small_tile,
+                               lpdword_t output_ptr, lpdword_t buffer_size_ptr,
                                pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
   if (!buffer_size_ptr) {
     return X_ERROR_INVALID_PARAMETER;
@@ -938,7 +938,7 @@ static uint32_t ReadFriendTile(uint64_t xuid, bool small, lpdword_t output_ptr,
 
   const uint32_t buffer_size = *buffer_size_ptr;
   auto run = [=](uint32_t& extended_error, uint32_t& length) -> X_RESULT {
-    const auto picture = b360::FriendPicture(xuid, small ? 32 : 64);
+    const auto picture = b360::FriendPicture(xuid, small_tile ? 32 : 64);
     X_RESULT result = X_ERROR_SUCCESS;
     if (picture.empty()) {
       result = X_ERROR_FILE_NOT_FOUND;

@@ -25,6 +25,7 @@
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_avatar_editor.h"
+#include "xenia/kernel/xam/b360_console_box.h"
 #include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xam/b360_social_lua.h"
 #include "xenia/kernel/xam/b360_title_storage.h"
@@ -407,6 +408,17 @@ dword_result_t XamLaunchAvatarEditor_entry(dword_t user_index, dword_t page,
              : X_HRESULT_FROM_WIN32(X_ERROR_FILE_NOT_FOUND);
 }
 DECLARE_XAM_EXPORT1(XamLaunchAvatarEditor, kNone, kImplemented);
+
+// The Messages page's Add Voice and Add Picture: the console records those in
+// another of its online modules (Guide.Voicemail.xex), and they'd have nowhere
+// to go: the friends get text, on Discord.
+dword_result_t XamShowVoiceMailUI_entry(dword_t user_index) {
+  b360::ShowNote("Message",
+                 "Your friends get your messages on Discord, as text. Voice "
+                 "and pictures can't be sent.");
+  return X_ERROR_FUNCTION_FAILED;
+}
+DECLARE_XAM_EXPORT1(XamShowVoiceMailUI, kUI, kSketchy);
 
 // 0x816EA588: a system package's file path (by its file name) - the online
 // modules from the user's console (b360_online), as ONLINE:\\<name>.

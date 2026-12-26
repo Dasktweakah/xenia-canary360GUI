@@ -47,6 +47,7 @@
 #include "xenia/vfs/devices/host_path_entry.h"
 
 DECLARE_path(b360_xam_xex);
+DECLARE_bool(b360_local_live);
 
 DEFINE_bool(b360_console_windows, false,
             "Basically360: the console's own system windows (Sign In, the "
@@ -856,6 +857,12 @@ uint32_t XamLleSysAppImport(uint32_t module_base, std::string_view bound_path,
   // XMsgStartIORequest is always Xenia's: it answers the few requests that are
   // the dashboard's and hands the rest on to the real xam.
   if (ordinal == 0x1F7) {
+    return 0;
+  }
+  // With Basically360's friends and messages, XamUserCheckPrivilege too (to the
+  // real xam nobody is on Xbox LIVE, so nobody may write a message) and
+  // XamShowVoiceMailUI (there's no sending voice or pictures).
+  if ((ordinal == 0x212 || ordinal == 0x2C3) && cvars::b360_local_live) {
     return 0;
   }
   static const std::vector<uint16_t> keep = [] {

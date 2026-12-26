@@ -27,6 +27,11 @@ namespace b360 {
 // game couldn't be started.
 bool StartGameFromDash(uint32_t title_id, const std::string& path);
 
+// The game started once that question is answered, on the dashboard's own
+// thread: RunGameBeside stops every other one for as long as the game runs.
+// Called for each of the dashboard's frames (VdSwap).
+void StartPendingGame();
+
 }  // namespace b360
 }  // namespace xam
 }  // namespace kernel

@@ -41,6 +41,7 @@
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_avatar_store.h"
+#include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xam/b360_window_theme.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/vfs/devices/host_path_entry.h"
@@ -842,10 +843,19 @@ uint32_t XamLleSysAppImport(uint32_t module_base, std::string_view bound_path,
   static const std::string_view kFlash = "\\device\\flash\\";
   static const std::string_view kFlashName = "$flash_";
   const std::string lower = utf8::lower_ascii(bound_path);
-  const bool on_flash = lower.compare(0, kFlash.size(), kFlash) == 0 ||
-                        utf8::find_base_name_from_guest_path(lower).compare(
-                            0, kFlashName.size(), kFlashName) == 0;
+  // (The Guide's Friends app isn't on the flash: it's one of the online
+  // modules, bound to the console's "SAP" partition.)
+  const bool on_flash =
+      lower.compare(0, kFlash.size(), kFlash) == 0 ||
+      utf8::find_base_name_from_guest_path(lower).compare(0, kFlashName.size(),
+                                                          kFlashName) == 0 ||
+      IsOnlineSystemApp(utf8::find_name_from_guest_path(lower));
   if (!on_flash) {
+    return 0;
+  }
+  // XMsgStartIORequest is always Xenia's: it answers the few requests that are
+  // the dashboard's and hands the rest on to the real xam.
+  if (ordinal == 0x1F7) {
     return 0;
   }
   static const std::vector<uint16_t> keep = [] {

@@ -105,12 +105,9 @@ bool Ask(const std::vector<std::string>& fields, std::string* reply) {
   return true;
 }
 
-std::vector<Friend> Friends() {
-  std::vector<Friend> out;
-  std::string answer;
-  if (!Available() || !Ask({"FRIENDLIST"}, &answer)) {
-    return out;
-  }
+// An answer's lines, each split into its fields.
+static std::vector<std::vector<std::string>> Lines(const std::string& answer) {
+  std::vector<std::vector<std::string>> out;
   size_t start = 0;
   while (start < answer.size()) {
     size_t end = answer.find('\n', start);
@@ -129,6 +126,18 @@ std::vector<Friend> Friends() {
       }
       a = t + 1;
     }
+    out.push_back(std::move(f));
+  }
+  return out;
+}
+
+std::vector<Friend> Friends() {
+  std::vector<Friend> out;
+  std::string answer;
+  if (!Available() || !Ask({"FRIENDLIST"}, &answer)) {
+    return out;
+  }
+  for (const auto& f : Lines(answer)) {
     if (f.size() < 5 || f[0].empty()) {
       continue;
     }
@@ -140,6 +149,37 @@ std::vector<Friend> Friends() {
     fr.presence = f[4];
     if (fr.xuid) {
       out.push_back(std::move(fr));
+    }
+  }
+  return out;
+}
+
+std::vector<Message> Messages() {
+  std::vector<Message> out;
+  std::string answer;
+  if (!Available() || !Ask({"MESSAGELIST"}, &answer)) {
+    return out;
+  }
+  for (const auto& f : Lines(answer)) {
+    // (An older Basically360 doesn't know the request and answers "-1".)
+    if (f.size() < 7 || f[0].empty()) {
+      continue;
+    }
+    Message m;
+    m.id = uint32_t(std::strtoul(f[0].c_str(), nullptr, 16));
+    m.xuid = std::strtoull(f[1].c_str(), nullptr, 16);
+    m.gamertag = f[2].substr(0, 15);
+    m.type = uint32_t(std::strtoul(f[3].c_str(), nullptr, 10));
+    m.read = f[4] == "1";
+    m.time = std::strtoull(f[5].c_str(), nullptr, 10);
+    m.text = f[6];
+    for (auto& c : m.text) {
+      if (c == '\x1f') {
+        c = '\n';
+      }
+    }
+    if (m.id && m.xuid) {
+      out.push_back(std::move(m));
     }
   }
   return out;
@@ -177,6 +217,8 @@ bool GuideOpen() {
 bool Available() { return false; }
 
 std::vector<Friend> Friends() { return {}; }
+
+std::vector<Message> Messages() { return {}; }
 
 bool GuideOpen() { return false; }
 

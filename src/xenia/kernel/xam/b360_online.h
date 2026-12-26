@@ -14,6 +14,7 @@
 #include <cstdint>
 #include <filesystem>
 #include <string>
+#include <string_view>
 
 namespace xe {
 namespace kernel {
@@ -27,6 +28,12 @@ std::filesystem::path OnlineDir();
 
 // A module's guest path ("ONLINE:\dash.social.lex") if it's there, else "".
 std::string OnlineModulePath(const std::string& name);
+
+// Whether a module (by its file name) is one of the online modules the
+// console's xam loads itself, as one of its system apps - the Guide's Friends
+// and Messages (Guide.Friends.xex). Only that one: the payment, sign-up and
+// multiplayer ones are never loaded.
+bool IsOnlineSystemApp(std::string_view name);
 
 // The 360 dashboard's own "epix" section asked for: its offline home layout
 // (dashhome-offline.xml) gets the online Social channel (Dash.Social.lex) in

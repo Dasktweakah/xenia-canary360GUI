@@ -28,6 +28,7 @@
 #include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xam/b360_social_lua.h"
 #include "xenia/kernel/xam/b360_title_storage.h"
+#include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xam/b360_xamres.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
@@ -383,12 +384,21 @@ dword_result_t XamLaunchAvatarEditor_entry(dword_t user_index, dword_t page,
          uint32_t(page), text ? xe::to_utf8(text.value()) : "");
   uint32_t user = user_index;
   std::u16string place = text ? text.value() : std::u16string();
-  // The first Metro dashboards' Avatar Store tile (b360_social_lua.cc).
-  if (user == b360::kAvatarStoreUser) {
+  // The first Metro dashboards' Friends and Avatar Store tiles
+  // (b360_social_lua.cc).
+  if (user == b360::kAvatarStoreUser || user == b360::kFriendsPageUser) {
     user = 0;
     while (user < XUserMaxUserCount - 1 &&
            !kernel_state()->xam_state()->IsUserSignedIn(user)) {
       ++user;
+    }
+    if (user_index == b360::kFriendsPageUser) {
+      const uint32_t show = b360::XamLleExport(0x2BF);  // XamShowFriendsUI
+      uint64_t args[] = {user};
+      return show ? uint32_t(kernel_state()->processor()->Execute(
+                        XThread::GetCurrentThread()->thread_state(), show, args,
+                        xe::countof(args)))
+                  : X_HRESULT_FROM_WIN32(X_ERROR_FILE_NOT_FOUND);
     }
     place = u"storelist:storefront";
   }

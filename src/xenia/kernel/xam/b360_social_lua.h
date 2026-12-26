@@ -2,8 +2,8 @@
  ******************************************************************************
  * Xenia : Xbox 360 Emulator Research Project                                 *
  ******************************************************************************
- * Basically360: the Avatar Store tile on the Metro dashboards' built-in      *
- * Social page.                                                               *
+ * Basically360: the Friends and Avatar Store tiles on the Metro dashboards'  *
+ * built-in Social page.                                                      *
  ******************************************************************************
  */
 
@@ -19,24 +19,28 @@ namespace kernel {
 namespace xam {
 namespace b360 {
 
-// The tile opens the Avatar Editor with this for the controller, which stands
-// for "in the Avatar Store" (XamLaunchAvatarEditor). It's the 360's own number
-// for no user; the dashboard's Lua only lets 0 to 3, 0xFE and 0xFF through.
+// The tiles call the Avatar Editor with these for the controller, which stand
+// for "in the Avatar Store" and "the Friends page" (XamLaunchAvatarEditor).
+// They're the 360's own numbers for no user and any user; the dashboard's Lua
+// only lets 0 to 3, 0xFE and 0xFF through.
 constexpr uint32_t kAvatarStoreUser = 0xFE;
+constexpr uint32_t kFriendsPageUser = 0xFF;
 
 // The dashboard's own copy of its Social page (section "soclua": compiled Lua
 // in a XUIZ package) is the one for consoles that aren't on Xbox LIVE. Its
-// Avatar Store tile is only an invitation to join LIVE, which here restarts the
-// dashboard. The later Metro dashboards get their online Social page instead
-// (UseOnlineSocial), but the first ones have only this one.
+// Friends and Avatar Store tiles are only invitations to join LIVE, which here
+// restart the dashboard. The later Metro dashboards get their online Social
+// page instead (UseOnlineSocial), but the first ones have only this one.
 //
-// This makes the tile a button that calls the page's own
-// Social.LaunchAvatarEditor, like Customize Avatar on the avatar's page.
-// package = the whole section; false (and unchanged) if it hasn't that tile.
-bool AddAvatarStoreButton(std::vector<uint8_t>* package);
+// This makes the tiles buttons that call the page's own
+// Social.LaunchAvatarEditor, like Customize Avatar on the avatar's page. The
+// page has no call of its own for the console's Friends page.
+// package = the whole section; false (and unchanged) if it has neither tile.
+bool AddSocialButtons(std::vector<uint8_t>* package, bool friends, bool store);
 
 // XexGetModuleSection for the dashboard's own sections: a copy of soclua with
-// that button, when the Avatar Editor is there. Any other section as it is.
+// those buttons, for the Friends page and Avatar Editor that are there. Any
+// other section as it is.
 uint32_t PatchSocialSection(const std::string& name, uint32_t address,
                             uint32_t* size);
 

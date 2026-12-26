@@ -17,6 +17,9 @@
 
 namespace xe {
 namespace kernel {
+
+class UserModule;
+
 namespace xam {
 namespace b360msg {
 
@@ -39,6 +42,11 @@ std::optional<X_HRESULT> Call(uint32_t message, uint32_t buffer_ptr,
 std::optional<uint32_t> StartRequest(uint32_t message, uint32_t buffer_ptr,
                                      uint32_t buffer_length,
                                      uint32_t overlapped_ptr);
+
+// The Guide's Friends app takes a gamertag for Add Friend and new messages:
+// letters and digits, a letter first. The friends are Discord's here, whose
+// names can have a digit first, '_' and '.', so it takes those too.
+void PatchGuideFriends(UserModule* module);
 
 }  // namespace b360msg
 }  // namespace xam

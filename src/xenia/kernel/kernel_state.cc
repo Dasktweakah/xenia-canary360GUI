@@ -25,6 +25,7 @@
 #include "xenia/kernel/xam/b360_boot_anim.h"
 #include "xenia/kernel/xam/b360_dash_switch.h"
 #include "xenia/kernel/xam/b360_disc_tray.h"
+#include "xenia/kernel/xam/b360_messages.h"
 #include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_memory.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_module.h"
@@ -822,6 +823,7 @@ X_RESULT KernelState::FinishLoadingUserModule(
   }
   xam::b360::PatchDashCode(module.get());
   xam::b360::PatchAvatarEditor(module.get());
+  xam::b360msg::PatchGuideFriends(module.get());
   emulator_->patcher()->ApplyPatchesForTitle(memory_, module->title_id(),
                                              module->hash());
   emulator_->on_patch_apply();

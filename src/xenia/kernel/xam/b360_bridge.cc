@@ -30,13 +30,29 @@ namespace b360 {
 
 static const wchar_t kPipeName[] = L"\\\\.\\pipe\\Basically360-guide";
 
+// Between two requests the dashboard's pipe can be gone for an instant (one
+// instance closed, the next not made yet): looked for again this many times,
+// this long apart, before the dashboard counts as closed.
+static constexpr int kPipeGoneTries = 3;
+static constexpr DWORD kPipeGoneWaitMs = 20;
+
 bool Available() {
-  // TRUE: an instance is free now. FALSE with ERROR_SEM_TIMEOUT: it's there
-  // but busy (another screen is up) - still the dashboard's to answer.
-  if (WaitNamedPipeW(kPipeName, 1)) {
-    return true;
+  static std::atomic<ULONGLONG> last_seen{0};
+  for (int tries = 0;; ++tries) {
+    // TRUE: an instance is free now. FALSE with ERROR_SEM_TIMEOUT: it's there
+    // but busy (another screen is up) - still the dashboard's to answer.
+    if (WaitNamedPipeW(kPipeName, 1) || GetLastError() == ERROR_SEM_TIMEOUT) {
+      last_seen = GetTickCount64();
+      return true;
+    }
+    // Only when it was there moments ago: without the dashboard, this is asked
+    // for nothing on every screen.
+    const ULONGLONG seen = last_seen;
+    if (!seen || GetTickCount64() - seen > 10000 || tries >= kPipeGoneTries) {
+      return false;
+    }
+    Sleep(kPipeGoneWaitMs);
   }
-  return GetLastError() == ERROR_SEM_TIMEOUT;
 }
 
 static std::string Clean(const std::string& s) {
@@ -60,10 +76,19 @@ bool Ask(const std::vector<std::string>& fields, std::string* reply) {
     request += Clean(fields[i]);
   }
   HANDLE pipe = INVALID_HANDLE_VALUE;
+  int gone = 0;
   for (int tries = 0; tries < 50; ++tries) {
     pipe = CreateFileW(kPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                        OPEN_EXISTING, 0, nullptr);
-    if (pipe != INVALID_HANDLE_VALUE || GetLastError() != ERROR_PIPE_BUSY) {
+    if (pipe != INVALID_HANDLE_VALUE) {
+      break;
+    }
+    const DWORD error = GetLastError();
+    if (error == ERROR_FILE_NOT_FOUND && gone++ < kPipeGoneTries) {
+      Sleep(kPipeGoneWaitMs);
+      continue;
+    }
+    if (error != ERROR_PIPE_BUSY) {
       break;
     }
     WaitNamedPipeW(kPipeName, 200);

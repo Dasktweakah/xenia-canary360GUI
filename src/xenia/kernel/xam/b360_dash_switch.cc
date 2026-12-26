@@ -966,18 +966,24 @@ void IgnoreWaveIndicatorFailure(UserModule* module, uint32_t build) {
 }
 
 // Kinect dashboards (12416 and later) start their LivePack (livepack.xex +
-// mediasite.xzp: the Friends channel, Marketplace details) only when
+// mediasite.xzp: the Friends channel, Marketplace details, the friends and
+// messages counted by the gamertag) only when
 // XamPackageManagerGetExperienceMode gives flag 2 (the "full experience"
 // package). That flag also starts Kinect first-time setup
 // (dash.firstuse.xex, which isn't there), so instead the check in front of
 // the LivePack start (13604: 0x9216F654) becomes a nop, when the pretend Xbox
 // LIVE's files have a Kinect livepack for this build or an older one (Xbox LIVE
 // web\storage\system\<build>).
-// rlwinm. rX, rX, 0, 30, 30; beq skip; li r4, 5; mr r3, rY; bl; bl
-void StartKinectLivePack(UserModule* module, uint32_t build) {
-  if (build < 11000 || build >= 14000 || !cvars::b360_local_live) {
+// rlwinm. rX, rX, 0, 30, 30; beq skip; li r4, 5; mr r3, rY; bl
+// The first Metro dashboards (up to 15574: 0x92173ED4) have the same check in
+// front of a smaller LivePack of their own, which only counts the friends and
+// messages. They ask it whether it fits (LivePack_CheckVersion) before using
+// it, so a newer build's will do.
+void StartLivePack(UserModule* module, uint32_t build) {
+  if (build < 11000 || build >= 16000 || !cvars::b360_local_live) {
     return;
   }
+  const bool metro = build >= 14000;
   bool have_livepack = false;
   std::error_code error;
   const auto system = b360web::WebRoot() / "storage" / "system";
@@ -988,8 +994,11 @@ void StartKinectLivePack(UserModule* module, uint32_t build) {
     // crashes with 12581's (newer) or 9199's (NXE).
     const std::string folder = xe::path_to_utf8(it->path().filename());
     if (folder.empty() || folder.size() > 6 ||
-        folder.find_first_not_of("0123456789") != std::string::npos ||
-        std::stoul(folder) > build || std::stoul(folder) < 11000) {
+        folder.find_first_not_of("0123456789") != std::string::npos) {
+      continue;
+    }
+    const uint32_t pack = uint32_t(std::stoul(folder));
+    if (metro ? pack < 14000 || pack >= 16000 : pack > build || pack < 11000) {
       continue;
     }
     if (std::filesystem::is_regular_file(it->path() / "livepack.xex", error)) {
@@ -1037,7 +1046,6 @@ void StartKinectLivePack(UserModule* module, uint32_t build) {
       {0xFFFFFFFFu, 0x38800005u},  // li r4, 5
       {0xFC1F07FFu, 0x7C030378u},  // mr r3, rY
       {0xFC000003u, 0x48000001u},  // bl
-      {0xFC000003u, 0x48000001u},  // bl (the LivePack start)
   };
   constexpr uint32_t kLength = uint32_t(std::size(kPattern)) * 4;
   for (uint32_t at = text_start; at + kLength <= text_end; at += 4) {
@@ -1081,7 +1089,7 @@ void PatchDashCode(UserModule* module) {
   RepairMissingThisThunks(module, build);
   AcceptUnsignedEpixPages(module, build);
   IgnoreWaveIndicatorFailure(module, build);
-  StartKinectLivePack(module, build);
+  StartLivePack(module, build);
   // Only with the patched package (the one with the Dashboard row) in place.
   std::error_code error;
   if (!std::filesystem::is_regular_file(

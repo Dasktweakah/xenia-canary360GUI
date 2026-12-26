@@ -20,7 +20,10 @@
 #include "xenia/base/cvar.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/string.h"
+#include "xenia/base/utf8.h"
+#include "xenia/cpu/xex_module.h"
 #include "xenia/kernel/kernel_state.h"
+#include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_bridge.h"
 #include "xenia/kernel/xam/user_profile.h"
@@ -91,6 +94,21 @@ constexpr uint32_t kFunctionFriendAnswer = 0x204;
 constexpr uint32_t kFunctionMessageSend = 0x512;
 constexpr uint32_t kFunctionGameInvite = 0x583;
 constexpr uint32_t kFunctionPartyInvite = 0x587;
+
+// Where their arguments are, by xam's own list of the calls (17559's is at
+// 0x81A888C8): in the order they're sent, not the order the function takes
+// them.
+// 0x201: u64 me, u64, u32 length, char name[16], u32.
+constexpr uint32_t kAddNameLength = 0x10;
+constexpr uint32_t kAddName = 0x14;
+constexpr uint32_t kAddNameChars = 16;
+// 0x202, 0x203, 0x204: 0x20 bytes of ticket, u64 me, u64 friend, and for
+// 0x204 u32 whether the answer is yes.
+constexpr uint32_t kFriendXuid = 0x28;
+constexpr uint32_t kFriendAnswer = 0x30;
+// 0x512: u64 me, u32 message, u32 count, u64 to[100].
+constexpr uint32_t kSendMessage = 0x08;
+constexpr uint32_t kSendTo = 0x10;
 
 // A message being written.
 struct Draft {
@@ -380,7 +398,7 @@ X_HRESULT Close(const Args& args) {
 }
 
 // An I/O request's packed call: the arguments one after the other,
-// big-endian, a text as {be u32 length with its ending 0}{UTF-16BE}.
+// big-endian.
 struct Request {
   uint32_t function = 0;
   std::vector<uint8_t> args;
@@ -407,15 +425,15 @@ struct Request {
     }
     return out;
   }
-  // The first text from an offset on.
-  std::u16string text(size_t offset) const {
-    for (; offset + 6 <= args.size(); offset += 4) {
-      const uint32_t n = value<uint32_t>(offset);
-      if (n >= 2 && n <= 256 && offset + 4 + n * 2 <= args.size()) {
-        return ReadText(args.data() + offset + 4, n);
-      }
+  // A gamertag of at most so many characters, its length before it.
+  std::string name(size_t length_offset, size_t offset, size_t room) const {
+    const size_t length =
+        std::min<size_t>(value<uint32_t>(length_offset), room);
+    if (offset + length > args.size()) {
+      return {};
     }
-    return {};
+    const auto* p = reinterpret_cast<const char*>(args.data() + offset);
+    return std::string(p, std::find(p, p + length, '\0'));
   }
 };
 
@@ -442,20 +460,21 @@ bool ReadRequest(uint32_t buffer_ptr, uint32_t buffer_length, Request* out) {
 bool Run(const Request& request, const std::u16string& text) {
   switch (request.function) {
     case kFunctionMessageSend: {
-      // (xuid, message handle, recipient count, their xuids)
       std::string to;
-      for (const uint64_t xuid : request.xuids(16)) {
+      for (const uint64_t xuid : request.xuids(kSendTo)) {
         to += fmt::format("{}{:016X}", to.empty() ? "" : ",", xuid);
       }
       return !to.empty() && !text.empty() &&
              Do({"MESSAGESEND", to, xe::to_utf8(text)});
     }
-    case kFunctionFriendAddByTag:
-      return !text.empty() && Do({"FRIENDADDNAME", xe::to_utf8(text)});
+    case kFunctionFriendAddByTag: {
+      const std::string name =
+          request.name(kAddNameLength, kAddName, kAddNameChars);
+      return !name.empty() && Do({"FRIENDADDNAME", name});
+    }
     default: {
-      // (xuid, the friend's xuid, ...)
       const auto friend_xuid =
-          fmt::format("{:016X}", request.value<uint64_t>(8));
+          fmt::format("{:016X}", request.value<uint64_t>(kFriendXuid));
       if (request.function == kFunctionFriendRemove) {
         return Do({"FRIENDREMOVE", friend_xuid});
       }
@@ -464,7 +483,7 @@ bool Run(const Request& request, const std::u16string& text) {
       }
       if (request.function == kFunctionFriendAnswer) {
         return Do({"FRIENDANSWER", friend_xuid,
-                   request.value<uint32_t>(16) ? "1" : "0"});
+                   request.value<uint32_t>(kFriendAnswer) ? "1" : "0"});
       }
       return false;  // game and party invites: nothing to join
     }
@@ -565,15 +584,13 @@ std::optional<uint32_t> StartRequest(uint32_t message, uint32_t buffer_ptr,
   switch (request.function) {
     case kFunctionMessageSend: {
       std::lock_guard<std::mutex> lock(mutex_);
-      auto it = drafts_.find(request.value<uint32_t>(8));
+      auto it = drafts_.find(request.value<uint32_t>(kSendMessage));
       if (it != drafts_.end()) {
         text = it->second.text;
       }
       break;
     }
     case kFunctionFriendAddByTag:
-      text = request.text(8);
-      break;
     case kFunctionFriendRemove:
     case kFunctionFriendAdd:
     case kFunctionFriendAnswer:
@@ -603,6 +620,43 @@ std::optional<uint32_t> StartRequest(uint32_t message, uint32_t buffer_ptr,
       overlapped_ptr);
   XThread::SetLastError(0);
   return X_ERROR_IO_PENDING;
+}
+
+void PatchGuideFriends(UserModule* module) {
+  if (!cvars::b360_local_live || !module || !module->xex_module() ||
+      !xe::utf8::equal_case(module->name(), "Guide.Friends")) {
+    return;
+  }
+  // Guide.Friends.xex 17559 (online\20449700).
+  static constexpr struct {
+    uint32_t address, old_word, new_word;
+  } kWords[] = {
+      // XamShowKeyboardUI's flags: 4 (gamertag keyboard) -> 0 (every key).
+      {0x90121FF8, 0x38800004, 0x38800000},
+      {0x9012A55C, 0x38800004, 0x38800000},
+      // Is it a gamertag: 1 to 15 characters (checked just before) will do.
+      {0x90135D48, 0xA17F0000, 0x3BA00001},  // lhz r11, 0(r31) -> li r29, 1
+      {0x90135D4C, 0x2B0B0041, 0x48000088},  // cmplwi 'A' -> b 0x90135DD4
+  };
+  const auto* xex = module->xex_module();
+  const uint32_t base = xex->base_address();
+  const uint32_t end = base + xex->image_size();
+  for (const auto& w : kWords) {
+    if (w.address < base || w.address + 4 > end ||
+        Read<uint32_t>(w.address) != w.old_word) {
+      XELOGW(
+          "Basically360: this Guide.Friends.xex isn't 17559's; left as it is");
+      return;
+    }
+  }
+  for (const auto& w : kWords) {
+    auto heap = memory()->LookupHeap(w.address);
+    const uint32_t page = heap->page_size();
+    heap->Protect(w.address & ~(page - 1), page,
+                  kMemoryProtectRead | kMemoryProtectWrite);
+    Write<uint32_t>(w.address, w.new_word);
+  }
+  XELOGI("Basically360: the Guide's Friends page takes Discord names");
 }
 
 }  // namespace b360msg

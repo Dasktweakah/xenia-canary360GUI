@@ -12,14 +12,13 @@
 #include "xenia/cpu/processor.h"
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_messages.h"
 #include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xam/xam_private.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_error.h"
 #include "xenia/kernel/xevent.h"
 #include "xenia/kernel/xthread.h"
 #include "xenia/xbox.h"
-
-DECLARE_bool(b360_local_live);
 
 namespace xe {
 namespace kernel {
@@ -30,16 +29,15 @@ dword_result_t XMsgInProcessCall_entry(dword_t app, dword_t message,
   // Basically360: Xenia's XMsgInProcessCall in place of the console's xam.xex's
   // (b360_xam_lle_hle_exports) - the console's own code (its Guide...) gets
   // Xenia's answer only for the Xbox Live logon state (b360_local_live: "the
-  // logon is done", so its Guide is online as the dashboard is); its other
-  // messages go to its own XMsgInProcessCall.
+  // logon is done", so its Guide is online as the dashboard is), its friends
+  // and its messages; its other messages go to its own XMsgInProcessCall.
   if (const uint32_t own = b360::XamLleXMsgFallback()) {
     // (Only for its system apps - the HUD asks this for the Guide. Told
     // "connected", xam's own start-up stopped, waiting for a network it
     // doesn't have.)
-    const bool logon_state = cvars::b360_local_live && app == 0xFC &&
-                             message == 0x00058003 &&
-                             b360::XamLleCallerIsSysApp();
-    if (!logon_state && b360::XamLleCallerIsSystem()) {
+    const bool answered = app == 0xFC && b360msg::AnswersSystemApps(message) &&
+                          b360::XamLleCallerIsSysApp();
+    if (!answered && b360::XamLleCallerIsSystem()) {
       if (auto thread = XThread::GetCurrentThread()) {
         uint64_t args[] = {app.value(), message.value(), arg1.value(),
                            arg2.value()};
@@ -104,6 +102,26 @@ DECLARE_XAM_EXPORT1(XMsgStartIORequestEx, kNone, kImplemented);
 dword_result_t XMsgStartIORequest_entry(
     dword_t app, dword_t message, pointer_t<XAM_OVERLAPPED> overlapped_ptr,
     dword_t buffer_ptr, dword_t buffer_length) {
+  // Basically360: sending a message and adding, removing or answering a friend
+  // go to the dashboard. The console's own system apps' other requests go to
+  // its own xam, as if they had called it.
+  if (app == 0xFC) {
+    if (auto result = b360msg::StartRequest(message, buffer_ptr, buffer_length,
+                                            overlapped_ptr.guest_address())) {
+      return *result;
+    }
+  }
+  if (b360::XamLleCallerIsSysApp()) {
+    const uint32_t own = b360::XamLleExport(0x1F7);
+    auto thread = XThread::GetCurrentThread();
+    if (own && thread) {
+      uint64_t args[] = {app.value(), message.value(),
+                         overlapped_ptr.guest_address(), buffer_ptr.value(),
+                         buffer_length.value()};
+      return uint32_t(kernel_state()->processor()->Execute(
+          thread->thread_state(), own, args, xe::countof(args)));
+    }
+  }
   return xeXMsgStartIORequestEx(app, message, overlapped_ptr, buffer_ptr,
                                 buffer_length, nullptr);
 }

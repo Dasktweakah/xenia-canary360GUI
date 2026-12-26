@@ -28,6 +28,7 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_boot_anim.h"
+#include "xenia/kernel/xam/b360_title_update.h"
 #include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_private.h"
 #include "xenia/kernel/xboxkrnl/xboxkrnl_rtl.h"
@@ -895,6 +896,7 @@ void VdSwap_entry(
     lpdword_t texture_format_ptr, lpdword_t color_space_ptr, lpdword_t width,
     lpdword_t height) {
   xam::b360::WaitForBootAnimation("VdSwap");
+  xam::b360::StartPendingGame();
   gpu::GraphicsSystem::swap_count.fetch_add(1, std::memory_order_relaxed);
   // All of these parameters are REQUIRED.
   assert(buffer_ptr);

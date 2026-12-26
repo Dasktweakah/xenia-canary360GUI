@@ -19,6 +19,7 @@
 #include "xenia/kernel/xam/b360_avatar_editor.h"
 #include "xenia/kernel/xam/b360_bridge.h"
 #include "xenia/kernel/xam/b360_live_web.h"
+#include "xenia/kernel/xam/b360_messages.h"
 #include "xenia/kernel/xam/b360_title_storage.h"
 #include "xenia/kernel/xam/lan_live.h"
 #include "xenia/kernel/xam/user_profile.h"
@@ -458,6 +459,10 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
              buffer_length);
       return X_E_SUCCESS;
     }
+  }
+  // Basically360: the console's Messages, from the dashboard's own inbox.
+  if (auto result = b360msg::Call(message, buffer_ptr, buffer_length)) {
+    return *result;
   }
   if (b360::AnswerAvatarCheck(message, buffer_ptr, buffer_length)) {
     return X_E_SUCCESS;

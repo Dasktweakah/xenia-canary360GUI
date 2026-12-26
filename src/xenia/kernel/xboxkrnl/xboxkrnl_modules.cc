@@ -220,7 +220,19 @@ dword_result_t xeXexLoadImage(
 dword_result_t XexLoadImage_entry(lpstring_t module_name, dword_t module_flags,
                                   dword_t min_version, lpdword_t hmodule_ptr) {
   auto load_callback = [module_name] {
-    return kernel_state()->LoadUserModule(module_name.value());
+    auto module = kernel_state()->LoadUserModule(module_name.value());
+    // Basically360: the Guide's Friends and Messages (Guide.Friends.xex) isn't
+    // on the flash, where the console's xam looks first: it's with the user's
+    // online modules (b360_online_dir). "Status Code: d000000f" without it.
+    const std::string name(
+        xe::utf8::find_name_from_guest_path(module_name.value()));
+    if (!module && xam::b360::IsOnlineSystemApp(name)) {
+      const std::string path = xam::b360::OnlineModulePath(name);
+      if (!path.empty()) {
+        module = kernel_state()->LoadUserModule(path);
+      }
+    }
+    return module;
   };
   return xeXexLoadImage(module_name, module_flags, min_version, hmodule_ptr,
                         load_callback, false);

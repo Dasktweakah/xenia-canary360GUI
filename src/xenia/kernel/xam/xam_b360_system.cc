@@ -25,9 +25,11 @@
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_avatar_editor.h"
+#include "xenia/kernel/xam/b360_console_box.h"
 #include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xam/b360_social_lua.h"
 #include "xenia/kernel/xam/b360_title_storage.h"
+#include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xam/b360_xamres.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
@@ -383,12 +385,21 @@ dword_result_t XamLaunchAvatarEditor_entry(dword_t user_index, dword_t page,
          uint32_t(page), text ? xe::to_utf8(text.value()) : "");
   uint32_t user = user_index;
   std::u16string place = text ? text.value() : std::u16string();
-  // The first Metro dashboards' Avatar Store tile (b360_social_lua.cc).
-  if (user == b360::kAvatarStoreUser) {
+  // The first Metro dashboards' Friends and Avatar Store tiles
+  // (b360_social_lua.cc).
+  if (user == b360::kAvatarStoreUser || user == b360::kFriendsPageUser) {
     user = 0;
     while (user < XUserMaxUserCount - 1 &&
            !kernel_state()->xam_state()->IsUserSignedIn(user)) {
       ++user;
+    }
+    if (user_index == b360::kFriendsPageUser) {
+      const uint32_t show = b360::XamLleExport(0x2BF);  // XamShowFriendsUI
+      uint64_t args[] = {user};
+      return show ? uint32_t(kernel_state()->processor()->Execute(
+                        XThread::GetCurrentThread()->thread_state(), show, args,
+                        xe::countof(args)))
+                  : X_HRESULT_FROM_WIN32(X_ERROR_FILE_NOT_FOUND);
     }
     place = u"storelist:storefront";
   }
@@ -397,6 +408,17 @@ dword_result_t XamLaunchAvatarEditor_entry(dword_t user_index, dword_t page,
              : X_HRESULT_FROM_WIN32(X_ERROR_FILE_NOT_FOUND);
 }
 DECLARE_XAM_EXPORT1(XamLaunchAvatarEditor, kNone, kImplemented);
+
+// The Messages page's Add Voice and Add Picture: the console records those in
+// another of its online modules (Guide.Voicemail.xex), and they'd have nowhere
+// to go: the friends get text, on Discord.
+dword_result_t XamShowVoiceMailUI_entry(dword_t user_index) {
+  b360::ShowNote("Message",
+                 "Your friends get your messages on Discord, as text. Voice "
+                 "and pictures can't be sent.");
+  return X_ERROR_FUNCTION_FAILED;
+}
+DECLARE_XAM_EXPORT1(XamShowVoiceMailUI, kUI, kSketchy);
 
 // 0x816EA588: a system package's file path (by its file name) - the online
 // modules from the user's console (b360_online), as ONLINE:\\<name>.

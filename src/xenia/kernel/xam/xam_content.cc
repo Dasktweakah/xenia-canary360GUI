@@ -19,6 +19,7 @@
 #include "xenia/kernel/xam/b360_avatar_editor.h"
 #include "xenia/kernel/xam/b360_disc_tray.h"
 #include "xenia/kernel/xam/b360_relaunch.h"
+#include "xenia/kernel/xam/b360_title_update.h"
 #include "xenia/kernel/xam/xam_content_device.h"
 #include "xenia/kernel/xam/xam_module.h"
 #include "xenia/kernel/xam/xam_private.h"
@@ -964,7 +965,9 @@ dword_result_t xeXamContentLaunchImage(dword_t user_index,
       // (b360_dash_resident) the game beside, the dashboard back at once
       // when it's done; the dashboard's own launch wrapper (dash.xex
       // 0x921897D8) undoes its "launching" state when the call returns.
-      if (cvars::b360_dash_resident && b360::RunGameBeside("")) {
+      if (cvars::b360_dash_resident &&
+          b360::StartGameFromDash(content_data.title_id,
+                                  loader_data.host_path)) {
         return X_STATUS_SUCCESS;
       }
       b360::RelaunchXenia("", b360::CommandLineTarget());

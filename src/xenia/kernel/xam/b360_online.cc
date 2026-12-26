@@ -122,6 +122,10 @@ std::string OnlineModulePath(const std::string& name) {
   return "";
 }
 
+bool IsOnlineSystemApp(std::string_view name) {
+  return xe::utf8::equal_case(name, "Guide.Friends.xex");
+}
+
 void MountSysExt() {
   static bool mounted = false;
   if (mounted) {

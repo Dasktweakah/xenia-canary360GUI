@@ -13,6 +13,9 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <map>
+#include <mutex>
+#include <string_view>
 
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
@@ -26,17 +29,44 @@ namespace kernel {
 namespace xam {
 namespace b360 {
 
+namespace {
+std::mutex game_names_mutex_;
+std::map<uint32_t, std::string> game_names_;  // title ID -> name
+}  // namespace
+
+std::string FriendGameName(uint32_t title_id) {
+  std::lock_guard<std::mutex> lock(game_names_mutex_);
+  const auto it = game_names_.find(title_id);
+  return it == game_names_.end() ? std::string() : it->second;
+}
+
 #if XE_PLATFORM_WIN32
 
 static const wchar_t kPipeName[] = L"\\\\.\\pipe\\Basically360-guide";
 
+// Between two requests the dashboard's pipe can be gone for an instant (one
+// instance closed, the next not made yet): looked for again this many times,
+// this long apart, before the dashboard counts as closed.
+static constexpr int kPipeGoneTries = 3;
+static constexpr DWORD kPipeGoneWaitMs = 20;
+
 bool Available() {
-  // TRUE: an instance is free now. FALSE with ERROR_SEM_TIMEOUT: it's there
-  // but busy (another screen is up) - still the dashboard's to answer.
-  if (WaitNamedPipeW(kPipeName, 1)) {
-    return true;
+  static std::atomic<ULONGLONG> last_seen{0};
+  for (int tries = 0;; ++tries) {
+    // TRUE: an instance is free now. FALSE with ERROR_SEM_TIMEOUT: it's there
+    // but busy (another screen is up) - still the dashboard's to answer.
+    if (WaitNamedPipeW(kPipeName, 1) || GetLastError() == ERROR_SEM_TIMEOUT) {
+      last_seen = GetTickCount64();
+      return true;
+    }
+    // Only when it was there moments ago: without the dashboard, this is asked
+    // for nothing on every screen.
+    const ULONGLONG seen = last_seen;
+    if (!seen || GetTickCount64() - seen > 10000 || tries >= kPipeGoneTries) {
+      return false;
+    }
+    Sleep(kPipeGoneWaitMs);
   }
-  return GetLastError() == ERROR_SEM_TIMEOUT;
 }
 
 static std::string Clean(const std::string& s) {
@@ -60,10 +90,19 @@ bool Ask(const std::vector<std::string>& fields, std::string* reply) {
     request += Clean(fields[i]);
   }
   HANDLE pipe = INVALID_HANDLE_VALUE;
+  int gone = 0;
   for (int tries = 0; tries < 50; ++tries) {
     pipe = CreateFileW(kPipeName, GENERIC_READ | GENERIC_WRITE, 0, nullptr,
                        OPEN_EXISTING, 0, nullptr);
-    if (pipe != INVALID_HANDLE_VALUE || GetLastError() != ERROR_PIPE_BUSY) {
+    if (pipe != INVALID_HANDLE_VALUE) {
+      break;
+    }
+    const DWORD error = GetLastError();
+    if (error == ERROR_FILE_NOT_FOUND && gone++ < kPipeGoneTries) {
+      Sleep(kPipeGoneWaitMs);
+      continue;
+    }
+    if (error != ERROR_PIPE_BUSY) {
       break;
     }
     WaitNamedPipeW(kPipeName, 200);
@@ -105,12 +144,9 @@ bool Ask(const std::vector<std::string>& fields, std::string* reply) {
   return true;
 }
 
-std::vector<Friend> Friends() {
-  std::vector<Friend> out;
-  std::string answer;
-  if (!Available() || !Ask({"FRIENDLIST"}, &answer)) {
-    return out;
-  }
+// An answer's lines, each split into its fields.
+static std::vector<std::vector<std::string>> Lines(const std::string& answer) {
+  std::vector<std::vector<std::string>> out;
   size_t start = 0;
   while (start < answer.size()) {
     size_t end = answer.find('\n', start);
@@ -129,6 +165,27 @@ std::vector<Friend> Friends() {
       }
       a = t + 1;
     }
+    out.push_back(std::move(f));
+  }
+  return out;
+}
+
+static void KeepGameName(const Friend& f) {
+  constexpr std::string_view kPlaying = "Playing ";
+  if (f.title_id && f.presence.size() > kPlaying.size() &&
+      f.presence.compare(0, kPlaying.size(), kPlaying) == 0) {
+    std::lock_guard<std::mutex> lock(game_names_mutex_);
+    game_names_[f.title_id] = f.presence.substr(kPlaying.size());
+  }
+}
+
+std::vector<Friend> Friends() {
+  std::vector<Friend> out;
+  std::string answer;
+  if (!Available() || !Ask({"FRIENDLIST"}, &answer)) {
+    return out;
+  }
+  for (const auto& f : Lines(answer)) {
     if (f.size() < 5 || f[0].empty()) {
       continue;
     }
@@ -139,7 +196,42 @@ std::vector<Friend> Friends() {
     fr.title_id = uint32_t(std::strtoul(f[3].c_str(), nullptr, 16));
     fr.presence = f[4];
     if (fr.xuid) {
+      KeepGameName(fr);
       out.push_back(std::move(fr));
+    }
+  }
+  return out;
+}
+
+std::vector<Message> Messages() {
+  std::vector<Message> out;
+  std::string answer;
+  if (!Available() || !Ask({"MESSAGELIST"}, &answer)) {
+    return out;
+  }
+  for (const auto& f : Lines(answer)) {
+    // (An older Basically360 doesn't know the request and answers "-1".)
+    if (f.size() < 7 || f[0].empty()) {
+      continue;
+    }
+    Message m;
+    m.id = uint32_t(std::strtoul(f[0].c_str(), nullptr, 16));
+    m.xuid = std::strtoull(f[1].c_str(), nullptr, 16);
+    m.gamertag = f[2].substr(0, 15);
+    m.type = uint32_t(std::strtoul(f[3].c_str(), nullptr, 10));
+    m.read = f[4] == "1";
+    m.time = std::strtoull(f[5].c_str(), nullptr, 10);
+    m.text = f[6];
+    if (f.size() > 7) {
+      m.subject = f[7];
+    }
+    for (auto& c : m.text) {
+      if (c == '\x1f') {
+        c = '\n';
+      }
+    }
+    if (m.id && m.xuid) {
+      out.push_back(std::move(m));
     }
   }
   return out;
@@ -177,6 +269,8 @@ bool GuideOpen() {
 bool Available() { return false; }
 
 std::vector<Friend> Friends() { return {}; }
+
+std::vector<Message> Messages() { return {}; }
 
 bool GuideOpen() { return false; }
 

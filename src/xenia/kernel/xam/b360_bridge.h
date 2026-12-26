@@ -43,6 +43,28 @@ struct Friend {
 // dashboard isn't running or has no friends to give.
 std::vector<Friend> Friends();
 
+// The name of a game one of those friends plays, as their line has it
+// ("Playing <name>"); empty if none does. Kept from the last Friends().
+std::string FriendGameName(uint32_t title_id);
+
+// One message in the dashboard's inbox (its Discord direct messages, and the
+// friend requests waiting for an answer), as the console's Messages page
+// lists it.
+struct Message {
+  uint32_t id = 0;  // the dashboard's own number for it, the same every time
+  uint64_t xuid = 0;
+  std::string gamertag;
+  uint32_t type = 0;  // XMESSAGE_TYPE: 2 friend request, 8 personal message
+  bool read = false;
+  uint64_t time = 0;    // when it was sent, in seconds since 1970 (UTC)
+  std::string text;     // UTF-8
+  std::string subject;  // UTF-8; empty: the start of the text
+};
+
+// The dashboard's inbox (MESSAGELIST, answered at once), newest first; empty
+// if the dashboard isn't running or has nothing.
+std::vector<Message> Messages();
+
 // Whether the dashboard's Guide is up over the game (the dashboard sets the
 // named event Basically360-guide-open while it is). The game keeps running
 // behind it, as on the console, but doesn't get the controller meanwhile.

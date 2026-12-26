@@ -2,8 +2,8 @@
  ******************************************************************************
  * Xenia : Xbox 360 Emulator Research Project                                 *
  ******************************************************************************
- * Basically360: the Avatar Store tile on the Metro dashboards' built-in      *
- * Social page.                                                               *
+ * Basically360: the Friends and Avatar Store tiles on the Metro dashboards'  *
+ * built-in Social page.                                                      *
  ******************************************************************************
  */
 
@@ -23,6 +23,8 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_avatar_editor.h"
+#include "xenia/kernel/xam/b360_online.h"
+#include "xenia/kernel/xam/b360_xamlle.h"
 
 namespace xe {
 namespace kernel {
@@ -32,7 +34,10 @@ namespace b360 {
 namespace {
 constexpr std::string_view kSectionName = "soclua";
 constexpr std::string_view kPageName = "HubChannel.lub";
-constexpr std::string_view kTileIcon = "common://ico_32x_AvatarMarketplace.png";
+constexpr const char* kFriendsModule = "Guide.Friends.xex";
+constexpr std::string_view kFriendsIcon = "sharedres://ico_32x_Friend.png";
+constexpr std::string_view kStoreIcon =
+    "common://ico_32x_AvatarMarketplace.png";
 
 // Compiled Lua 5.1 as the console has it: big-endian, 4-byte int, size_t and
 // instructions, 8-byte numbers.
@@ -229,15 +234,17 @@ void PutInt(std::string* out, uint32_t value) {
   out->append(bytes, sizeof(bytes));
 }
 
-// The page's code with the button, or nothing if the tile isn't in it.
-std::optional<std::string> PatchPage(std::string_view page) {
+// The page's code with the tile that has this icon as a button for user (one of
+// the numbers in b360_social_lua.h), or nothing if the tile isn't in it.
+std::optional<std::string> PatchPage(std::string_view page,
+                                     std::string_view icon, uint32_t user) {
   const auto functions = LuaReader(page).Read();
   if (!functions) {
     return std::nullopt;
   }
   for (const auto& f : *functions) {
     // The tile's description, made one line at a time:
-    //   SlotType = "promo", Icon = <the store's>, ..., ForwardInput = true
+    //   SlotType = "promo", Icon = <icon>, ..., ForwardInput = true
     const auto key_is = [&](size_t index, std::string_view key) {
       const uint32_t code = f.code[index];
       const uint32_t b = code >> 23;
@@ -254,7 +261,7 @@ std::optional<std::string> PatchPage(std::string_view page) {
     size_t type_at = 0;
     size_t forward_at = 0;
     for (size_t i = 1; i < f.code.size() && !forward_at; ++i) {
-      if (!key_is(i, "Icon") || value(i).text != kTileIcon ||
+      if (!key_is(i, "Icon") || value(i).text != icon ||
           !key_is(i - 1, "SlotType") || value(i - 1).text != "promo") {
         continue;
       }
@@ -300,11 +307,11 @@ std::optional<std::string> PatchPage(std::string_view page) {
     const uint32_t press_params = constant("PressParams") | kConstant;
     const uint32_t social = constant("Social");
     const uint32_t launch = constant("LaunchAvatarEditor") | kConstant;
-    const uint32_t store = constants++;
+    const uint32_t number_at = constants++;
     new_constants.push_back(3);
     char number[8];
     xe::store_and_swap<uint64_t>(
-        number, std::bit_cast<uint64_t>(static_cast<double>(kAvatarStoreUser)));
+        number, std::bit_cast<uint64_t>(static_cast<double>(user)));
     new_constants.append(number, sizeof(number));
     if (constants > kConstant) {
       return std::nullopt;
@@ -312,7 +319,7 @@ std::optional<std::string> PatchPage(std::string_view page) {
 
     // In place of ForwardInput (which leaves the press to the tile's scene):
     //   PressAction = Social.LaunchAvatarEditor
-    //   PressParams = {kAvatarStoreUser}
+    //   PressParams = {user}
     // from the function's end and back. It has to end with a RETURN.
     std::vector<uint32_t> code = f.code;
     code[type_at] = Op(kSetTable, tile, slot_type, button);
@@ -323,7 +330,7 @@ std::optional<std::string> PatchPage(std::string_view page) {
                                 Op(kGetTable, r1, r1, launch),
                                 Op(kSetTable, tile, press_action, r1),
                                 Op(kNewTable, r2, 1, 0),
-                                OpBx(kLoadConstant, r3, store),
+                                OpBx(kLoadConstant, r3, number_at),
                                 Op(kSetList, r2, 1, 1),
                                 Op(kSetTable, tile, press_params, r2),
                             });
@@ -364,7 +371,7 @@ std::mutex mutex_;
 std::map<uint32_t, std::pair<uint32_t, uint32_t>> copies_;
 }  // namespace
 
-bool AddAvatarStoreButton(std::vector<uint8_t>* package) {
+bool AddSocialButtons(std::vector<uint8_t>* package, bool friends, bool store) {
   // "XUIZ", version, whole size, 0, the file list's size, the files' count;
   // then for each file its size, its place after the list, and its name.
   constexpr size_t kListAt = 0x16;
@@ -395,17 +402,30 @@ bool AddAvatarStoreButton(std::vector<uint8_t>* package) {
         size > data.size() - files_at - offset) {
       return false;
     }
-    const auto page = PatchPage(std::string_view(
-        reinterpret_cast<const char*>(data.data()) + files_at + offset, size));
-    if (!page) {
+    std::string page(
+        reinterpret_cast<const char*>(data.data()) + files_at + offset, size);
+    bool changed = false;
+    const auto button = [&](std::string_view icon, uint32_t user) {
+      if (auto patched = PatchPage(page, icon, user)) {
+        page = std::move(*patched);
+        changed = true;
+      }
+    };
+    if (friends) {
+      button(kFriendsIcon, kFriendsPageUser);
+    }
+    if (store) {
+      button(kStoreIcon, kAvatarStoreUser);
+    }
+    if (!changed) {
       return false;
     }
     // The new page goes last; the old one stays where it was, unused.
     xe::store_and_swap<uint32_t>(data.data() + at,
-                                 static_cast<uint32_t>(page->size()));
+                                 static_cast<uint32_t>(page.size()));
     xe::store_and_swap<uint32_t>(data.data() + at + 4,
                                  static_cast<uint32_t>(data.size() - files_at));
-    data.insert(data.end(), page->begin(), page->end());
+    data.insert(data.end(), page.begin(), page.end());
     xe::store_and_swap<uint32_t>(data.data() + 8,
                                  static_cast<uint32_t>(data.size()));
     return true;
@@ -415,8 +435,13 @@ bool AddAvatarStoreButton(std::vector<uint8_t>* package) {
 
 uint32_t PatchSocialSection(const std::string& name, uint32_t address,
                             uint32_t* size) {
-  if (!address || !*size || !xe::utf8::equal_case(name, kSectionName) ||
-      AvatarEditorPath().empty()) {
+  if (!address || !*size || !xe::utf8::equal_case(name, kSectionName)) {
+    return address;
+  }
+  const bool friends =
+      XamLleLoaded() && !OnlineModulePath(kFriendsModule).empty();
+  const bool store = !AvatarEditorPath().empty();
+  if (!friends && !store) {
     return address;
   }
   std::lock_guard<std::mutex> lock(mutex_);
@@ -426,7 +451,7 @@ uint32_t PatchSocialSection(const std::string& name, uint32_t address,
     auto* memory = kernel_state()->memory();
     const auto* section = memory->TranslateVirtual<const uint8_t*>(address);
     std::vector<uint8_t> package(section, section + *size);
-    if (AddAvatarStoreButton(&package)) {
+    if (AddSocialButtons(&package, friends, store)) {
       // The dashboard only runs Lua from executable images (0x80000000 to
       // 0x9FFFFFFF, checked with KeGetImagePageTableEntry), so the copy goes
       // to the end of their 4 KB page heap, away from the images.
@@ -439,9 +464,9 @@ uint32_t PatchSocialSection(const std::string& name, uint32_t address,
                     package.size());
         copy = {guest, static_cast<uint32_t>(package.size())};
         XELOGI(
-            "Basically360: the built-in Social page's Avatar Store tile opens "
-            "the Avatar Store ({} bytes, copy at {:08X})",
-            package.size(), guest);
+            "Basically360: the built-in Social page's tiles open Friends ({}) "
+            "and the Avatar Store ({}) ({} bytes, copy at {:08X})",
+            friends, store, package.size(), guest);
       }
     }
     found = copies_.emplace(address, copy).first;

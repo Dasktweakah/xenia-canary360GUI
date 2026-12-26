@@ -546,7 +546,9 @@ bool ServesHost(const std::string& host) {
 bool Serve(const std::string& host, const std::string& object,
            const std::string& request_body, std::vector<uint8_t>* body,
            std::string* content_type) {
-  if (!Enabled()) {
+  // (A Kinect dashboard's Game Marketplace asks the same service, at the same
+  // address, for games: b360_game_store.)
+  if (!Enabled() || !b360::AvatarEditorRunning()) {
     return false;
   }
   const size_t mark = object.find('?');

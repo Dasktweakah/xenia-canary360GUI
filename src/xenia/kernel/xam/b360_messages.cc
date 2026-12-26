@@ -211,7 +211,7 @@ X_HRESULT Finish(uint32_t overlapped_ptr, X_HRESULT result) {
 }
 
 // Asks the dashboard to do something: "OK", or "FAIL" and why.
-bool Do(const std::vector<std::string>& fields) {
+bool Do(const std::vector<std::string>& fields, std::string* why = nullptr) {
   std::string reply;
   if (!b360::Available() || !b360::Ask(fields, &reply)) {
     XELOGW("Basically360 {}: the dashboard isn't there", fields[0]);
@@ -219,6 +219,9 @@ bool Do(const std::vector<std::string>& fields) {
   }
   const bool ok = reply.compare(0, 2, "OK") == 0;
   XELOGI("Basically360 {}: {}", fields[0], ok ? "done" : reply);
+  if (why && !ok) {
+    *why = reply;
+  }
   return ok;
 }
 
@@ -467,8 +470,9 @@ bool ReadRequest(uint32_t buffer_ptr, uint32_t buffer_length, Request* out) {
 }
 
 // Does what a request asks for (on Xenia's own thread: Discord takes a
-// moment). False: it didn't work.
-bool Run(const Request& request, const std::u16string& text) {
+// moment). False: it didn't work, and why (for a friend added by name).
+bool Run(const Request& request, const std::u16string& text,
+         std::string* why = nullptr) {
   switch (request.function) {
     case kFunctionMessageSend: {
       std::string to;
@@ -481,7 +485,7 @@ bool Run(const Request& request, const std::u16string& text) {
     case kFunctionFriendAddByTag: {
       const std::string name =
           request.name(kAddNameLength, kAddName, kAddNameChars);
-      return !name.empty() && Do({"FRIENDADDNAME", name});
+      return !name.empty() && Do({"FRIENDADDNAME", name}, why);
     }
     default: {
       const auto friend_xuid =
@@ -499,6 +503,14 @@ bool Run(const Request& request, const std::u16string& text) {
       return false;  // game and party invites: nothing to join
     }
   }
+}
+
+// Whether Discord refused because nobody has that name.
+bool SaysNoSuchUser(const std::string& why) {
+  const std::string lower = xe::utf8::lower_ascii(why);
+  return lower.find("unknown user") != std::string::npos ||
+         lower.find("no user") != std::string::npos ||
+         lower.find("username") != std::string::npos;
 }
 
 // Who is in the dashboard's friends list, and how (a request, a friend).
@@ -519,13 +531,24 @@ bool RunFriends(const Request& request) {
   constexpr int kListTries = 15;
   constexpr auto kListWait = std::chrono::milliseconds(200);
   const auto before = FriendStates();
-  if (!Run(request, {})) {
+  std::string why;
+  if (!Run(request, {}, &why)) {
+    if (request.function == kFunctionFriendAddByTag && SaysNoSuchUser(why)) {
+      // Its page has words for this, and lets the name be changed.
+      b360::XamLleBroadcast(kXNotificationFriendsFriendRequestResult,
+                            uint32_t(X_E_NO_SUCH_USER));
+      return true;
+    }
     return false;
   }
   for (int i = 0; i < kListTries && FriendStates() == before; ++i) {
     std::this_thread::sleep_for(kListWait);
   }
   switch (request.function) {
+    case kFunctionFriendAddByTag:
+      b360::XamLleBroadcast(kXNotificationFriendsFriendRequestResult,
+                            uint32_t(X_E_SUCCESS));
+      break;
     case kFunctionFriendRemove:
       b360::XamLleBroadcast(kXNotificationFriendsFriendRemoved, 0);
       break;

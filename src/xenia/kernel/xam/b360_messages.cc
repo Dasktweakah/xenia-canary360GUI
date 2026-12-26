@@ -100,13 +100,14 @@ constexpr uint32_t kFunctionPartyInvite = 0x587;
 
 // Where their arguments are, by xam's own list of the calls (17559's is at
 // 0x81A888C8): in the order they're sent, not the order the function takes
-// them. The friends server's (0x2xx) have their low byte first.
-// 0x201: u64 me, u64, u32 length, char name[16], u32.
+// them.
+// 0x201: u64 me, u64, u32 length, char name[length] with its end, u32: only
+// as long as the name needs.
 constexpr uint32_t kAddNameLength = 0x10;
 constexpr uint32_t kAddName = 0x14;
 constexpr uint32_t kAddNameChars = 16;
 // 0x202, 0x203, 0x204: 0x20 bytes of ticket, u64 me, u64 friend, and for
-// 0x204 u32 whether the answer is yes.
+// 0x204 u32 whether the answer is yes. These have their low byte first.
 constexpr uint32_t kFriendXuid = 0x28;
 constexpr uint32_t kFriendAnswer = 0x30;
 // 0x512: u64 me, u32 message, u32 count, u64 to[100].
@@ -434,13 +435,14 @@ struct Request {
     }
     return out;
   }
-  // A gamertag of at most so many characters, its length before it.
+  // A gamertag of at most so many characters, its length before it. It ends at
+  // its 0, or where the arguments do.
   std::string name(size_t length_offset, size_t offset, size_t room) const {
-    const size_t length =
-        std::min<size_t>(value_le<uint32_t>(length_offset), room);
-    if (offset + length > args.size()) {
+    if (offset >= args.size()) {
       return {};
     }
+    const size_t length = std::min<size_t>(
+        {value<uint32_t>(length_offset), room, args.size() - offset});
     const auto* p = reinterpret_cast<const char*>(args.data() + offset);
     return std::string(p, std::find(p, p + length, '\0'));
   }

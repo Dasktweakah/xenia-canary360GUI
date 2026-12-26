@@ -173,6 +173,9 @@ std::vector<Message> Messages() {
     m.read = f[4] == "1";
     m.time = std::strtoull(f[5].c_str(), nullptr, 10);
     m.text = f[6];
+    if (f.size() > 7) {
+      m.subject = f[7];
+    }
     for (auto& c : m.text) {
       if (c == '\x1f') {
         c = '\n';

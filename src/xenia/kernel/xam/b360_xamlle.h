@@ -10,6 +10,7 @@
 #define XENIA_KERNEL_XAM_B360_XAMLLE_H_
 
 #include <cstdint>
+#include <functional>
 #include <string_view>
 
 namespace xe {
@@ -96,6 +97,10 @@ uint32_t XamLleMessageBox(bool ex);
 // XMsgInProcessCall, for its own code's messages Xenia leaves to it (all but
 // the Xbox Live logon state, with b360_local_live); 0 if not there.
 uint32_t XamLleXMsgFallback();
+
+// Runs guest code (the real xam's, through Processor::Execute) on a new thread
+// of the system process, never holding up the title's.
+void XamLleRunAsync(const char* name, std::function<void()> work);
 
 // Whether the caller is one of the console's system apps (hud.xex...), not
 // xam.xex itself - by its return address.

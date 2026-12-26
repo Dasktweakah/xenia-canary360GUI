@@ -52,8 +52,9 @@ struct Message {
   std::string gamertag;
   uint32_t type = 0;  // XMESSAGE_TYPE: 2 friend request, 8 personal message
   bool read = false;
-  uint64_t time = 0;  // when it was sent, in seconds since 1970 (UTC)
-  std::string text;   // UTF-8
+  uint64_t time = 0;    // when it was sent, in seconds since 1970 (UTC)
+  std::string text;     // UTF-8
+  std::string subject;  // UTF-8; empty: the start of the text
 };
 
 // The dashboard's inbox (MESSAGELIST, answered at once), newest first; empty

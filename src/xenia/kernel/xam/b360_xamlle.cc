@@ -1053,6 +1053,10 @@ void RunGuestAsync(const char* name, std::function<void()> work) {
 }
 }  // namespace
 
+void XamLleRunAsync(const char* name, std::function<void()> work) {
+  RunGuestAsync(name, std::move(work));
+}
+
 namespace {
 bool GuideWatchOn() {
   return cvars::b360_xam_lle_guide || cvars::b360_console_windows;

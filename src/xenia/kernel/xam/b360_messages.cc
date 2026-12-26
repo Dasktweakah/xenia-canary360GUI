@@ -235,8 +235,9 @@ X_HRESULT Enumerate(const Args& args) {
       Write<uint8_t>(item + kSummaryType, uint8_t(m.type));
       std::memcpy(p + kSummaryGamertag, m.gamertag.data(),
                   std::min<size_t>(m.gamertag.size(), 15));
-      // The subject: the message's start, on one line.
-      std::u16string subject = text;
+      // The subject: its own, or the message's start, on one line.
+      std::u16string subject =
+          m.subject.empty() ? text : xe::to_utf16(m.subject);
       std::replace(subject.begin(), subject.end(), u'\n', u' ');
       WriteText(item + kSummarySubject, Shorten(subject, 19));
       ++count;
@@ -249,8 +250,15 @@ X_HRESULT Enumerate(const Args& args) {
   return X_E_SUCCESS;
 }
 
-// (0x5802A) A message's details, for GetProperty: (xuid, message, flags, ?,
-// *size, *buffer, overlapped).
+// A message opened: its flags to set and to clear.
+void MarkRead(uint64_t xuid, uint32_t id, uint32_t set) {
+  if ((set & kFlagRead) && IsPlayerOne(xuid)) {
+    Do({"MESSAGEREAD", fmt::format("{:08X}", id)});
+  }
+}
+
+// (0x5802A) A message's details, for GetProperty: (xuid, message, flags to
+// set, flags to clear, size, *buffer, overlapped).
 X_HRESULT GetDetails(const Args& args) {
   const uint32_t id = args.value<uint32_t>(1);
   const uint32_t size = args.value<uint32_t>(4);
@@ -278,6 +286,9 @@ X_HRESULT GetDetails(const Args& args) {
     }
   }
   XELOGD("XMessage details of {:08X} -> {:08X}", id, uint32_t(result));
+  if (XSUCCEEDED(result)) {
+    MarkRead(args.value<uint64_t>(0), id, args.value<uint32_t>(2));
+  }
   return Finish(overlapped, result);
 }
 
@@ -315,10 +326,8 @@ X_HRESULT GetProperty(const Args& args) {
 
 // (0x5802D) A message's flags: (xuid, message, set, clear, overlapped).
 X_HRESULT SetFlags(const Args& args) {
-  if ((args.value<uint32_t>(2) & kFlagRead) &&
-      IsPlayerOne(args.value<uint64_t>(0))) {
-    Do({"MESSAGEREAD", fmt::format("{:08X}", args.value<uint32_t>(1))});
-  }
+  MarkRead(args.value<uint64_t>(0), args.value<uint32_t>(1),
+           args.value<uint32_t>(2));
   return Finish(args.address(4), X_E_SUCCESS);
 }
 

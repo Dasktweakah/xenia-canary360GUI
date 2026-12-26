@@ -30,6 +30,7 @@
 #include "xenia/kernel/xam/b360_live_web.h"
 #include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xam/b360_relaunch.h"
+#include "xenia/kernel/xam/b360_title_update.h"
 #include "xenia/kernel/xam/b360_xamres.h"
 #include "xenia/kernel/xam/xam.h"
 #include "xenia/kernel/xam/xam_module.h"
@@ -734,7 +735,10 @@ static void LaunchTitlePath(const std::string& raw_path, uint32_t flags) {
     xam->SaveLoaderData();
     // Basically360: the resident 360 dashboard starting a title - beside it.
     if (cvars::b360_dash_resident &&
-        kernel_state()->title_id() == kDashboardID && b360::RunGameBeside("")) {
+        kernel_state()->title_id() == kDashboardID &&
+        b360::StartGameFromDash(0, loader_data.host_path.empty()
+                                       ? loader_data.launch_path
+                                       : loader_data.host_path)) {
       return;
     }
     // Basically360: started from the 360's own dashboard - Xenia starts again

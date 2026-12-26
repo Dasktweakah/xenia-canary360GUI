@@ -102,6 +102,11 @@ uint32_t XamLleXMsgFallback();
 // of the system process, never holding up the title's.
 void XamLleRunAsync(const char* name, std::function<void()> work);
 
+// Tells everything that listens for notifications: the titles and system apps
+// that listen through Xenia, and those that listen through the console's own
+// xam (its Guide pages). From a thread that can run guest code.
+void XamLleBroadcast(uint32_t id, uint32_t data);
+
 // Whether the caller is one of the console's system apps (hud.xex...), not
 // xam.xex itself - by its return address.
 bool XamLleCallerIsSysApp();

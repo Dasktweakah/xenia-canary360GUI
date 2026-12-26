@@ -10,10 +10,12 @@
 #include "xenia/kernel/xam/b360_messages.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <map>
 #include <mutex>
 #include <string>
+#include <thread>
 #include <vector>
 
 #include "third_party/fmt/include/fmt/format.h"
@@ -26,6 +28,7 @@
 #include "xenia/kernel/user_module.h"
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_bridge.h"
+#include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xam/user_profile.h"
 #include "xenia/kernel/xam/xam_state.h"
 #include "xenia/kernel/xthread.h"
@@ -496,6 +499,51 @@ bool Run(const Request& request, const std::u16string& text) {
   }
 }
 
+// Who is in the dashboard's friends list, and how (a request, a friend).
+std::map<uint64_t, uint32_t> FriendStates() {
+  std::map<uint64_t, uint32_t> states;
+  for (const auto& f : b360::Friends()) {
+    states[f.xuid] = f.state;
+  }
+  return states;
+}
+
+// The same, for a request that changes the friends list. The Guide's page
+// keeps its circle turning until xam says that the list has changed (as Xbox
+// LIVE tells the console), at most 20 seconds, and then asks for the list
+// again: so xam says it once the dashboard's list has the change, which
+// Discord tells it of a moment after it has agreed.
+bool RunFriends(const Request& request) {
+  constexpr int kListTries = 15;
+  constexpr auto kListWait = std::chrono::milliseconds(200);
+  const auto before = FriendStates();
+  if (!Run(request, {})) {
+    return false;
+  }
+  for (int i = 0; i < kListTries && FriendStates() == before; ++i) {
+    std::this_thread::sleep_for(kListWait);
+  }
+  switch (request.function) {
+    case kFunctionFriendRemove:
+      b360::XamLleBroadcast(kXNotificationFriendsFriendRemoved, 0);
+      break;
+    case kFunctionFriendAdd:
+    case kFunctionFriendAnswer:
+      b360::XamLleBroadcast(kXNotificationFriendsFriendAnswerReceived, 0);
+      break;
+    default:
+      break;
+  }
+  b360::XamLleBroadcast(kXNotificationFriendsPresenceChanged, 0);
+  return true;
+}
+
+bool ChangesFriends(uint32_t function) {
+  return function == kFunctionFriendAddByTag ||
+         function == kFunctionFriendRemove || function == kFunctionFriendAdd ||
+         function == kFunctionFriendAnswer;
+}
+
 }  // namespace
 
 bool AnswersSystemApps(uint32_t message) {
@@ -613,12 +661,16 @@ std::optional<uint32_t> StartRequest(uint32_t message, uint32_t buffer_ptr,
     std::memset(memory()->TranslateVirtual(request.results), 0,
                 request.results_size);
   }
+  const auto run = [request, text] {
+    return ChangesFriends(request.function) ? RunFriends(request)
+                                            : Run(request, text);
+  };
   if (!overlapped_ptr) {
-    return Run(request, text) ? X_ERROR_SUCCESS : X_ERROR_FUNCTION_FAILED;
+    return run() ? X_ERROR_SUCCESS : X_ERROR_FUNCTION_FAILED;
   }
   kernel_state()->CompleteOverlappedDeferredEx(
-      [request, text](uint32_t& extended_error, uint32_t& length) -> X_RESULT {
-        const bool ok = Run(request, text);
+      [run](uint32_t& extended_error, uint32_t& length) -> X_RESULT {
+        const bool ok = run();
         extended_error = uint32_t(ok ? X_E_SUCCESS : X_E_FAIL);
         length = 0;
         return ok ? X_ERROR_SUCCESS : X_ERROR_FUNCTION_FAILED;

@@ -506,6 +506,63 @@ dword_result_t XamGetCachedTitleName_entry(dword_t title_id,
 }
 DECLARE_XAM_EXPORT1(XamGetCachedTitleName, kNone, kImplemented);
 
+// Basically360: the console's own xam and its system apps (the Guide's friends
+// and messages, the gamer card's games). length_ptr holds the room there is,
+// then what the name takes, with its end. Where xam has no name yet it answers
+// ERROR_IO_PENDING and asks Xbox LIVE; here a name is known or it isn't, and
+// then it's one space, as xam has it for a console that isn't on Xbox LIVE.
+dword_result_t XamGetCachedTitleNameEx_entry(dword_t title_id,
+                                             dword_t title_name_address,
+                                             lpdword_t title_name_length_ptr,
+                                             dword_t flags) {
+  if (!title_name_address || !title_name_length_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+  auto out = kernel_memory()->TranslateVirtual<char16_t*>(title_name_address);
+  if (!title_id) {
+    *out = 0;
+    *title_name_length_ptr = 1;
+    return X_ERROR_INVALID_PARAMETER;
+  }
+  const size_t room = *title_name_length_ptr;
+  if (!room) {
+    return X_ERROR_INSUFFICIENT_BUFFER;
+  }
+  std::u16string name;
+  if (title_id == kDashboardID) {
+    name = u"Xbox 360 Dashboard";
+  } else if (title_id == kernel_state()->title_id()) {
+    name = xe::to_utf16(
+        kernel_state()->emulator()->game_info_database()->GetTitleName());
+  } else if (const auto profile =
+                 kernel_state()->xam_state()->GetUserProfile(0u)) {
+    if (const auto title =
+            kernel_state()->xam_state()->user_tracker()->GetUserTitleInfo(
+                profile->xuid(), title_id)) {
+      name = title->title_name;
+    }
+  }
+  if (name.empty()) {
+    name = xe::to_utf16(b360::FriendGameName(title_id));
+  }
+  if (name.size() >= room) {
+    // Xbox LIVE's names are made to fit (22 letters); these end at a word.
+    const size_t space = name.rfind(u' ', room - 1);
+    name.resize(space != std::u16string::npos && space ? space : room - 1);
+    while (name.size() > 1 && std::u16string_view(u" :-,").find(name.back()) !=
+                                  std::u16string_view::npos) {
+      name.pop_back();
+    }
+  }
+  if (name.empty()) {
+    name = u" ";
+  }
+  xe::string_util::copy_and_swap_truncating(out, name, room);
+  *title_name_length_ptr = uint32_t(std::min(name.size() + 1, room));
+  return X_ERROR_SUCCESS;
+}
+DECLARE_XAM_EXPORT1(XamGetCachedTitleNameEx, kNone, kImplemented);
+
 dword_result_t XamReadString_entry(dword_t title_id, qword_t id,
                                    dword_t user_index, dword_t string_out_ptr,
                                    lpdword_t string_size_ptr,

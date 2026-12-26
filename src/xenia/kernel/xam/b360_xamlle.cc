@@ -619,10 +619,12 @@ constexpr char kConsoleWindowsPatches[] = "816b7fb0=ret:0";
 // enumerators still go to its own code) - which xam would read from its own
 // profile store, empty here (Xenia keeps profiles as folders) - and its Live
 // status (user flags, membership tier, online enabled, online XUID: with
-// b360_local_live a local profile counts as a Live one, fed locally).
+// b360_local_live a local profile counts as a Live one, fed locally). And the
+// games' names (481, which 2B6 goes on to): xam asks Xbox LIVE for the ones it
+// doesn't have, and without an answer its thread for them never rests.
 constexpr char kConsoleWindowsHleExports[] =
     "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250,"
-    "216,217,21B,21C,221,222,4F0,1F4,838,839,802";
+    "216,217,21B,21C,221,222,4F0,1F4,838,839,802,481";
 // earlier defaults (a config keeps whichever it was written with): taken as
 // not set
 constexpr const char* kOldHleExportsList[] = {
@@ -635,7 +637,9 @@ constexpr const char* kOldHleExportsList[] = {
     "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250,"
     "216,217,21B,21C,221,222,4F0,1F4,838,839",
     "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250,"
-    "216,217,21B,21C,221,222,4F0,1F4,802"};
+    "216,217,21B,21C,221,222,4F0,1F4,802",
+    "190,191,198,2AD,20A,20C,20E,210,211,219,227,22A,2EE,2EF,2F3,2FC,250,"
+    "216,217,21B,21C,221,222,4F0,1F4,838,839,802"};
 // The title's system screens that go to the console's own xam with its
 // windows - the defaults (Sign In, the keyboard, message boxes, the device
 // selector, creating a profile, a gamer card by XUID) and (Chris, 9 Dec: "the
@@ -1062,6 +1066,17 @@ void RunGuestAsync(const char* name, std::function<void()> work) {
 
 void XamLleRunAsync(const char* name, std::function<void()> work) {
   RunGuestAsync(name, std::move(work));
+}
+
+void XamLleBroadcast(uint32_t id, uint32_t data) {
+  kernel_state()->BroadcastNotification(id, data);
+  const uint32_t broadcast = XamLleExport(0x28E);  // XNotifyBroadcast
+  XThread* thread = XThread::GetCurrentThread();
+  if (broadcast && thread) {
+    uint64_t args[] = {id, data};
+    kernel_state()->processor()->Execute(thread->thread_state(), broadcast,
+                                         args, xe::countof(args));
+  }
 }
 
 namespace {

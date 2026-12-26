@@ -43,6 +43,10 @@ struct Friend {
 // dashboard isn't running or has no friends to give.
 std::vector<Friend> Friends();
 
+// The name of a game one of those friends plays, as their line has it
+// ("Playing <name>"); empty if none does. Kept from the last Friends().
+std::string FriendGameName(uint32_t title_id);
+
 // One message in the dashboard's inbox (its Discord direct messages, and the
 // friend requests waiting for an answer), as the console's Messages page
 // lists it.

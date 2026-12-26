@@ -13,6 +13,9 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdlib>
+#include <map>
+#include <mutex>
+#include <string_view>
 
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
@@ -25,6 +28,17 @@ namespace xe {
 namespace kernel {
 namespace xam {
 namespace b360 {
+
+namespace {
+std::mutex game_names_mutex_;
+std::map<uint32_t, std::string> game_names_;  // title ID -> name
+}  // namespace
+
+std::string FriendGameName(uint32_t title_id) {
+  std::lock_guard<std::mutex> lock(game_names_mutex_);
+  const auto it = game_names_.find(title_id);
+  return it == game_names_.end() ? std::string() : it->second;
+}
 
 #if XE_PLATFORM_WIN32
 
@@ -156,6 +170,15 @@ static std::vector<std::vector<std::string>> Lines(const std::string& answer) {
   return out;
 }
 
+static void KeepGameName(const Friend& f) {
+  constexpr std::string_view kPlaying = "Playing ";
+  if (f.title_id && f.presence.size() > kPlaying.size() &&
+      f.presence.compare(0, kPlaying.size(), kPlaying) == 0) {
+    std::lock_guard<std::mutex> lock(game_names_mutex_);
+    game_names_[f.title_id] = f.presence.substr(kPlaying.size());
+  }
+}
+
 std::vector<Friend> Friends() {
   std::vector<Friend> out;
   std::string answer;
@@ -173,6 +196,7 @@ std::vector<Friend> Friends() {
     fr.title_id = uint32_t(std::strtoul(f[3].c_str(), nullptr, 16));
     fr.presence = f[4];
     if (fr.xuid) {
+      KeepGameName(fr);
       out.push_back(std::move(fr));
     }
   }

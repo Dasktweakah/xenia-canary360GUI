@@ -97,7 +97,7 @@ constexpr uint32_t kFunctionPartyInvite = 0x587;
 
 // Where their arguments are, by xam's own list of the calls (17559's is at
 // 0x81A888C8): in the order they're sent, not the order the function takes
-// them.
+// them. The friends server's (0x2xx) have their low byte first.
 // 0x201: u64 me, u64, u32 length, char name[16], u32.
 constexpr uint32_t kAddNameLength = 0x10;
 constexpr uint32_t kAddName = 0x14;
@@ -411,6 +411,12 @@ struct Request {
                ? xe::load_and_swap<T>(args.data() + offset)
                : T(0);
   }
+  // The same, low byte first.
+  template <typename T>
+  T value_le(size_t offset) const {
+    return offset + sizeof(T) <= args.size() ? xe::load<T>(args.data() + offset)
+                                             : T(0);
+  }
   // Every online XUID (0009...) from an offset on.
   std::vector<uint64_t> xuids(size_t offset) const {
     std::vector<uint64_t> out;
@@ -428,7 +434,7 @@ struct Request {
   // A gamertag of at most so many characters, its length before it.
   std::string name(size_t length_offset, size_t offset, size_t room) const {
     const size_t length =
-        std::min<size_t>(value<uint32_t>(length_offset), room);
+        std::min<size_t>(value_le<uint32_t>(length_offset), room);
     if (offset + length > args.size()) {
       return {};
     }
@@ -474,7 +480,7 @@ bool Run(const Request& request, const std::u16string& text) {
     }
     default: {
       const auto friend_xuid =
-          fmt::format("{:016X}", request.value<uint64_t>(kFriendXuid));
+          fmt::format("{:016X}", request.value_le<uint64_t>(kFriendXuid));
       if (request.function == kFunctionFriendRemove) {
         return Do({"FRIENDREMOVE", friend_xuid});
       }
@@ -483,7 +489,7 @@ bool Run(const Request& request, const std::u16string& text) {
       }
       if (request.function == kFunctionFriendAnswer) {
         return Do({"FRIENDANSWER", friend_xuid,
-                   request.value<uint32_t>(kFriendAnswer) ? "1" : "0"});
+                   request.value_le<uint32_t>(kFriendAnswer) ? "1" : "0"});
       }
       return false;  // game and party invites: nothing to join
     }

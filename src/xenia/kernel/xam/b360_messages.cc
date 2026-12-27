@@ -597,6 +597,11 @@ bool AnswersSystemApps(uint32_t message) {
   return false;
 }
 
+bool AnswersGamerCard(uint32_t message) {
+  return cvars::b360_local_live &&
+         (message == 0x00058019 || message == 0x00058020);
+}
+
 std::optional<X_HRESULT> Call(uint32_t message, uint32_t buffer_ptr,
                               uint32_t block) {
   if (!cvars::b360_local_live) {

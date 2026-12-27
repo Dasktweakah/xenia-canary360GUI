@@ -31,12 +31,17 @@ dword_result_t XMsgInProcessCall_entry(dword_t app, dword_t message,
   // Xenia's answer only for the Xbox Live logon state (b360_local_live: "the
   // logon is done", so its Guide is online as the dashboard is), its friends
   // and its messages; its other messages go to its own XMsgInProcessCall.
+  // xam.xex itself gets the friends alone, for its gamer card (someone's
+  // profile, or beside their message): the card looks for them in the friends
+  // list first, and stayed blank when it couldn't have the list.
   if (const uint32_t own = b360::XamLleXMsgFallback()) {
     // (Only for its system apps - the HUD asks this for the Guide. Told
     // "connected", xam's own start-up stopped, waiting for a network it
     // doesn't have.)
-    const bool answered = app == 0xFC && b360msg::AnswersSystemApps(message) &&
-                          b360::XamLleCallerIsSysApp();
+    const bool answered =
+        app == 0xFC &&
+        (b360::XamLleCallerIsSysApp() ? b360msg::AnswersSystemApps(message)
+                                      : b360msg::AnswersGamerCard(message));
     if (!answered && b360::XamLleCallerIsSystem()) {
       if (auto thread = XThread::GetCurrentThread()) {
         uint64_t args[] = {app.value(), message.value(), arg1.value(),

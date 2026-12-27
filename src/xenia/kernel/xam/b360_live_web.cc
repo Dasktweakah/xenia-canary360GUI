@@ -8,6 +8,7 @@
 #include "xenia/kernel/xam/b360_live_web.h"
 #include "xenia/kernel/xam/b360_avatar_store.h"
 #include "xenia/kernel/xam/b360_disc_tray.h"
+#include "xenia/kernel/xam/b360_game_store.h"
 #include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xam/b360_startup_hold.h"
 
@@ -384,7 +385,12 @@ bool BuiltInFile(const std::string& host, const std::string& path,
 // emb_homepage.xml, other names as they are), Metro V1's "epix" section
 // (dashhome.xml is its emb_dashhome.xml). Without a page they show "Some Xbox
 // LIVE content is temporarily unavailable (8b010002)" at every start.
+// A Kinect home page gets a Game Marketplace channel when the store's modules
+// are here (b360_game_store).
 bool DashHomepageFile(const std::string& name, std::vector<uint8_t>* body) {
+  if (b360catalog::ChannelPage(name, body)) {
+    return true;
+  }
   std::string text;
   const std::string lower = Lower(name);
   std::string want = name;
@@ -412,9 +418,10 @@ bool DashHomepageFile(const std::string& name, std::vector<uint8_t>* body) {
       p = next + 11;
     }
   }
+  const bool store = lower == "homepage.xml" && b360catalog::AddChannel(&text);
   body->assign(text.begin(), text.end());
-  XELOGI("Basically360 web: {} is the dashboard's own built-in {} ({})", name,
-         want, section);
+  XELOGI("Basically360 web: {} is the dashboard's own built-in {} ({}{})", name,
+         want, section, store ? ", with a Game Marketplace" : "");
   return true;
 }
 
@@ -893,9 +900,11 @@ bool ComposeSuggestions(const std::filesystem::path& dir,
 
 // Fills in a request's response from the web folder.
 void Serve(Handle& r) {
-  // The Avatar Editor's Avatar Store.
+  // The Avatar Editor's Avatar Store, a Kinect dashboard's Game Marketplace.
   if (b360store::Serve(r.host, r.object, r.request_body, &r.body,
-                       &r.content_type)) {
+                       &r.content_type) ||
+      b360catalog::Serve(r.host, r.object, r.request_body, &r.body,
+                         &r.content_type)) {
     r.read_pos = 0;
     r.status = 200;
     XELOGI("Basically360 web: {} http://{}{} -> 200 ({} bytes) [store]", r.verb,
@@ -1172,7 +1181,8 @@ bool Connect(uint32_t session, const std::string& server, uint32_t port,
         h.host.empty() || h.host.find_first_of("/\\:") != std::string::npos ||
         h.host.find("..") != std::string::npos ||
         (!std::filesystem::is_directory(Root() / xe::to_path(h.host), ec) &&
-         !BuiltInFile(h.host, "", nullptr) && !b360store::ServesHost(h.host));
+         !BuiltInFile(h.host, "", nullptr) && !b360store::ServesHost(h.host) &&
+         !b360catalog::ServesHost(h.host));
     XELOGI("Basically360 web: XHttpConnect({}:{}) -> {}", server, port,
            h.unreachable ? "not here (requests will fail)"
                          : "its folder in the web folder");

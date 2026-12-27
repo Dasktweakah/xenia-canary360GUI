@@ -11,6 +11,7 @@
 #include <cstring>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -393,8 +394,7 @@ std::string SystemFilePath(const std::string& name, std::string* folder,
   }
   const auto root = b360web::WebRoot() / "storage" / "system";
   std::error_code ec;
-  uint32_t below = 0;
-  uint32_t above = 0;
+  std::vector<uint32_t> builds;
   for (const auto& entry : std::filesystem::directory_iterator(root, ec)) {
     if (!entry.is_directory(ec)) {
       continue;
@@ -404,28 +404,35 @@ std::string SystemFilePath(const std::string& name, std::string* folder,
         n.find_first_not_of("0123456789") != std::string::npos) {
       continue;
     }
-    const uint32_t b = uint32_t(std::stoul(n));
     // Only the dashboard's own family's files: their code calls into the
     // dashboard by ordinal, so an NXE livepack crashes a Kinect dashboard.
-    if (DashFamily(b) != DashFamily(build)) {
-      continue;
-    }
-    if (b <= build) {
-      below = std::max(below, b);
-    } else if (!above || b < above) {
-      above = b;
+    const uint32_t b = uint32_t(std::stoul(n));
+    if (DashFamily(b) == DashFamily(build)) {
+      builds.push_back(b);
     }
   }
-  const uint32_t pick = below ? below : above;
-  if (!pick) {
-    return "";
+  // The nearest at or below first, down to the oldest; when there's none, the
+  // nearest above only.
+  std::sort(builds.begin(), builds.end());
+  const auto above = std::upper_bound(builds.begin(), builds.end(), build);
+  std::vector<uint32_t> picks(std::make_reverse_iterator(above), builds.rend());
+  if (picks.empty() && above != builds.end()) {
+    picks.push_back(*above);
   }
-  const auto dir = root / std::to_string(pick);
+  uint32_t pick = 0;
+  std::filesystem::path dir;
   std::string file;
-  for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
-    const std::string n = xe::path_to_utf8(entry.path().filename());
-    if (entry.is_regular_file(ec) && Lower(n) == Lower(name)) {
-      file = n;
+  for (uint32_t b : picks) {
+    dir = root / std::to_string(b);
+    for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
+      const std::string n = xe::path_to_utf8(entry.path().filename());
+      if (entry.is_regular_file(ec) && Lower(n) == Lower(name)) {
+        file = n;
+        break;
+      }
+    }
+    if (!file.empty()) {
+      pick = b;
       break;
     }
   }

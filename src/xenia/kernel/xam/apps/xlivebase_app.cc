@@ -240,11 +240,10 @@ X_HRESULT XLiveBaseApp::DispatchMessageSync(uint32_t message,
       // computer's list; nothing goes to Xbox Live.
       size_t b360_friends = 0;
       if (user_index == 0) {
+        // All of them: friends_to_return is how many each XamEnumerate gives,
+        // and the console's gamer card asks for 16 until there are no more.
         auto list = b360::Friends();
         for (size_t i = starting_index; i < list.size(); ++i) {
-          if (lan_friends + b360_friends >= friends_to_return) {
-            break;
-          }
           const auto& f = list[i];
           uint8_t* item = e->AppendItem();
           std::memset(item, 0, kFriendSize);

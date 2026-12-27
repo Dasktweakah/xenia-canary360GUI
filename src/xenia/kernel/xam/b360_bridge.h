@@ -47,6 +47,11 @@ std::vector<Friend> Friends();
 // ("Playing <name>"); empty if none does. Kept from the last Friends().
 std::string FriendGameName(uint32_t title_id);
 
+// A friend's picture (their Discord one) by the XUID their line has: a square
+// PNG, `size` pixels a side. Empty if there's none, or the dashboard isn't
+// running or is too old to know the request (FRIENDPICTURE).
+std::vector<uint8_t> FriendPicture(uint64_t xuid, uint32_t size);
+
 // One message in the dashboard's inbox (its Discord direct messages, and the
 // friend requests waiting for an answer), as the console's Messages page
 // lists it.

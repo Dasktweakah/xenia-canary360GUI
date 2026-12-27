@@ -17,8 +17,10 @@
 #include <mutex>
 #include <string_view>
 
+#include "third_party/fmt/include/fmt/format.h"
 #include "xenia/base/logging.h"
 #include "xenia/base/platform.h"
+#include "xenia/base/string_util.h"
 
 #if XE_PLATFORM_WIN32
 #include "xenia/base/platform_win.h"
@@ -203,6 +205,23 @@ std::vector<Friend> Friends() {
   return out;
 }
 
+std::vector<uint8_t> FriendPicture(uint64_t xuid, uint32_t size) {
+  std::vector<uint8_t> picture;
+  std::string answer;
+  // The PNG in hex; anything else ("NONE", or an older dashboard's "-1") isn't
+  // a picture.
+  constexpr std::string_view kPngStart = "89504e47";
+  if (!Available() ||
+      !Ask({"FRIENDPICTURE", fmt::format("{:016X}", xuid),
+            fmt::format("{}", size)},
+           &answer) ||
+      answer.compare(0, kPngStart.size(), kPngStart) != 0) {
+    return picture;
+  }
+  string_util::hex_string_to_array(picture, answer);
+  return picture;
+}
+
 std::vector<Message> Messages() {
   std::vector<Message> out;
   std::string answer;
@@ -269,6 +288,12 @@ bool GuideOpen() {
 bool Available() { return false; }
 
 std::vector<Friend> Friends() { return {}; }
+
+std::vector<uint8_t> FriendPicture(uint64_t xuid, uint32_t size) {
+  (void)xuid;
+  (void)size;
+  return {};
+}
 
 std::vector<Message> Messages() { return {}; }
 

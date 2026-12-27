@@ -29,6 +29,9 @@ namespace b360msg {
 // LIVE for them.
 bool AnswersSystemApps(uint32_t message);
 
+// The same for xam.xex's own gamer card: the friends list and presence.
+bool AnswersGamerCard(uint32_t message);
+
 // XMsgInProcessCall messages about the inbox (0x58024 enumerate, 0x58026-28
 // writing one, 0x5802A-2E reading, marking and deleting one...): their result,
 // or nothing for any other message. block: the marshalled arguments

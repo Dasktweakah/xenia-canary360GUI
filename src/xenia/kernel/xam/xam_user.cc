@@ -9,9 +9,14 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <chrono>
+#include <cstdlib>
+#include <cstring>
 #include <map>
+#include <optional>
 #include <ranges>
+#include <string>
 #include <thread>
 
 #include "xenia/base/logging.h"
@@ -21,6 +26,7 @@
 #include "xenia/kernel/kernel_state.h"
 #include "xenia/kernel/title_id_utils.h"
 #include "xenia/kernel/util/shim_utils.h"
+#include "xenia/kernel/xam/b360_bridge.h"
 #include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xam/stats_store.h"
 #include "xenia/kernel/xam/user_profile.h"
@@ -223,6 +229,91 @@ dword_result_t XamUserGetGamerTag_entry(dword_t user_index, dword_t buffer,
 }
 DECLARE_XAM_EXPORT1(XamUserGetGamerTag, kUserProfiles, kImplemented);
 
+namespace {
+
+// Basically360 (b360_local_live): the gamer pictures of the friends
+// Basically360 lists. The console's Guide asks for them in two ways: by the
+// friend's XUID (its Friends page, XamReadTile), and by the picture key in the
+// friend's settings (the gamer card on their profile and beside their messages,
+// XamReadTileEx). The key made here is this "title" and the XUID:
+constexpr uint32_t kFriendPictureTitle = 0x42333630;  // "B360"
+
+// One of those friends (an online XUID that isn't anyone's signed in here).
+bool IsDashboardFriend(uint64_t xuid) {
+  if (!cvars::b360_local_live || (xuid >> 48) != 0x0009) {
+    return false;
+  }
+  const auto xam_state = kernel_state()->xam_state();
+  return !xam_state->GetUserProfile(xuid) &&
+         !xam_state->GetUserProfileLive(xuid);
+}
+
+// A profile settings request that a friend's picture key is part of. Nothing
+// else is known of friends: other requests for them fail as they always have.
+bool WantsFriendPictureKey(uint32_t xuid_count, const be<uint64_t>* xuids,
+                           uint32_t setting_count,
+                           const be<uint32_t>* setting_ids) {
+  constexpr auto kPictureKey =
+      static_cast<uint32_t>(UserSettingId::XPROFILE_GAMERCARD_PICTURE_KEY);
+  return std::find(setting_ids, setting_ids + setting_count, kPictureKey) !=
+             setting_ids + setting_count &&
+         std::any_of(xuids, xuids + xuid_count,
+                     [](uint64_t xuid) { return IsDashboardFriend(xuid); });
+}
+
+// The settings of several users by XUID, friends among them: each user's
+// settings after the one's before. A setting without a value has its default,
+// as the console gives it.
+void ReadSettingsWithFriends(uint32_t title_id, uint32_t xuid_count,
+                             const be<uint64_t>* xuids, uint32_t setting_count,
+                             const be<uint32_t>* setting_ids,
+                             X_USER_READ_PROFILE_SETTINGS* out_header) {
+  const uint32_t count = xuid_count * setting_count;
+  auto out_setting = reinterpret_cast<X_USER_PROFILE_SETTING*>(&out_header[1]);
+  out_header->setting_count = count;
+  out_header->settings_ptr =
+      kernel_state()->memory()->HostToGuestVirtual(out_setting);
+  uint32_t data_ptr =
+      out_header->settings_ptr + count * sizeof(X_USER_PROFILE_SETTING);
+  std::fill_n(out_setting, count, X_USER_PROFILE_SETTING{});
+
+  for (uint32_t i = 0; i < xuid_count; ++i) {
+    const uint64_t xuid = xuids[i];
+    const auto user = kernel_state()->xam_state()->GetUserProfile(xuid);
+    const bool is_friend = IsDashboardFriend(xuid);
+    for (uint32_t n = 0; n < setting_count; ++n, ++out_setting) {
+      const uint32_t setting_id = setting_ids[n];
+      out_setting->xuid = xuid;
+      out_setting->setting_id = setting_id;
+      if (!UserSetting::is_setting_valid(setting_id)) {
+        continue;
+      }
+      if (user) {
+        kernel_state()->xam_state()->user_tracker()->GetUserSetting(
+            user->xuid(), title_id, setting_id, out_setting, data_ptr);
+        continue;
+      }
+      std::optional<UserSetting> setting;
+      if (is_friend &&
+          setting_id == static_cast<uint32_t>(
+                            UserSettingId::XPROFILE_GAMERCARD_PICTURE_KEY)) {
+        const std::u16string key = xe::to_utf16(
+            fmt::format("{:08x}{:016x}", kFriendPictureTitle, xuid));
+        setting.emplace(UserSettingId::XPROFILE_GAMERCARD_PICTURE_KEY,
+                        string_util::read_u16string_and_swap(key.c_str()));
+      } else {
+        setting = UserSetting::GetDefaultSetting(setting_id);
+      }
+      if (setting) {
+        out_setting->source = setting->get_setting_source();
+        setting->WriteToGuest(out_setting, data_ptr);
+      }
+    }
+  }
+}
+
+}  // namespace
+
 // https://github.com/oukiar/freestyledash/blob/master/Freestyle/Tools/Generic/xboxtools.cpp
 uint32_t XamUserReadProfileSettingsEx(
     uint32_t title_id, uint32_t user_index, uint32_t xuid_count,
@@ -283,6 +374,15 @@ uint32_t XamUserReadProfileSettingsEx(
     if (xuids && (!xuid_count || xuid_count > 16)) {
       extended_error = X_E_INVALIDARG;
       return X_ERROR_FUNCTION_FAILED;
+    }
+
+    if (xuids &&
+        WantsFriendPictureKey(xuid_count, xuids, setting_count, setting_ids)) {
+      ReadSettingsWithFriends(
+          title_id ? title_id : kernel_state()->title_id(), xuid_count, xuids,
+          setting_count, setting_ids,
+          reinterpret_cast<X_USER_READ_PROFILE_SETTINGS*>(buffer));
+      return X_ERROR_SUCCESS;
     }
 
     auto user_profile = kernel_state()->xam_state()->GetUserProfile(user_index);
@@ -800,11 +900,88 @@ dword_result_t XamUserCreateTitlesPlayedEnumerator_entry(
 }
 DECLARE_XAM_EXPORT1(XamUserCreateTitlesPlayedEnumerator, kUserProfiles, kStub);
 
+// Basically360: the friend a picture key made by ReadSettingsWithFriends is of;
+// 0 for any other key.
+static uint64_t FriendOfPictureKey(const X_USER_DATA* key) {
+  constexpr size_t kKeyLength = sizeof(GamerPictureKey);
+  if (!key || key->type != X_USER_DATA_TYPE::WSTRING ||
+      !key->data.unicode.ptr ||
+      key->data.unicode.size < kKeyLength * sizeof(char16_t)) {
+    return 0;
+  }
+  const auto text = kernel_memory()->TranslateVirtual<const be<uint16_t>*>(
+      key->data.unicode.ptr);
+  std::string digits;
+  for (size_t i = 0; i < kKeyLength; ++i) {
+    const uint16_t c = text[i];
+    if (c > 0x7F || !std::isxdigit(static_cast<unsigned char>(c))) {
+      return 0;
+    }
+    digits.push_back(static_cast<char>(c));
+  }
+  if (std::strtoul(digits.substr(0, 8).c_str(), nullptr, 16) !=
+      kFriendPictureTitle) {
+    return 0;
+  }
+  const uint64_t xuid = std::strtoull(digits.c_str() + 8, nullptr, 16);
+  return IsDashboardFriend(xuid) ? xuid : 0;
+}
+
+// Basically360: a friend's gamer picture (64 x 64, or 32 x 32 when small) into
+// a tile request's buffer.
+static uint32_t ReadFriendTile(uint64_t xuid, bool small_tile,
+                               lpdword_t output_ptr, lpdword_t buffer_size_ptr,
+                               pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  if (!buffer_size_ptr) {
+    return X_ERROR_INVALID_PARAMETER;
+  }
+
+  const uint32_t buffer_size = *buffer_size_ptr;
+  auto run = [=](uint32_t& extended_error, uint32_t& length) -> X_RESULT {
+    const auto picture = b360::FriendPicture(xuid, small_tile ? 32 : 64);
+    X_RESULT result = X_ERROR_SUCCESS;
+    if (picture.empty()) {
+      result = X_ERROR_FILE_NOT_FOUND;
+    } else if (!output_ptr || buffer_size < picture.size()) {
+      result = X_ERROR_INSUFFICIENT_BUFFER;
+    } else {
+      std::memcpy(output_ptr, picture.data(), picture.size());
+    }
+    *buffer_size_ptr = static_cast<uint32_t>(picture.size());
+    XELOGD("Basically360: picture of friend {:016X} -> {} bytes ({:08X})", xuid,
+           picture.size(), result);
+    extended_error = X_HRESULT_FROM_WIN32(result);
+    length = 0;
+    return result;
+  };
+
+  if (!overlapped_ptr) {
+    uint32_t extended_error, length;
+    return run(extended_error, length);
+  }
+
+  kernel_state()->CompleteOverlappedDeferredEx(run, overlapped_ptr);
+  return X_ERROR_IO_PENDING;
+}
+
 dword_result_t XamReadTile_entry(dword_t tile_type, dword_t title_id,
                                  qword_t item_id, dword_t user_index,
                                  lpdword_t output_ptr,
                                  lpdword_t buffer_size_ptr,
                                  pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  // Basically360: a gamer picture by XUID (the Guide's Friends page). The user
+  // index is only who asks: friends had the player's own picture.
+  const auto type = static_cast<XTileType>(tile_type.value());
+  if ((type == XTileType::kGamerTile || type == XTileType::kGamerTileSmall ||
+       type == XTileType::kPersonalGamerTile ||
+       type == XTileType::kPersonalGamerTileSmall) &&
+      IsDashboardFriend(item_id)) {
+    return ReadFriendTile(item_id,
+                          type == XTileType::kGamerTileSmall ||
+                              type == XTileType::kPersonalGamerTileSmall,
+                          output_ptr, buffer_size_ptr, overlapped_ptr);
+  }
+
   auto user = kernel_state()->xam_state()->GetUserProfile(user_index);
   if (!user) {
     user = kernel_state()->xam_state()->GetUserProfile(item_id);
@@ -852,12 +1029,19 @@ dword_result_t XamReadTile_entry(dword_t tile_type, dword_t title_id,
 }
 DECLARE_XAM_EXPORT1(XamReadTile, kUserProfiles, kSketchy);
 
-dword_result_t XamReadTileEx_entry(dword_t tile_type, dword_t game_id,
-                                   qword_t item_id, dword_t offset,
-                                   dword_t unk1, dword_t unk2,
-                                   lpdword_t output_ptr,
-                                   lpdword_t buffer_size_ptr,
-                                   pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+// xam 17559 (0x81670C00): the 5th argument asks for the small picture of a key,
+// the 6th is that key (tile type kGamerTileByKey, the console's gamer card).
+dword_result_t XamReadTileEx_entry(
+    dword_t tile_type, dword_t game_id, qword_t item_id, dword_t offset,
+    dword_t small_tile, pointer_t<X_USER_DATA> key_ptr, lpdword_t output_ptr,
+    lpdword_t buffer_size_ptr, pointer_t<XAM_OVERLAPPED> overlapped_ptr) {
+  if (static_cast<XTileType>(tile_type.value()) == XTileType::kGamerTileByKey) {
+    const uint64_t xuid = FriendOfPictureKey(key_ptr);
+    if (xuid) {
+      return ReadFriendTile(xuid, small_tile != 0, output_ptr, buffer_size_ptr,
+                            overlapped_ptr);
+    }
+  }
   return XamReadTile_entry(tile_type, game_id, item_id, offset, output_ptr,
                            buffer_size_ptr, overlapped_ptr);
 }

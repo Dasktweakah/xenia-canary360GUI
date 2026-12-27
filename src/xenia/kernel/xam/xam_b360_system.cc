@@ -9,6 +9,7 @@
  ******************************************************************************
  */
 
+#include <algorithm>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -26,6 +27,8 @@
 #include "xenia/kernel/util/shim_utils.h"
 #include "xenia/kernel/xam/b360_avatar_editor.h"
 #include "xenia/kernel/xam/b360_console_box.h"
+#include "xenia/kernel/xam/b360_dash_switch.h"
+#include "xenia/kernel/xam/b360_game_store.h"
 #include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xam/b360_social_lua.h"
 #include "xenia/kernel/xam/b360_title_storage.h"
@@ -420,6 +423,23 @@ dword_result_t XamShowVoiceMailUI_entry(dword_t user_index) {
 }
 DECLARE_XAM_EXPORT1(XamShowVoiceMailUI, kUI, kSketchy);
 
+// Where one of the dashboard's online modules is: the user's own console's
+// online folder, or the pretend Xbox LIVE's system files. That folder is from
+// a Metro console, whose modules can call functions older dashboards don't have
+// (its Dash.MP.Core.xex needs 10 that Kinect lacks), so for NXE and Kinect the
+// system files (storage\system\<build>) go first.
+static std::string DashModulePath(const std::string& name) {
+  const uint32_t build = b360::DashBuild();
+  const bool metro = !build || b360storage::DashFamily(build) == 3;
+  std::string path =
+      metro ? b360::OnlineModulePath(name) : b360storage::SystemFilePath(name);
+  if (path.empty()) {
+    path = metro ? b360storage::SystemFilePath(name)
+                 : b360::OnlineModulePath(name);
+  }
+  return path;
+}
+
 // 0x816EA588: a system package's file path (by its file name) - the online
 // modules from the user's console (b360_online), as ONLINE:\\<name>.
 dword_result_t XamPackageManagerGetFilePathW_entry(lpu16string_t name,
@@ -429,7 +449,7 @@ dword_result_t XamPackageManagerGetFilePathW_entry(lpu16string_t name,
     return X_E_INVALIDARG;
   }
   const std::string file = xe::to_utf8(name.value());
-  const std::string path = b360::OnlineModulePath(file);
+  const std::string path = DashModulePath(file);
   XELOGI("XamPackageManagerGetFilePathW({}) -> {}", file,
          path.empty() ? "not here" : path);
   if (path.empty()) {
@@ -473,8 +493,8 @@ DECLARE_XAM_EXPORT1(XdfInitialize, kNone, kStub);
 dword_result_t XdfShutdown_entry() { return 0; }
 DECLARE_XAM_EXPORT1(XdfShutdown, kNone, kStub);
 
-// One of the dashboard's online modules from the online folder (path from
-// OnlineModulePath), loaded once and counted once more for each caller; its
+// One of the dashboard's online modules (path from DashModulePath), loaded
+// once and counted once more for each caller; its
 // module handle, or 0.
 static uint32_t LoadOnlineModule(const std::string& path) {
   uint32_t hmodule = 0;
@@ -513,10 +533,7 @@ dword_result_t XdfLoadXex_entry(lpstring_t name, dword_t overlapped_ptr,
   *hmodule_ptr = 0;
   const std::string module_name(
       xe::utf8::find_name_from_guest_path(name.value()));
-  std::string path = b360::OnlineModulePath(module_name);
-  if (path.empty()) {
-    path = b360storage::SystemFilePath(module_name);
-  }
+  const std::string path = DashModulePath(module_name);
   const uint32_t hmodule = LoadOnlineModule(path);
   if (hmodule) {
     *hmodule_ptr = hmodule;
@@ -549,11 +566,8 @@ dword_result_t XdfLoadXexFromCache_entry(lpstring_t name, dword_t flags,
   *hmodule_ptr = 0;
   const std::string module_name(
       xe::utf8::find_name_from_guest_path(name.value()));
-  std::string path = b360::OnlineModulePath(module_name);
-  if (path.empty()) {
-    // NXE/Kinect's livepack.xex: the pretend Xbox LIVE's system files.
-    path = b360storage::SystemFilePath(module_name);
-  }
+  // (NXE/Kinect's livepack.xex: the pretend Xbox LIVE's system files.)
+  const std::string path = DashModulePath(module_name);
   const uint32_t hmodule = LoadOnlineModule(path);
   if (!hmodule) {
     XELOGW("Basically360: XdfLoadXexFromCache({}) - {}", name.value(),
@@ -680,6 +694,44 @@ dword_result_t XamFitnessClearBodyProfileRecords_entry(lpdword_t record) {
   return X_E_SUCCESS;
 }
 DECLARE_XAM_EXPORT1(XamFitnessClearBodyProfileRecords, kNone, kStub);
+
+// ----------------------------------------------------------------------------
+// The Guide's pages, asked for by the dashboard
+
+// 0x816CAC60: whether one of the Guide's pages may open now, which it can't
+// while another of the console's screens is up.
+dword_result_t XamAppRequestLoadEx_entry(dword_t kind) {
+  return b360::XamLleUiActive() ? 0 : 1;
+}
+DECLARE_XAM_EXPORT1(XamAppRequestLoadEx, kNone, kSketchy);
+
+// 0x816CDD58: opens a page of the Guide's by its file name ("Guide.MP.Purchase
+// .xex") with what it's to show, a counted string. The dashboards' stores do
+// for their buttons that get or buy something.
+dword_result_t XamAppLoad_entry(lpstring_t name, dword_t user_index,
+                                lpvoid_t data, dword_t data_size, dword_t flags,
+                                lpvoid_t overlapped) {
+  constexpr uint32_t kCountedString = 0xFFFF0002;
+  const std::string page = name ? name.value() : "";
+  std::string arguments;
+  if (data && data_size > 8) {
+    const uint8_t* bytes = data.as<uint8_t*>();
+    const uint32_t length =
+        std::min(xe::load_and_swap<uint32_t>(bytes), uint32_t(data_size) - 8);
+    if (xe::load_and_swap<uint32_t>(bytes + 4) == kCountedString) {
+      arguments.assign(reinterpret_cast<const char*>(bytes + 8), length);
+      arguments.resize(std::strlen(arguments.c_str()));
+    }
+  }
+  XELOGI("XamAppLoad: {} ({})", page, arguments);
+  // Never the page itself: it's Microsoft's payment page.
+  if (utf8::lower_ascii(page) == "guide.mp.purchase.xex" &&
+      b360catalog::Get(arguments)) {
+    return X_ERROR_SUCCESS;
+  }
+  return X_ERROR_FUNCTION_FAILED;
+}
+DECLARE_XAM_EXPORT1(XamAppLoad, kNone, kSketchy);
 
 }  // namespace xam
 }  // namespace kernel

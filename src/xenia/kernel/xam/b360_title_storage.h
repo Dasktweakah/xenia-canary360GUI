@@ -37,8 +37,10 @@ std::optional<uint32_t> HandleRequest(uint32_t message, uint32_t buffer_ptr,
 // finds with XamPackageManagerFindPackageContainingIndexedXEX, Kinect in the
 // Xdf cache (XdfLoadXexFromCache). Here it's
 //   <web root>\storage\system\<build>\<name>
-// for the running dashboard's build: the folder with the nearest build at or
-// below it, else the nearest above. That folder is mounted read-only as
+// for the running dashboard's build: of the folders with the file, the nearest
+// build at or below it (so files for several builds can be kept once, with the
+// oldest they fit). When every folder is for a newer build, only the nearest of
+// those is looked in. The file's folder is mounted read-only as
 // \Device\B360System<build>; its guest path goes in *folder. Returns the
 // file's guest path, or "" when there's no such file (or no dashboard).
 // Dashboard family of a build: 0 Blades, 1 NXE, 2 Kinect, 3 Metro.

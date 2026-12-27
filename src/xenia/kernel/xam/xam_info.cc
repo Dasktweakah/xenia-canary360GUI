@@ -27,6 +27,7 @@
 #include "xenia/kernel/xam/b360_bridge.h"
 #include "xenia/kernel/xam/b360_dash_switch.h"
 #include "xenia/kernel/xam/b360_disc_tray.h"
+#include "xenia/kernel/xam/b360_game_store.h"
 #include "xenia/kernel/xam/b360_live_web.h"
 #include "xenia/kernel/xam/b360_online.h"
 #include "xenia/kernel/xam/b360_relaunch.h"
@@ -931,6 +932,10 @@ void XamLoaderRebootToDash_entry(lpvoid_t data, const ppc_context_t& ctx) {
   auto& launch_data = xam->loader_data().launch_data;
   launch_data.assign(data.as<uint8_t*>(),
                      data.as<uint8_t*>() + kLaunchDataSize);
+  // Basically360: the Kinect dashboards' Game Marketplace.
+  if (kernel_state()->title_id() == kDashboardID) {
+    b360catalog::OpenFromGuide(&launch_data);
+  }
   const uint32_t command =
       xe::load_and_swap<uint32_t>(launch_data.data() + 0x4);
   const uint32_t user = xe::load_and_swap<uint32_t>(launch_data.data() + 0x8);

@@ -33,6 +33,7 @@
 #include "xenia/kernel/xam/b360_avatar_closet.h"
 #include "xenia/kernel/xam/b360_avatar_editor.h"
 #include "xenia/kernel/xam/b360_avatar_items.h"
+#include "xenia/kernel/xam/b360_catalog_query.h"
 #include "xenia/kernel/xam/b360_live_web.h"
 #include "xenia/kernel/xam/b360_xamlle.h"
 #include "xenia/kernel/xam/xam_content_device.h"
@@ -50,109 +51,27 @@ using b360items::Collection;
 using b360items::Item;
 using b360items::kAllStores;
 
+using b360catalog::Escaped;
+using b360catalog::Feed;
+using b360catalog::kCatalogPath;
+using b360catalog::kHistoryHost;
+using b360catalog::kHistoryPath;
+using b360catalog::Page;
+using b360catalog::PageOf;
+using b360catalog::Question;
+using b360catalog::TitleMedia;
+
 // The avatar editor's own title ID: "every store" for the catalog.
 constexpr uint32_t kEditorTitle = 0x584D07D1;
-constexpr char kCatalogPath[] = "/catalog/catalog.asmx/query";
-constexpr char kHistoryHost[] = "live";
-constexpr char kHistoryPath[] = "/xbos/history.asmx/query";
 constexpr char kStorePath[] = "/avatarstore/";
 
 std::shared_ptr<const Collection> Items() {
   return b360items::Get(b360::AvatarEditorRunning());
 }
 
-std::string Escaped(std::string_view text) {
-  std::string out;
-  for (char c : text) {
-    switch (c) {
-      case '&':
-        out += "&amp;";
-        break;
-      case '<':
-        out += "&lt;";
-        break;
-      case '>':
-        out += "&gt;";
-        break;
-      case '"':
-        out += "&quot;";
-        break;
-      default:
-        out += c;
-    }
-  }
-  return out;
-}
-
-std::string UrlDecoded(std::string_view text) {
-  std::string out;
-  for (size_t i = 0; i < text.size(); ++i) {
-    if (text[i] == '%' && i + 2 < text.size() &&
-        std::isxdigit(uint8_t(text[i + 1])) &&
-        std::isxdigit(uint8_t(text[i + 2]))) {
-      out += char(std::strtoul(std::string(text.substr(i + 1, 2)).c_str(),
-                               nullptr, 16));
-      i += 2;
-    } else {
-      out += text[i] == '+' ? ' ' : text[i];
-    }
-  }
-  return out;
-}
-
 uint32_t Hex(std::string_view text) {
   return uint32_t(std::strtoul(std::string(text).c_str(), nullptr, 16));
 }
-
-// A catalog question: methodName=<method>&Names=<name>&Values=<value>&...
-struct Question {
-  std::string method;
-  std::map<std::string, std::vector<std::string>> values;  // names lower case
-
-  explicit Question(std::string_view query) {
-    std::string name;
-    size_t from = 0;
-    while (from < query.size()) {
-      size_t end = query.find('&', from);
-      if (end == std::string_view::npos) {
-        end = query.size();
-      }
-      const std::string_view part = query.substr(from, end - from);
-      from = end + 1;
-      const size_t equals = part.find('=');
-      if (equals == std::string_view::npos) {
-        continue;
-      }
-      const std::string key = utf8::lower_ascii(part.substr(0, equals));
-      const std::string value = UrlDecoded(part.substr(equals + 1));
-      if (key == "methodname") {
-        method = value;
-      } else if (key == "names") {
-        name = utf8::lower_ascii(value);
-      } else if (key == "values" && !name.empty()) {
-        values[name].push_back(value);
-      }
-    }
-  }
-
-  const std::vector<std::string>& All(const std::string& name) const {
-    static const std::vector<std::string> kNone;
-    const auto it = values.find(name);
-    return it == values.end() ? kNone : it->second;
-  }
-  uint32_t Number(const std::string& name, uint32_t otherwise = 0) const {
-    const auto& all = All(name);
-    return all.empty() ? otherwise
-                       : uint32_t(std::strtoul(all[0].c_str(), nullptr, 10));
-  }
-  std::vector<uint32_t> Numbers(const std::string& name) const {
-    std::vector<uint32_t> out;
-    for (const auto& value : All(name)) {
-      out.push_back(uint32_t(std::strtoul(value.c_str(), nullptr, 10)));
-    }
-    return out;
-  }
-};
 
 // The bodies the avatar in the editor can wear (AvatarBodyTypes: 3 for both,
 // and its own 1 or 2).
@@ -181,11 +100,6 @@ std::string Money(uint32_t points) {
   return fmt::format("{}.{:02}", cents / 100, cents % 100);
 }
 
-// A title's own ID in the catalog.
-std::string TitleMedia(uint32_t title_id) {
-  return fmt::format("66ACD000-77FE-1000-9115-D802{:08X}", title_id);
-}
-
 // The titles asked about (Mediaids; the editor's own is every title's). The
 // editor leaves "(null)" after some.
 std::vector<uint32_t> TitlesOf(const Question& question) {
@@ -197,27 +111,6 @@ std::vector<uint32_t> TitlesOf(const Question& question) {
     }
   }
   return titles;
-}
-
-// Which page of a list was asked for.
-struct Page {
-  size_t from;
-  size_t to;
-};
-Page PageOf(const Question& question, size_t count) {
-  const size_t size = question.Number("pagesize", 100);
-  const size_t number = std::max<size_t>(question.Number("pagenum", 1), 1);
-  const size_t from = std::min(count, (number - 1) * size);
-  return {from, std::min(count, from + size)};
-}
-
-std::string Feed(const std::string& entries, size_t total, size_t here) {
-  return fmt::format(
-      "<?xml version=\"1.0\" encoding=\"utf-8\"?>"
-      "<a:feed xmlns:a=\"http://www.w3.org/2005/Atom\" "
-      "xmlns=\"http://marketplace.xboxlive.com/resource/product/v1\">"
-      "<totalItems>{}</totalItems><numItems>{}</numItems>{}</a:feed>",
-      total, here, entries);
 }
 
 std::string Image(uint32_t relationship, uint32_t size, const std::string& id,
@@ -653,7 +546,9 @@ bool ServesHost(const std::string& host) {
 bool Serve(const std::string& host, const std::string& object,
            const std::string& request_body, std::vector<uint8_t>* body,
            std::string* content_type) {
-  if (!Enabled()) {
+  // (A Kinect dashboard's Game Marketplace asks the same service, at the same
+  // address, for games: b360_game_store.)
+  if (!Enabled() || !b360::AvatarEditorRunning()) {
     return false;
   }
   const size_t mark = object.find('?');
